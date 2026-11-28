@@ -105,7 +105,7 @@ When the prompt and the actual behaviour of a library or of the code disagree, d
 
 ## Style
 - ruff and mypy settings are deliberate. Do not loosen config or sprinkle `# type: ignore` to make an error disappear — fix the code, or ask.
-- English everywhere except READMEs, bot texts or any other text meant to be read by a Russian-speaking person other than the operator.
+- English everywhere except bot texts or any other text meant to be read by a Russian-speaking person other than the operator.
 - **Bot button text:** one to three words, with a leading emoji: `🔘 Да`. The leading emoji does not count as a word. No trailing punctuation.
 
 ## Database access
