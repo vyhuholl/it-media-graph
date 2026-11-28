@@ -1,92 +1,95 @@
 # itgraph
-CLI-утилита для сбора и разметки базы айтишных телеграм-каналов: инвентарь, выкачка истории в сырой слой, граф репостов и упоминаний.
 
-Все команды запускаются из корня репозитория. Обзор проекта — в [корневом README](../../README.md), карта модулей — в [CLAUDE.md](CLAUDE.md).
+*[Читать на русском](README.ru.md)*
 
-Порядок работы: `login` → `dump-dialogs` / `add` → `mark` → `backfill` → `metadata` → `derive` ↔ `resolve` → `affiliates` / `family`.
+CLI tool for collecting and curating a database of IT Telegram channels: inventory, history download into the raw layer, and the repost and mention graph.
 
-- [Требования](#требования) · [Установка](#установка) · [База данных](#база-данных) · [Резервные копии](#резервные-копии) · [Копии вне хоста](#копии-вне-хоста) · [Авторизация в Telegram](#авторизация-в-telegram) · [Прокси](#прокси)
-- [Инвентарь каналов](#инвентарь-каналов) — `dump-dialogs`, `channels`, `mark`, `add`
-- [Сбор истории](#сбор-истории) — `backfill`, `floods`
-- [Метаданные каналов](#метаданные-каналов) — `metadata`
-- [Граф: репосты и упоминания](#граф-репосты-и-упоминания) — `derive`, `resolve`
-- [Аффилированные каналы](#аффилированные-каналы) — `affiliates`, `family`
+All commands are run from the repository root. Project overview — in the [root README](../../README.md), module map — in [CLAUDE.md](CLAUDE.md).
 
-## Требования
-- [uv](https://docs.astral.sh/uv/) — Python-окружением управляет он, `python` и `pip` напрямую не используются
-- Python **3.14.3**, закреплён в `.python-version` точной версией. Не `3.14`: под такой запрос uv на машине без релизного 3.14 подставляет бету, а `pydantic` на `3.14.0b2` падает при импорте (`_eval_type() got an unexpected keyword argument 'prefer_fwd_module'`). Одинаковый интерпретатор на всех машинах — это то, ради чего пин вообще существует
-- Docker (для Postgres)
-- `api_id` и `api_hash` с [my.telegram.org](https://my.telegram.org)
+Workflow: `login` → `dump-dialogs` / `add` → `mark` → `backfill` → `metadata` → `derive` ↔ `resolve` → `affiliates` / `family`.
 
-## Установка
+- [Requirements](#requirements) · [Installation](#installation) · [Database](#database) · [Backups](#backups) · [Off-site backups](#off-site-backups) · [Telegram authorization](#telegram-authorization) · [Proxy](#proxy)
+- [Channel inventory](#channel-inventory) — `dump-dialogs`, `channels`, `mark`, `add`
+- [History collection](#history-collection) — `backfill`, `floods`
+- [Channel metadata](#channel-metadata) — `metadata`
+- [Graph: reposts and mentions](#graph-reposts-and-mentions) — `derive`, `resolve`
+- [Affiliated channels](#affiliated-channels) — `affiliates`, `family`
+
+## Requirements
+- [uv](https://docs.astral.sh/uv/) — manages the Python environment; never invoke `python` or `pip` directly
+- Python **3.14.3**, pinned to an exact version in `.python-version`. Not `3.14`: on a machine without a released 3.14, uv picks a beta under that spec, and `pydantic` crashes on import on `3.14.0b2` (`_eval_type() got an unexpected keyword argument 'prefer_fwd_module'`). Having the exact same interpreter on every machine is why the pin exists in the first place
+- Docker (for Postgres)
+- `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org)
+
+## Installation
 
 ```bash
 uv sync
-cp .env.example .env   # заполнить TELEGRAM_API_ID и TELEGRAM_API_HASH
+cp .env.example .env   # fill in TELEGRAM_API_ID and TELEGRAM_API_HASH
 ```
 
-`TELEGRAM_API_ID` и `TELEGRAM_API_HASH` нужны только командам, которые подключаются к Telegram: `login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch`. Без них настройки загружаются, остальное работает, а такая команда отказывается и называет обе настройки. Задать только одну из двух нельзя. `DATABASE_URL` нужен всем.
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are needed only by commands that connect to Telegram: `login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch`. Without them, settings load and everything else works, while those commands refuse to run and name both settings. You cannot set only one of the two. `DATABASE_URL` is required by everything.
 
-На хосте сбора каждый процесс получает только своё: у бота нет ни учётных данных Telegram API, ни ключей B2 и YouTube, а его `DATABASE_URL` указывает на его собственную роль.
+On the collection host, each process receives only its own credentials: the bot gets neither Telegram API credentials nor B2 and YouTube keys, and its `DATABASE_URL` points to its own database role.
 
-### База данных
+### Database
 
 ```bash
-docker compose up -d          # Postgres на порту 5433
-uv run alembic upgrade head   # накатить схему
+docker compose up -d          # Postgres on port 5433
+uv run alembic upgrade head   # apply schema
 ```
 
-Откатить схему на рабочей базе нельзя: `alembic downgrade` удаляет таблицы вместе с разметкой каналов, а URL берётся из окружения — то есть безопасная и разрушительная команды набираются одинаково. Поэтому откат разрешён только на одноразовой базе, чьё имя оканчивается на `_test`:
+Schema downgrades are blocked on the working database: `alembic downgrade` drops tables along with channel curation, and the URL comes from the environment — meaning the safe command and the destructive one are typed the exact same way. Downgrade is therefore allowed only on a scratch database whose name ends in `_test`:
 
 ```bash
-# посмотреть, что откат сделал бы, ничего не трогая
+# preview what a downgrade would do without touching anything
 uv run alembic downgrade --sql head:base
 
-# проверить миграцию на одноразовой базе
+# verify a migration on a scratch database
 DATABASE_URL=postgresql+asyncpg://itgraph:itgraph@localhost:5433/itgraph_scratch_test \
   uv run alembic downgrade base
 ```
 
-Если откат рабочей базы действительно нужен, сначала снимите копию (`uv run itgraph backup --full`), а затем разово выставьте `ITGRAPH_ALLOW_DESTRUCTIVE=1`.
+If you truly need to downgrade the working database, take a full backup first (`uv run itgraph backup --full`), then set `ITGRAPH_ALLOW_DESTRUCTIVE=1` for that single run.
 
-### Резервные копии
+### Backups
 
-Разметка каналов — это ручная работа, которую ничем не восстановить: канал можно перекачать заново, а решение «этот в скоуп, этот нет» нельзя. Поэтому по расписанию копии снимаются двумя уровнями, третий снимает каждая миграция, и все **проверяются чтением** — файл, который не читается через `pg_restore`, копией не считается и не засчитывается.
+Channel curation is manual work that cannot be reconstructed by any other means: a channel can be re-downloaded, but a decision of "this one is in scope, that one is out" cannot. Backups therefore run on two scheduled tiers, a third tier runs on every migration, and every backup is **verified by reading** — a file that cannot be read by `pg_restore` does not count as a backup and is not credited.
 
-| уровень | что | как часто | сколько хранится |
+| tier | what | frequency | retention |
 |---|---|---|---|
-| `daily/` | `tg_channels` + `tg_backfill_state` + `tg_affiliation_candidates` + `yt_channels` + `yt_search_queries` + `yt_affiliation_candidates` | раз в 20 часов | 30 копий |
-| `weekly/` | вся база, включая сырой слой Telegram | раз в неделю | все за 28 дней, но не меньше 4 копий |
-| `premigration/` | вся база | перед каждым `alembic upgrade` на базе с таблицами | 5 последних, по счёту |
+| `daily/` | `tg_channels` + `tg_backfill_state` + `tg_affiliation_candidates` + `yt_channels` + `yt_search_queries` + `yt_affiliation_candidates` | every 20 hours | 30 copies |
+| `weekly/` | entire database, including the Telegram raw layer | once a week | all copies within 28 days, at least 4 copies |
+| `premigration/` | entire database | before every `alembic upgrade` on a database with tables | last 5, by count |
 
-Полные копии хранятся по возрасту, а не по счёту: `itgraph backup --full` кладёт свой дамп в тот же `weekly/`, и при счёте несколько таких за день вытеснили бы все недельные. Так было 1 ноября 2026 с тремя миграциями, пока их дампы ещё ложились в `weekly/`; теперь дамп миграции — свой уровень, `premigration/`. Четыре последние копии остаются, даже если старше 28 дней, — на случай, когда дампы долго не снимались. Дампы перед миграцией, снятые до того, как у них появился свой уровень, лежат в `weekly/` как `full-…` и уходят оттуда по тем же 28 дням.
+Full backups are retained by age rather than count: `itgraph backup --full` writes its dump into the same `weekly/` directory, and count-based pruning would let several manual runs in one day evict every weekly backup. That happened on November 1, 2026 with three migrations while migration dumps still went to `weekly/`; migration dumps now have their own tier, `premigration/`. The four newest copies are kept even if older than 28 days, in case backups were not taken for a while. Pre-migration dumps taken before that tier existed remain in `weekly/` as `full-…` and age out under the same 28-day rule.
 
-YouTube-таблицы попадают в полный дамп целиком, как и все остальные: снимки счётчиков (`yt_raw_video_stats`) — временной ряд, который заново не скачать. Поисковые запросы (`yt_search_queries`) — твои слова и даты, поэтому они лежат ещё и в ежедневной копии рядом с разметкой. Решения о семействах каналов (`tg_affiliation_candidates`, `yt_affiliation_candidates`) — та же ручная работа: каждое подтверждение и отклонение пары, на обеих платформах; прогоны детекции, которые их предложили, пересчитываются заново.
+YouTube tables go into the full dump intact like all other tables: counter snapshots (`yt_raw_video_stats`) are a time series that cannot be re-downloaded. Search queries (`yt_search_queries`) are your words and dates, so they also live in the daily backup alongside curation. Channel family decisions (`tg_affiliation_candidates`, `yt_affiliation_candidates`) are manual work as well — every confirmed and rejected pair on both platforms; the detection runs that proposed them are recomputed from scratch.
 
-Копии лежат вне репозитория: дамп содержит ваши подписки. На машине оператора это `~/itgraph-backups`; на хосте сбора — том `itgraph-backups`, который переживает удаление и пересоздание любого ворклоада неймспейса, базы включено (`BACKUP_DIR` указывает туда же). Имена в UTC с суффиксом `Z` — дамп, снятый в 13:08 по Москве, называется `...T100802Z`.
+Backups live outside the repository: a dump contains your subscriptions. On the operator's machine this is `~/itgraph-backups`; on the collection host it is the `itgraph-backups` volume, which outlives deleting and recreating any workload in the namespace, the database included (`BACKUP_DIR` points there). Filenames use UTC with a `Z` suffix — a dump taken at 13:08 Moscow time is named `...T100802Z`.
 
-Утилиты PostgreSQL нигде не требуют установки на сам хост: на хосте сбора `pg_dump`, `pg_restore --list` и `psql` приходят из образа приложения и работают как локальные процессы против адреса из `DATABASE_URL`; на машине оператора они те же, но запускаются через `docker exec` в контейнер Compose.
+PostgreSQL utilities do not need to be installed on the host anywhere: on the collection host, `pg_dump`, `pg_restore --list`, and `psql` come from the application image and run as local processes against the address in `DATABASE_URL`; on the operator's machine they are the same binaries, run via `docker exec` inside the Compose container.
 
-Рядом с дампами каждый уровень держит симлинк на свой последний **проверенный** дамп — `weekly/full-LATEST.dump`, `daily/inventory-LATEST.dump` и `premigration/premigration-LATEST.dump`. Он нужен, чтобы восстановление называло путь, а не выбирало файл глазами: выбрать вчерашний дамп для переезда — значит потерять сутки снимков счётчиков, а их, в отличие от истории, не пересобрать. Симлинк относительный, поэтому переживает копирование каталога на другую машину.
+Next to the dumps, each tier maintains a symlink to its newest **verified** dump — `weekly/full-LATEST.dump`, `daily/inventory-LATEST.dump`, and `premigration/premigration-LATEST.dump`. This lets a restore refer to a fixed path instead of picking a file by eye: picking yesterday's dump for a move means losing a day of counter snapshots, which, unlike message history, cannot be rebuilt. The symlink is relative, so it survives copying the directory to another machine.
 
 ```bash
-uv run itgraph backup             # снять то, что назрело
-uv run itgraph backup --full      # полный дамп прямо сейчас
-uv run itgraph backup --inventory # одни таблицы ручной разметки
+uv run itgraph backup             # take whatever is due
+uv run itgraph backup --full      # full dump right now
+uv run itgraph backup --inventory # curation tables only
 ```
 
-На хосте сбора копирование по расписанию — CronJob `itgraph-backup` роли. На ноутбуке это задача оператора: фиксированный час там — «когда крышка закрыта», поэтому команда снимает то, что назрело, по возрасту дампов на диске; лишний запуск бесплатен.
+On the collection host, scheduled backups run as the role's `itgraph-backup` CronJob. On a laptop that is up to the operator: a fixed hour there is "whenever the lid is closed", so the command checks dump ages on disk and takes whatever is due; an extra invocation is free.
 
-Кроме того, копия всей базы снимается автоматически перед каждым `alembic upgrade` на рабочей базе — в свой уровень, `premigration/`. Расписание её не видит: она не откладывает недельный дамп и не вытесняет его. С хоста она не уезжает (см. «Копии вне хоста»). Хранятся пять последних, сколько бы им ни было (`backup_keep_premigration`). Если копия не снялась, миграция не выполняется — обойти можно разовым `ITGRAPH_SKIP_BACKUP=1`.
+In addition, a full database dump is taken automatically before every `alembic upgrade` on a working database — into its own tier, `premigration/`. The schedule ignores it: it neither delays the weekly dump nor evicts it. It is not uploaded off-site from the host (see [Off-site backups](#off-site-backups)). The last five are kept regardless of age (`backup_keep_premigration`). If the backup fails, the migration refuses to run — override once with `ITGRAPH_SKIP_BACKUP=1`.
 
-Исключение одно: база, в которой ещё нет ни одной таблицы. Это первый `alembic upgrade` на новой установке — терять там нечего, а `pg_dump` пустой базы даёт архив без единой записи, который проверка справедливо считает несостоявшейся копией. Поэтому схема на чистой базе накатывается без дампа; одной таблицы достаточно, чтобы копия снова стала обязательной. На `make backup` это не распространяется: там пустая база — это и есть новость.
+There is one exception: a database that has no tables yet. That is the first `alembic upgrade` on a fresh installation — there is nothing to lose, and `pg_dump` of an empty database produces an archive with zero entries, which verification rightly rejects as a failed backup. Schema setup on a clean database therefore skips the dump; a single table is enough to make the backup mandatory again. `make backup` has no such exception: an empty database there is the news.
 
-#### Восстановление
+#### Restore
 
-Процедуру стоит прогнать хотя бы раз — непроверенное восстановление копией не является.
+Run through the procedure at least once — an untested restore is not a backup.
 
 ```bash
-# развернуть копию в отдельную базу и посмотреть, что в ней
+# restore a backup into a separate database and inspect it
 docker compose exec -T postgres psql -U itgraph -d postgres \
   -c 'CREATE DATABASE itgraph_restore_test'
 docker compose exec -T postgres bash -c \
@@ -96,86 +99,86 @@ docker compose exec -T postgres psql -U itgraph -d itgraph_restore_test \
   -c 'SELECT status, count(*) FROM tg_channels GROUP BY status'
 ```
 
-Восстанавливать поверх рабочей базы имеет смысл только когда уже понятно, что именно потеряно: `pg_restore --data-only --table=tg_channels` дольёт строки, не трогая схему. Если нужна вся база — берите более новый из `weekly/full-LATEST.dump` и `premigration/premigration-LATEST.dump`, а после неудачной миграции именно второй: полный может быть старше на неделю, и эта неделя снимков пропадёт.
+Restoring on top of the working database only makes sense once you already know exactly what was lost: `pg_restore --data-only --table=tg_channels` loads rows back without touching the schema. If you need the whole database, take whichever is newer between `weekly/full-LATEST.dump` and `premigration/premigration-LATEST.dump` — and after a failed migration specifically the second one: the full backup may be up to a week older, and that week of snapshots would be lost.
 
-**Дамп, снятый до переименования таблиц Telegram.** С ревизии `e4df494b6fc4` таблицы Telegram и enum-типы, которые есть только у него, называются с префиксом `tg_`. Дамп старше неё несёт старые имена: развёрнутый, как выше, он отвечает на `FROM channels`, а не на `FROM tg_channels`. Полный дамп это не ломает — миграция до head переименует его, как любой другой старый. Ежедневный ломает: `--data-only --table=tg_channels` в нём ничего не найдёт. Его строки переливаются через отдельную базу, которую миграции сами проводят через переименование:
+**Dumps taken before the Telegram table rename.** Starting with revision `e4df494b6fc4`, Telegram tables and Telegram-only enum types carry the `tg_` prefix. An older dump uses the old names: restored as above, it answers `FROM channels` rather than `FROM tg_channels`. A full dump is unaffected — migrating to head renames it like any old database. A daily dump breaks: `--data-only --table=tg_channels` finds nothing in it. Funnel its rows through a separate database that migrations walk across the rename:
 
 ```bash
-# база на ревизии перед переименованием; имя обязано кончаться на `_test`
+# database at the revision right before the rename; name must end in `_test`
 docker compose exec -T postgres psql -U itgraph -d postgres -c 'CREATE DATABASE itgraph_inventory_test'
-DATABASE_URL=postgresql+asyncpg://itgraph:ПАРОЛЬ@localhost:5433/itgraph_inventory_test uv run alembic upgrade b092acf2a3ff
-# строки старого дампа — в неё, затем переименование
+DATABASE_URL=postgresql+asyncpg://itgraph:PASSWORD@localhost:5433/itgraph_inventory_test uv run alembic upgrade b092acf2a3ff
+# rows from the old dump into it, then run the rename
 docker compose exec -T postgres bash -c \
   'cat > /tmp/i.dump && pg_restore -U itgraph -d itgraph_inventory_test --data-only /tmp/i.dump' \
-  < ~/itgraph-backups/daily/inventory-СТАРЫЙ.dump
-DATABASE_URL=postgresql+asyncpg://itgraph:ПАРОЛЬ@localhost:5433/itgraph_inventory_test uv run alembic upgrade head
-# и уже под новыми именами — в рабочую
+  < ~/itgraph-backups/daily/inventory-OLD.dump
+DATABASE_URL=postgresql+asyncpg://itgraph:PASSWORD@localhost:5433/itgraph_inventory_test uv run alembic upgrade head
+# and under the new names into the working database
 docker compose exec -T postgres bash -c \
   'pg_dump -U itgraph -d itgraph_inventory_test --data-only --table=tg_channels --table=tg_backfill_state | psql -U itgraph -d itgraph'
 ```
 
-Ежедневные копии живут `backup_keep_inventory` дней (30), так что через месяц после переименования таких не останется.
+Daily backups live for `backup_keep_inventory` days (30), so a month after the rename none remain.
 
-##### На хосте сбора
+##### On the collection host
 
-Там копии лежат в томе `itgraph-backups`, а `pg_restore` есть в поде Postgres. Репетиция восстановления — одна команда в тестовом окружении: последний полный дамп, сверка строк каждой таблицы с дампом, миграция, убирающая людей из payload дампа, если он старше неё, нейтрализация копии и настоящие записи через работающий сервис (`deploy/runbook.md`, «Восстановление»).
+There, backups live in the `itgraph-backups` volume, and `pg_restore` is inside the Postgres pod. A restore rehearsal is a single command in the test environment: the latest full dump, row-count verification of every table against the dump, a migration stripping people from payloads if the dump predates it, copy neutralisation, and real writes through the running service (`deploy/runbook.md`, "Восстановление").
 
-Поверх рабочей базы — это путь, на который указывает роль, остановившаяся на базе с колонками без типов. Дамп идёт из пода с томом копий в под Postgres потоком, на самом хосте файлов не остаётся. Сначала остановить всех, кто пишет: коллектор, бота и все CronJob'ы.
+Restoring on top of the working database is the path the role points to when it stops on a database with untyped columns. The dump streams from a pod mounting the backup volume directly into the Postgres pod, leaving no files on the host itself. First stop everything that writes: the collector, the bot, and all CronJobs.
 
 ```bash
 scripts/on-host.sh --loop stop
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph scale deploy/itgraph-bot --replicas=0'
-ssh ВЫ@ХОСТ 'for job in $(sudo k3s kubectl -n itgraph get cronjobs -o name); do sudo k3s kubectl -n itgraph patch "$job" --type=merge -p "{\"spec\": {\"suspend\": true}}"; done'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph scale deploy/itgraph-bot --replicas=0'
+ssh YOU@HOST 'for job in $(sudo k3s kubectl -n itgraph get cronjobs -o name); do sudo k3s kubectl -n itgraph patch "$job" --type=merge -p "{\"spec\": {\"suspend\": true}}"; done'
 ```
 
-Дамп читает короткоживущий Job с томом копий, тот самый, что `scripts/on-host.sh --backups`. Целую базу хранят два уровня: недельный `weekly/` и `premigration/` — дамп перед каждой миграцией. Берите более новый из двух, а после неудачной миграции — именно `premigration/`: `full-LATEST.dump` может быть старше на неделю, и эта неделя снимков пропадёт. Какой новее, видно по именам, на которые указывают симлинки:
+A short-lived Job mounting the backup volume reads the dump — the same one `scripts/on-host.sh --backups` uses. Two tiers hold the full database: weekly `weekly/` and `premigration/` (the dump taken before each migration). Pick whichever is newer, and after a failed migration specifically `premigration/`: `full-LATEST.dump` may be up to a week older, costing a week of snapshots. Which is newer is visible from the filenames the symlinks point to:
 
 ```bash
-job=$(ssh ВЫ@ХОСТ "sudo k3s kubectl -n itgraph get configmap itgraph-console -o 'jsonpath={.data.backups\.json}' | sudo k3s kubectl -n itgraph create -f - -o name")
-ssh ВЫ@ХОСТ "sudo k3s kubectl -n itgraph wait --for=condition=Ready pod -l batch.kubernetes.io/job-name=${job#*/} --timeout=180s"
-ssh ВЫ@ХОСТ "sudo k3s kubectl -n itgraph exec $job -c itgraph -- ls -l /backups/weekly/full-LATEST.dump /backups/premigration/premigration-LATEST.dump"
-dump=/backups/premigration/premigration-LATEST.dump   # или /backups/weekly/full-LATEST.dump, если он новее
-ssh -T ВЫ@ХОСТ "sudo k3s kubectl -n itgraph exec $job -c itgraph -- cat $dump | sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- bash -euo pipefail -c 'rc=0; pg_restore -U itgraph -d itgraph --no-owner --clean --if-exists || rc=\$?; cat >/dev/null; exit \$rc'"
-ssh ВЫ@ХОСТ "sudo k3s kubectl -n itgraph delete $job"
+job=$(ssh YOU@HOST "sudo k3s kubectl -n itgraph get configmap itgraph-console -o 'jsonpath={.data.backups\.json}' | sudo k3s kubectl -n itgraph create -f - -o name")
+ssh YOU@HOST "sudo k3s kubectl -n itgraph wait --for=condition=Ready pod -l batch.kubernetes.io/job-name=${job#*/} --timeout=180s"
+ssh YOU@HOST "sudo k3s kubectl -n itgraph exec $job -c itgraph -- ls -l /backups/weekly/full-LATEST.dump /backups/premigration/premigration-LATEST.dump"
+dump=/backups/premigration/premigration-LATEST.dump   # or /backups/weekly/full-LATEST.dump if newer
+ssh -T YOU@HOST "sudo k3s kubectl -n itgraph exec $job -c itgraph -- cat $dump | sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- bash -euo pipefail -c 'rc=0; pg_restore -U itgraph -d itgraph --no-owner --clean --if-exists || rc=\$?; cat >/dev/null; exit \$rc'"
+ssh YOU@HOST "sudo k3s kubectl -n itgraph delete $job"
 ```
 
-`cat >/dev/null` после `pg_restore` не украшение: `pg_restore` может перестать читать трубу раньше её конца, а непрочитанный хвост больше буферов вешает `kubectl exec` насовсем — даже когда восстановление внутри пода уже закончилось. Код возврата остаётся тем, что сказал `pg_restore`.
+`cat >/dev/null` after `pg_restore` is not decoration: `pg_restore` can stop reading the pipe before EOF, and unread trailing data exceeding the buffer hangs `kubectl exec` permanently — even after the restore inside the pod has finished. The exit code remains whatever `pg_restore` returned.
 
-Потом снять приостановку, `scripts/on-host.sh --loop start` и запустить роль: она проверит согласованность базы, домигрирует схему, если дамп старше кода, поднимет бота и проверит, что всё работает. Каждый `LATEST` — последний **проверенный** дамп своего уровня, а не последний вообще.
+Afterward, unsuspend the CronJobs, run `scripts/on-host.sh --loop start`, and run the role: it checks database consistency, migrates the schema if the dump is older than the code, starts the bot, and verifies everything works. Each `LATEST` is the newest **verified** dump of its tier, not merely the newest file.
 
-**Полный дамп старше переименования таблиц Telegram (ревизия `e4df494b6fc4`) так восстанавливать нельзя.** `--clean` удаляет только то, что названо в дампе: старые `channels`, `raw_messages` и остальные лягут рядом с `tg_*`, `alembic_version` вернётся назад, и следующая миграция упадёт на именах, которые уже заняты. Такой дамп кладётся, как это делает репетиция, в пустую базу — вместо `pg_restore … --clean --if-exists` в последней команде выше:
+**A full dump older than the Telegram table rename (revision `e4df494b6fc4`) cannot be restored that way.** `--clean` only drops what is named in the dump: old `channels`, `raw_messages`, and the rest would land beside `tg_*`, `alembic_version` would roll back, and the next migration would crash on table names that are already taken. Such a dump goes into an empty database, the way rehearsal does — instead of `pg_restore … --clean --if-exists` in the command above:
 
 ```bash
 … | sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- bash -euo pipefail -c 'export PGUSER=itgraph; dropdb --force itgraph; createdb -O itgraph itgraph; rc=0; pg_restore --exit-on-error --no-owner -d itgraph || rc=\$?; cat >/dev/null; exit \$rc'
 ```
 
-Дальше всё так же: роль домигрирует схему через переименование. Чтобы `full-LATEST.dump` перестал быть таким дампом в день выкатки, а не через неделю, сразу после деплоя этой ревизии в продакшен снимите полный дамп: `scripts/on-host.sh --backups backup --full`.
+Everything after that is the same: the role migrates the schema across the rename. So that `full-LATEST.dump` stops being that kind of dump on deploy day rather than a week later, take a full dump right after deploying that revision to production: `scripts/on-host.sh --backups backup --full`.
 
-После восстановления из полного дампа YouTube-данные на месте: каналы, видео, снимки, история загрузок и записи о проходах. Восстановление из ежедневной копии возвращает только разметку и поисковые запросы; тогда названия каналов вернёт `itgraph yt refresh`, видео — ближайший `yt watch`, а историю — CronJob `itgraph-yt-backfill`, если проход включён (около 430 единиц квоты на 100 каналов и 2 140 на 500). Снимки, снятые до восстановления, в этом случае потеряны.
+After restoring from a full dump, YouTube data is intact: channels, videos, snapshots, upload history, and walk records. Restoring from a daily backup brings back only curation and search queries; `itgraph yt refresh` restores channel titles, the next `yt watch` brings current videos, and the `itgraph-yt-backfill` CronJob recovers upload history if enabled (about 430 quota units for 100 channels and 2,140 for 500). Snapshots taken before the restore are lost in that case.
 
-### Копии вне хоста
+### Off-site backups
 
-Копия на томе переживёт пересоздание любых ворклоадов, но не потерю самого хоста, поэтому каждая **проверенная** инвентарная и полная копия, включая снятую руками, дополнительно уезжает с него — зашифрованной. Копия, не прошедшая чтение `pg_restore --list`, не уезжает: нечитаемый на месте архив вывозить некуда.
+A copy on the volume survives recreating any workload, but not losing the host itself, so every **verified** inventory and full backup — manual runs included — is also uploaded off-site, encrypted. A copy that fails `pg_restore --list` is never uploaded: there is no point shipping an archive that cannot be read locally.
 
-Дамп перед миграцией остаётся на хосте. Бюджет хранилища — это расписание, умноженное на срок хранения, а у этого уровня расписания нет: сколько миграций, столько и копий. Пока такие дампы лежали в `weekly/` и уезжали вместе с полными, пятнадцать копий за 17 дней заполнили бесплатный тариф (17 ноября 2026). При потере хоста теряется то, чего нет в последней полной копии вне хоста, — до недели снимков счётчиков; это принятая цена.
+The pre-migration dump stays on the host. Storage budget is the schedule multiplied by retention, and this tier has no schedule: as many migrations as you run, that many copies. While those dumps went to `weekly/` and were uploaded alongside full backups, fifteen copies in 17 days filled the free tier (November 17, 2026). Losing the host loses whatever is not in the latest off-site full backup — up to a week of counter snapshots; that is the accepted cost.
 
-Проход запускается в конце каждого `itgraph backup` на хосте сбора и забирает каждую локальную проверенную копию моложе семи дней, у которой ещё нет копии в хранилище, — инвентарную и полную одинаково; из `premigration/` — ничего. Временный отказ B2 — 408, 429, 500, 503 (например, `no tomes available`) или оборванное соединение — повторяется до пяти раз с новым адресом загрузки и паузами 1, 2, 4, 8 секунд, как велит документация B2. Неудачная загрузка не трогает локальные копии и их прунинг; она проваливает запуск с именем каждой незавезённой копии, и следующая попытка — на следующем запуске.
+The upload pass runs at the end of every `itgraph backup` on the collection host and picks up every local verified backup younger than seven days that is not yet in the store — inventory and full alike, nothing from `premigration/`. Transient B2 failures — 408, 429, 500, 503 (such as `no tomes available`), or a dropped connection — retry up to five times with a fresh upload URL and delays of 1, 2, 4, 8 seconds, as B2 docs advise. A failed upload leaves local backups and pruning untouched; it fails the run naming every unuploaded copy, and the next run retries.
 
-Хранилище — приватный бакет Backblaze B2, имена в нём `inventory/…` и `full/…`, с `.age` на конце, и никогда не используются повторно: новая копия не занимает место старой. Копия шифруется `age` на самом хосте, ключом-получателем `itgraph_backup_age_recipient` — он публичный; личность, парная ему, живёт только в менеджере паролей оператора, поэтому хост не может прочитать собственные копии. Ключ B2 на хосте умеет только добавлять файлы и перечислять имена (`listFiles`, `writeFiles`): удалить, перезаписать или скачать им копию нельзя. Хранение — забота хранилища, не наша: правила жизненного цикла прячут `inventory/` через 30 дней, `full/` — через 28 и удаляют на следующий день после скрытия; локальный прунинг копии в бакете не трогает. Денежные лимиты аккаунта стоят в $0 — выход за бесплатный тариф ломает загрузку (`cap_exceeded`), а не списывает деньги.
+The store is a private Backblaze B2 bucket with object names `inventory/…` and `full/…` ending in `.age`, never reused: a new backup never takes an old one's place. Copies are encrypted with `age` on the host using the public recipient key `itgraph_backup_age_recipient`; the paired identity lives only in the operator's password manager, so the host cannot decrypt its own backups. The host's B2 key can only upload files and list names (`listFiles`, `writeFiles`): it cannot delete, overwrite, or download a backup. Retention is handled by the bucket, not us: lifecycle rules hide `inventory/` after 30 days, `full/` after 28, and delete the day after hiding; local pruning does not touch the bucket. Account billing caps are set to $0 — exceeding the free tier fails the upload (`cap_exceeded`) instead of charging money.
 
-#### Восстановление из внешней копии
+#### Restoring from an off-site backup
 
-Прогоняется с машины оператора, где лежит личность `age`; для скачивания нужен ключ с `readFiles` — ключ хоста читать не умеет, и не должен.
+Run from the operator's machine where the `age` identity lives; downloading needs a key with `readFiles` — the host key cannot read, by design.
 
 ```bash
-# скачать копию из бакета (консоль B2 или `b2` CLI) и расшифровать своей личностью
+# download a copy from the bucket (B2 console or `b2` CLI) and decrypt with your identity
 b2 download-file-by-name <bucket> full/full-20261019T080000Z.dump.age /tmp/full.dump.age
-age -d -i <файл-личности-из-менеджера-паролей> -o /tmp/full.dump /tmp/full.dump.age
+age -d -i <identity-file-from-password-manager> -o /tmp/full.dump /tmp/full.dump.age
 
-# копия обязана читаться как архив — и побайтово совпадать с исходным дампом
+# the copy must read cleanly as an archive — and match the original dump byte for byte
 pg_restore --list /tmp/full.dump | head
 
-# развернуть в одноразовую базу, имя обязано кончаться на `_test`
+# restore into a scratch database whose name must end in `_test`
 docker compose exec -T postgres psql -U itgraph -d postgres \
   -c 'CREATE DATABASE itgraph_restore_test'
 docker compose exec -T postgres bash -c \
@@ -185,232 +188,232 @@ docker compose exec -T postgres psql -U itgraph -d itgraph_restore_test \
   -c 'SELECT status, count(*) FROM tg_channels GROUP BY status'
 ```
 
-Сверьте число seed-каналов с числом на хосте сбора — это и есть проверка репетиции. После неё удалите `/tmp/full.dump*` и одноразовую базу.
+Compare the seed channel count with the count on the collection host — that is the rehearsal check. Afterward, delete `/tmp/full.dump*` and the scratch database.
 
-### Авторизация в Telegram
+### Telegram authorization
 
-Разовая операция. Сбор данных идёт через MTProto от лица обычного аккаунта, а не бота: Bot API не умеет читать историю каналов.
+One-time operation. Data collection runs over MTProto from a regular user account rather than a bot: the Bot API cannot read channel history.
 
 ```bash
 uv run itgraph login
 ```
 
-Команда спросит номер телефона, код из Telegram и пароль двухфакторки, если он включён, и создаст файл сессии (`TELEGRAM_SESSION`, по умолчанию `itgraph.session`).
+The command asks for your phone number, the code from Telegram, and your two-factor password if enabled, and creates a session file (`TELEGRAM_SESSION`, `itgraph.session` by default).
 
-#### Если код не приходит
+#### If the code does not arrive
 
-Для стороннего `api_id` Telegram присылает код **только сообщением в чат «Telegram»**, SMS не будет. Бывает, что сервер отвечает «отправлено», а сообщение так и не появляется — со стороны клиента это не чинится. Тогда есть вход по QR-коду, который обходит доставку кода целиком:
+For a third-party `api_id`, Telegram sends the login code **only as a message in the "Telegram" service chat** — there is no SMS. Sometimes the server reports "sent" and the message never arrives; that cannot be fixed from the client side. When that happens, use QR login, which bypasses code delivery altogether:
 
 ```bash
 uv run itgraph login --qr
 ```
 
-В терминале появится QR-код; на телефоне **Настройки → Устройства → Подключить устройство** → навести камеру. Токен живёт около полуминуты, команда перевыпускает его сама — сканировать нужно тот код, что сейчас на экране. Пароль двухфакторки, если он включён, спросят уже после сканирования. Результат тот же самый файл сессии, что и у обычного входа.
+A QR code appears in the terminal; on your phone open **Settings → Devices → Link Desktop Device** and scan it. The token lives for about half a minute and the command reissues it automatically — scan whichever code is currently on screen. Your two-factor password, if enabled, is asked after scanning. The result is the exact same session file as regular login.
 
-Не запускайте `login` повторно по кругу, если код не дошёл: неудачные попытки копятся на стороне Telegram и оборачиваются `FloodWaitError` на несколько часов.
+Do not run `login` repeatedly in a loop if the code does not arrive: failed attempts accumulate on Telegram's side and trigger a multi-hour `FloodWaitError`.
 
-**Файл сессии — это полный доступ к аккаунту.** Он в `.gitignore`; коммитить его нельзя ни при каких условиях. Все остальные команды только читают уже готовую сессию и никогда не спрашивают код: если сессии нет или она разлогинена, команда завершится с ненулевым кодом и отправит сюда.
+**The session file is full access to your account.** It is in `.gitignore`; never commit it under any circumstances. All other commands only read an existing session and never prompt for a code: if the session is missing or logged out, the command exits non-zero and points here.
 
-## Прокси
+## Proxy
 
-Нужен на любом хосте сбора. Важен не «датацентровый адрес» сам по себе — Telegram в стране оператора заблокирован, так что аккаунт и сейчас ходит через коммерческий VPN, тоже датацентровый, и на этом собрал 211 тысяч сообщений за одиннадцать дней без единого лимита на пути сбора. Выделяется не датацентр, а **адрес, с которого больше никто не ходит**: у VPS собственный адрес используется ровно одной вещью, и эта вещь — коллектор. Поэтому нужен выход, разделяемый с живыми людьми: SOCKS5-эндпоинт VPN-провайдера, если он есть, или резидентный прокси.
+Required on any collection host. What matters is not "a datacenter IP" by itself — Telegram is blocked in the operator's country, so the account already connects through a commercial VPN, which is also a datacenter IP, and collected 211 thousand messages in eleven days without hitting a single limit on collection. What stands out is not a datacenter, but **an IP nobody else connects from**: a VPS's own address is used by exactly one thing, and that thing is the collector. You therefore need an exit shared with real humans: a VPN provider's SOCKS5 endpoint if available, or a residential proxy.
 
-На хосте сбора этот выход — не внешний эндпоинт, а xray-прокси внутри неймспейса (`itgraph-proxy`): SOCKS-вход с паролем внутри, наружу — ровно один исход, VPN-сервер, которым пользовался и ноутбук, чтобы при переезде Telegram не увидел смены адреса. У прокси нет `freedom` и запасного маршрута, поэтому недоступный выход рвёт соединение, а не уходит с адреса самого хоста; бот и YouTube при этом ходят напрямую — им адрес хоста не опасен.
+On the collection host that exit is not an external endpoint directly, but an xray proxy inside the namespace (`itgraph-proxy`): password-protected SOCKS input inside, and a single outbound outside — the same VPN server the laptop used, so Telegram sees no IP change across the move. The proxy has no `freedom` outbound and no fallback route, so an unreachable exit drops the connection rather than leaking the host's own IP; the bot and YouTube connect directly — the host IP poses no risk to them.
 
-Не задано — соединение прямое; рабочей конфигурацией это было на ноутбуке оператора, где адрес делился с живыми людьми.
+If unset, connections go direct; that was the working setup on the operator's laptop, where the address was shared with real users.
 
 ```bash
-PROXY_TYPE=socks5   # socks5 или http
+PROXY_TYPE=socks5   # socks5 or http
 PROXY_HOST=proxy.example.com
 PROXY_PORT=1080
-PROXY_USERNAME=     # необязательно
-PROXY_PASSWORD=     # необязательно; не коммитить, как и api hash
+PROXY_USERNAME=     # optional
+PROXY_PASSWORD=     # optional; never commit, same as api hash
 ```
 
-Настройки читаются целиком: хост без порта, порт без хоста, логин без хоста или неизвестный тип — это ошибка при **загрузке настроек**, до того как что-либо соединится. Половинчатая конфигурация иначе всплыла бы часами позже, на машине, за которой никто не смотрит, и выглядела бы как баг коллектора, а не как опечатка в `.env`. На хосте сбора эти значения кладёт плейбук в Secret: `itgraph-proxy`, порт 1080, логин и пароль SOCKS-входа.
+Settings are validated as a whole: a host without a port, a port without a host, a username without a host, or an unknown type fails at **settings load**, before anything connects. Otherwise a half-configured setup would surface hours later on an unattended machine and look like a collector bug rather than a typo in `.env`. On the collection host, the playbook puts these values into a Secret: `itgraph-proxy`, port 1080, SOCKS username and password.
 
-**Проксируется только MTProto.**
+**Only MTProto is proxied.**
 
-| команда | что делает | как ходит |
+| command | what it does | route |
 |---|---|---|
-| `login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch` | MTProto от лица аккаунта | через прокси |
-| `bot` | Bot API поверх обычного HTTPS | напрямую |
-| `derive`, `alerts`, `affiliates` | в сеть не ходят | — |
+| `login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch` | MTProto as the user account | via proxy |
+| `bot` | Bot API over plain HTTPS | direct |
+| `derive`, `alerts`, `affiliates` | offline, no network | — |
 
-Бот не проксируется намеренно: у него нет риска бана, а лишний прокси на его пути — это лишняя точка отказа ради ничего.
+The bot intentionally bypasses the proxy: it carries no ban risk, and an extra proxy in its path is just another failure point for zero gain.
 
-**Запасного пути нет, и это главное решение здесь.** Недоступный прокси роняет команду с ненулевым кодом. Никакого `try` вокруг соединения, никакого повтора без прокси, никакой опции библиотеки, которая сделает это сама. Прокси, который молча падает на прямое соединение, хуже, чем его отсутствие: процесс работает, в логах всё зелёно, а аккаунт всё это время ходит с того самого адреса, который прятали. Функция безопасности, чей отказ выглядит как успех, превращает известный риск в неизвестный.
+**There is no fallback, and that is the core design choice here.** An unreachable proxy fails the command with a non-zero exit code. No `try` around the connection, no retry without proxy, no library option that falls back quietly. A proxy that silently drops to a direct connection is worse than having no proxy at all: the process keeps running, logs look green, and the whole time the account is connecting from the exact IP you meant to hide. A safety control whose failure looks like success turns a known risk into an unknown one.
 
-Цена принимается: сломанный прокси останавливает сбор. Цикл переживает остановку — одиннадцатичасовой простой это уже показал, пропущенный замер отбрасывается, а не догоняется, — так что час проблем с прокси стоит часа ранних кривых. Час непроксированного сбора стоит риска, который нельзя ни измерить, ни отменить.
+The tradeoff is accepted: a broken proxy halts collection. The loop survives downtime — an eleven-hour outage already proved that; missed snapshots are dropped rather than backfilled — so an hour of proxy trouble costs an hour of early curves. An hour of unproxied collection costs a risk you can neither measure nor undo.
 
-Каким путём пошло соединение, видно в первой же строке лога:
+Which route the connection took is printed on the very first log line:
 
 ```
 INFO  itgraph.tg.client Telegram route: socks5 proxy at itgraph-proxy:1080
 INFO  itgraph.tg.client Telegram route: direct, no proxy configured
 ```
 
-Это единственный способ отличить проксированный деплой от того, куда не доехал `.env`: во втором случае всё работает, ничего не падает, и адрес неправильный. Пароль в лог не попадает никогда.
+This is the only way to tell a proxied deployment apart from one whose `.env` did not make it: in the second case everything works, nothing fails, and the IP is wrong. Passwords are never logged.
 
-### Переезд на другую машину
+### Moving to another machine
 
-**Файл сессии переносится, `login` заново не делается.** Это не удобство, а стоимость в днях сбора: `itgraph.session` — не только ключ авторизации, но и кэш peer'ов, из которого `backfill` и `metadata` берут `access_hash`. У свежей сессии его нет, поэтому все сид-каналы будут пропускаться (`skipped`) до тех пор, пока их не переберёт `resolve` — а он квотируется, пара сотен username в сутки. Подробнее: [файл сессии и что будет, если его потерять](#файл-сессии-и-что-будет-если-его-потерять).
+**Copy the session file; do not run `login` again.** This is not convenience, it is a cost measured in days of collection: `itgraph.session` is not just the auth key, it is also the peer cache where `backfill` and `metadata` get `access_hash`. A fresh session lacks it, so all seed channels will be marked `skipped` until `resolve` works through them — and `resolve` is rate-limited to a couple hundred usernames per day. See [Session file and what happens if you lose it](#session-file-and-what-happens-if-you-lose-it).
 
-Смена адреса у **уже авторизованной** сессии переавторизации не требует — это ровно то же, что переключение региона VPN, которое происходит и так. Подтверждение может спросить только **новый вход** с незнакомого места, то есть именно тот сценарий, которого здесь и не должно быть. `DEVICE_MODEL`, `SYSTEM_VERSION` и `APP_VERSION` при переезде не меняйте.
+Changing the IP of an **already-authorized** session does not require re-authorization — it looks identical to switching VPN regions, which happens anyway. Confirmation is only triggered by a **new login** from an unfamiliar location, which is precisely the scenario we avoid. Keep `DEVICE_MODEL`, `SYSTEM_VERSION`, and `APP_VERSION` unchanged when moving.
 
-## Инвентарь каналов
+## Channel inventory
 
-Ничего нельзя собирать, пока нет списка каналов, с которых собирать. Список берётся из собственных подписок и размечается вручную.
+Nothing can be collected until there is a list of channels to collect from. The list comes from your own subscriptions and is curated manually.
 
 ```bash
-uv run itgraph dump-dialogs   # импорт публичных подписок
-uv run itgraph channels       # сводка по статусам + весь список
+uv run itgraph dump-dialogs   # import public subscriptions
+uv run itgraph channels       # status summary + full list
 uv run itgraph mark <tg_id|@username> --seed|--maybe|--reject ...
 ```
 
-Канал адресуется либо числовым `tg_id`, либо username — с `@` или без, регистр не важен. Если username по какой-то причине числится сразу за двумя каналами (старый владелец ещё не переимпортирован), команда откажется угадывать и попросит указать id.
+A channel can be addressed by numeric `tg_id` or username — with or without `@`, case-insensitive. If a username somehow belongs to two channels in the inventory (the old owner has not been re-imported yet), the command refuses to guess and asks for the numeric ID.
 
-В инвентарь попадает только то, что публично адресуемо: каналы и супергруппы с username. Личные диалоги, старые групповые чаты (тип `Chat`) и каналы без username пропускаются — команда печатает только их количество, без названий. Приватная переписка в базу не попадает никогда.
+Only publicly addressable entities enter the inventory: channels and supergroups with a username. Private dialogs, legacy basic groups (`Chat`), and channels without a username are skipped — the command prints only their count, without names. Private chats never enter the database.
 
-`dump-dialogs` идемпотентен: при повторном запуске он обновляет username и название канала, но не трогает разметку. Каналы не удаляются никогда — отписка от канала не убирает его из инвентаря, а отклонённые каналы остаются в базе: это размеченные данные для будущего классификатора кандидатов.
+`dump-dialogs` is idempotent: re-running it updates usernames and channel titles without touching curation. Channels are never deleted — unsubscribing from a channel does not remove it from the inventory, and rejected channels stay in the database as labeled data for a future candidate classifier.
 
-### Цикл разметки
+### Curation workflow
 
 ```bash
 uv run itgraph dump-dialogs
 uv run itgraph channels --status candidate
 
-# айтишный канал автора о себе — берём в сиды
+# an author's IT channel about their work — promote to seed
 uv run itgraph mark 1234567890 --seed --kind personal
 
-# лента вакансий — то же самое по username
+# job feed — same thing by username
 uv run itgraph mark @example_jobs --seed --kind vacancies
 
-# не про айти — отклоняем, причина обязательна
-uv run itgraph mark 1234567892 --reject --reason crypto --note "торговые сигналы"
+# off-topic — reject, reason is required
+uv run itgraph mark 1234567892 --reject --reason crypto --note "trading signals"
 
-# непонятно, вернёмся позже
+# unsure, revisit later
 uv run itgraph mark 1234567893 --maybe
 
-uv run itgraph channels        # сколько осталось неразмеченных
+uv run itgraph channels        # how many remain unreviewed
 ```
 
-Значения `--kind`: `personal`, `aggregator`, `company`, `vacancies`, `media`, `community`, `event`. Это то, чем канал **является**, а не то, о чём он пишет.
+`--kind` values: `personal`, `aggregator`, `company`, `vacancies`, `media`, `community`, `event`. This describes what the channel **is**, not what topics it posts about.
 
-Значения `--reason`: `not_it`, `adjacent`, `crypto`, `infobiz`, `ads`, `content_farm`, `other_scene`. К любой причине можно добавить `--note` свободным текстом.
+`--reason` values: `not_it`, `adjacent`, `crypto`, `infobiz`, `ads`, `content_farm`, `other_scene`. Any reason can carry a free-text `--note`.
 
-### Добавить каналы по имени
+### Adding channels by name
 
-`dump-dialogs` берёт то, на что аккаунт подписан, `resolve` — то, что нашлось по ссылкам. Список каналов, о которых решение уже принято, добавляется третьей дверью:
+`dump-dialogs` pulls what the account subscribes to; `resolve` pulls what turned up in links. Channels you already know about enter through a third door:
 
 ```bash
 uv run itgraph add @example_channel
 uv run itgraph add --from-file channels.txt --limit 25
 ```
 
-**Подписываться для этого не нужно, и никогда не было дешевле.** Чтобы открыть канал по имени, любой клиент всё равно тратит `contacts.resolveUsername` — тот же запрос, что тратит эта команда. Подписка добавляет сверху `channels.joinChannel`, то есть самый сильный сигнал бана из доступных, и ничего за это не покупает. Плюс тянет в инвентарь весь публичный список диалогов того аккаунта, с которого подписывались. `add` не вступает никуда и не читает список диалогов.
+**Subscribing is unnecessary, and never was cheaper.** To open a channel by name, any client still has to spend `contacts.resolveUsername` — the exact same request this command makes. Subscribing adds `channels.joinChannel` on top, the single strongest ban signal available, and buys nothing in return. It also drags the entire public dialog list of whichever account subscribed into the inventory. `add` joins nothing and never reads dialog lists.
 
-Формат файла — одно имя в строке; пустые строки и `#`-комментарии пропускаются, так что список можно вести с пометками. Принимаются `name`, `@name` и ссылки `t.me/name`, `t.me/s/name`, `t.me/name/123`. Инвайт-ссылки (`t.me/+…`, `joinchat`) отбиваются на разборе — они требуют другого метода и работают только там, куда аккаунт уже впустили. Все плохие строки сообщаются разом, с номерами, **до** первого запроса: ошибка в 90-й строке не должна стоить 89 лукапов.
+File format is one name per line; blank lines and `#` comments are ignored, so you can keep notes alongside names. Accepted forms: `name`, `@name`, and links `t.me/name`, `t.me/s/name`, `t.me/name/123`. Invite links (`t.me/+…`, `joinchat`) are rejected at parse time — they require a different API method and only work where the account has already been admitted. All invalid lines are reported at once with line numbers **before** the first network call: a typo on line 90 should not cost 89 lookups.
 
-Канал, который уже есть в инвентаре, не стоит запроса вообще. Это и есть механизм возобновления: прогон, остановленный на 60-м канале, продолжится с 61-го, если скормить ему тот же файл. `--limit` считает **запросы**, а не строки, — пропущенные бесплатны и бюджет не тратят.
+A channel already in the inventory costs zero requests. That doubles as the resume mechanism: a run interrupted at channel 60 picks up from 61 when given the same file. `--limit` counts **requests**, not lines — skipped rows are free and consume no budget.
 
-Квота на `contacts.resolveUsername` — порядка двухсот в сутки, без батчинга, и делится с `resolve`. Сто каналов это примерно половина дневного бюджета, поэтому лучше несколькими заходами. Если по этому методу недавно прилетал лимит, команда скажет об этом перед стартом — но не откажется работать: `tg_flood_events` записывает прогон, а не аккаунт за ним, и по записи не видно, действует ли ожидание ещё.
+The quota on `contacts.resolveUsername` is roughly two hundred per day, unbatched, shared with `resolve`. A hundred channels is around half the daily budget, so split larger lists across multiple passes. If that method recently hit a flood wait, the command warns before starting — without refusing to run: `tg_flood_events` records the command rather than the underlying account, and a row alone cannot tell whether the wait is still active.
 
-Каждый лукап записывается в журнал резолвов (`tg_resolutions`) под командой `add`: когда, по имени, и что нашлось — канал, не канал или неудача (длинный лимит тоже считается неудачей). Самого имени в журнале нет: имя может оказаться человеком. Из этого журнала `watch` читает свой потолок — `resolution_cap` резолвов за скользящие сутки на все команды вместе (см. «[Растущие кандидаты](#растущие-кандидаты)»), так что прогон `add` съедает долю цикла. Сам `add` потолком не ограничен.
+Every lookup is logged in the resolution journal (`tg_resolutions`) under command `add`: timestamp, by name, and outcome — channel, not a channel, or failure (a long flood wait counts as failure too). The name itself is omitted from the journal: a name could turn out to be a person. From this journal `watch` reads its daily ceiling — `resolution_cap` resolutions per rolling 24 hours across all commands combined (see [Rising candidates](#rising-candidates)), so an `add` run consumes part of the loop's budget. `add` itself is not stopped by that ceiling.
 
-`--seed` и `--kind` работают только с именами в аргументах и отбиваются вместе с `--from-file`. Опечатка резолвится в того, кто держит неправильное имя, и с `--seed` уехала бы в скоуп, не показавшись человеку; список, который никто не перечитывал, — ровно тот случай. Для файла разметка остаётся обычной: `itgraph channels --status candidate`, потом `mark`.
+`--seed` and `--kind` only work with names passed on the command line and are rejected alongside `--from-file`. A typo resolves to whoever holds the wrong username, and with `--seed` it would slip straight into scope unseen by a human; a list nobody re-read is the exact failure case. For file imports, curation stays the usual two steps: `itgraph channels --status candidate`, then `mark`.
 
-Имена, которые не зарезолвились, печатаются в конце. `--failures-out failed.txt` дополнительно кладёт их в файл в том же формате, который читает `--from-file`, с причиной в комментарии — вход следующего прогона порождается, а не перенабирается. При нуле неудач файл не создаётся: пустой пришлось бы интерпретировать.
+Names that failed to resolve are printed at the end. `--failures-out failed.txt` also writes them to a file in the exact format `--from-file` reads, with the failure reason in a comment — turning the next pass's input into a byproduct instead of manual retyping. When zero failures occur, no file is created: an empty file would be ambiguous to interpret.
 
-Разметку существующей записи `add` не трогает никогда — ни статус, ни kind, ни причину отклонения. Обновляется только username и название. Канал, отклонённый неделю назад и оставшийся в списке, останется отклонённым.
+`add` never alters curation on an existing record — neither status, kind, nor rejection reason. Only username and title are refreshed. A channel rejected a week ago that stays in the file stays rejected.
 
-## Сбор истории
+## History collection
 
-Разметка отвечает на вопрос, с каких каналов собирать. `backfill` собирает — выкачивает историю сообщений в сырой слой.
+Curation answers which channels to collect from. `backfill` does the collecting — fetching message history into the raw layer.
 
 ```bash
 uv run itgraph backfill --since 2026-01-01
 ```
 
-Новый сид руками обходить не нужно: это делает `watch`, по странице, когда опросы не просрочены, до `history_walk_since` (см. [обход новых сидов](#обход-новых-сидов)). Оба пользуются одним и тем же обходом, с одним курсором и одним потолком. `backfill` остаётся для обхода глубже и для первого прохода по инвентарю — и для него, как и раньше, цикл надо остановить.
+You do not need to walk a new seed manually: `watch` walks it automatically, a page at a time when no poll is overdue, down to `history_walk_since` (see [walking new seeds](#walking-new-seeds)). Both use the exact same walk, sharing the same cursor and message ceiling. `backfill` remains for deeper walks and the initial pass over the inventory — and for `backfill`, as before, the watch loop must be stopped.
 
-Сохраняется **payload целиком, как пришёл**, кроме того, что называет человека: аккаунты пользователей (последние комментаторы, платные реакторы, автор-пользователь, источник форварда), упоминания по id, подписи под постом и форвардом, списки id. Их `tg/payload.py` убирает до записи — поле становится `null`, элемент списка выпадает, каналы остаются. Ничего из этого не читается, а хранить чужие аккаунты незачем. Ничего не разбирается по дороге: репосты, упоминания, ссылки и язык вычисляются позже из этих же строк. Причина простая — разбор будет меняться много раз, а перекачивать историю ради исправления решения о разборе слишком дорого. Медиафайлы не скачиваются, сохраняются только метаданные из payload.
+**The entire payload is stored as received**, except anything that names a person: user accounts (recent commenters, paid reactors, user authors, forward sources), mentions by user ID, author signatures under posts and forwards, and ID lists. `tg/payload.py` strips these before writing — scalar fields become `null`, list entries are dropped, and channels remain untouched. Nothing derived reads any of it, and there is no reason to store other people's accounts. Nothing is parsed on the way in: reposts, mentions, links, and language are computed later from those same stored rows. The reason is simple — parsing logic will change many times, whereas re-fetching history just to fix a parsing rule is far too expensive. Media files are not downloaded; only metadata inside the payload is kept.
 
-| опция | что делает | по умолчанию |
+| option | what it does | default |
 |---|---|---|
-| `--since` | не запрашивать сообщения старше этой даты | обязательна |
-| `--limit` | обработать не больше стольких каналов | все |
-| `--delay` | опорная пауза между запросами, секунды | 4.0 |
-| `--batch-size` | сообщений за запрос | 100 |
-| `--max-messages` | не больше стольких сообщений с одного канала — никогда, `0` — без потолка | 2000 |
+| `--since` | do not fetch messages older than this date | required |
+| `--limit` | process at most this many channels | all |
+| `--delay` | base pause between requests, seconds | 4.0 |
+| `--batch-size` | messages per request | 100 |
+| `--max-messages` | at most this many messages per channel — ever; `0` for no cap | 2000 |
 
-`backfill` не трогает описания каналов и связанные чаты — это отдельная команда [`itgraph metadata`](#метаданные-каналов), и разделены они не для порядка, а потому что стоят разного.
+`backfill` does not touch channel descriptions or linked discussion chats — that is a separate command, [`itgraph metadata`](#channel-metadata), split not for neatness but because the two cost different quotas.
 
-Потолок `--max-messages` ограничивает канал, а не запуск. Без него несколько крупных новостных агрегаторов, постящих десятки раз в день, займут бо́льшую часть базы — и это самые неинформативные вершины графа: они репостят всех, а их не репостит никто. Достигнув потолка, канал закрывается **насовсем**: обход останавливается, и следующие запуски к нему не возвращаются, даже с более глубоким `--since`. Потолок считается по строкам в сыром слое, поэтому собранное в прошлые запуски тоже идёт в зачёт. В отчёте такие каналы считаются отдельно, как `capped`, а в `cutoff_at` записывается дата самого старого реально сохранённого сообщения, а не запрошенная в `--since`.
+The `--max-messages` cap bounds a channel, not a run. Without it, a handful of high-volume news aggregators posting dozens of times a day would dominate the database — while being the least informative nodes in the graph: they repost everyone and nobody reposts them. Once a channel hits the cap, it is closed **permanently**: the walk stops and future runs skip it even with an older `--since`. The cap counts rows already in the raw layer, so messages from previous runs count toward it. The report counts these channels separately as `capped`, and `cutoff_at` records the timestamp of the oldest actually saved message rather than the date passed to `--since`.
 
-### Осторожный первый запуск
+### Careful first run
 
-Полный проход по 200+ каналам — это несколько тысяч запросов и **часы работы**. Это первая команда проекта, которая обращается к Telegram в объёме, поэтому начинать нужно с малого:
+A full pass across 200+ channels is several thousand requests and **hours of runtime**. This is the project's first command that talks to Telegram at scale, so start small:
 
 ```bash
-# два канала, неглубоко — посмотреть, что вообще происходит
+# two channels, shallow — see what actually happens
 uv run itgraph backfill --since 2026-06-01 --limit 2
 
-uv run itgraph channels --backfill   # что получилось
+uv run itgraph channels --backfill   # inspect the result
 ```
 
-Убедившись, что всё разумно, можно постепенно поднимать `--limit` и опускать `--since`. Прерывать команду безопасно: прогресс каждого канала сохраняется вместе с сообщениями, которые он описывает, в одной транзакции — следующий запуск продолжит с того же места, а не начнёт заново.
+Once everything looks sensible, gradually raise `--limit` and move `--since` earlier. Interrupting the command is safe: each channel's progress commits in the same transaction as the messages it covers — the next run resumes from where it stopped rather than starting over.
 
-Значения по умолчанию намеренно медленные. Ускорять `--delay` без причины не стоит: лимиты Telegram считаются на аккаунт, поэтому спешка ничего не выигрывает, а выглядит как бот.
+The defaults are intentionally slow. Speeding up `--delay` without good reason gains nothing: Telegram rate limits apply per account, so rushing saves no quota and just looks automated.
 
-**Первый проход по всему инвентарю — это часы, но не дни.** Раньше здесь стояло «несколько дней»: каждый канал стоил двух запросов с суточной квотой ещё до первого сообщения, и проход по паре сотен каналов упирался в счётчик, который никакими паузами не сокращается. Теперь обход истории не тратит ни одного квотируемого запроса — `messages.getHistory` лимитируется всплеском, а не сутками, — поэтому ограничение здесь только время. Считайте по паре секунд на сотню сообщений плюс паузы между каналами.
+**An initial pass over the whole inventory takes hours, not days.** This section used to say "several days": each channel previously cost two daily-quota requests before fetching its first message, so walking a couple hundred channels hit a daily counter that no amount of sleeping could shrink. Now history walking spends zero daily-quota calls — `messages.getHistory` is burst-limited rather than day-limited — so runtime is bounded only by time. Figure a couple of seconds per hundred messages plus inter-channel pauses.
 
-Прерывать всё равно безопасно, и `--limit` никуда не делся: он полезен, чтобы посмотреть на поведение до того, как отпускать команду на весь инвентарь.
+Interrupting is still safe, and `--limit` is still there: it helps inspect behavior before turning the command loose on the full inventory.
 
-### Паузы
+### Pacing
 
-Пауза перед запросом не фиксированная. Она берётся случайно из полосы вокруг `--delay` (±50%, то есть `[2, 6]` секунды при значении по умолчанию), и изредка — примерно раз на пятьдесят запросов — вместо неё берётся длинная пауза 20–60 секунд. Между каналами берётся отдельная пауза 10–40 секунд — единственная граница в обходе, где паузы раньше не было вообще.
+The delay before each request is not fixed. It is sampled uniformly around `--delay` (±50%, i.e. `[2, 6]` seconds at the default), and occasionally — roughly once every fifty requests — replaced by a long pause of 20–60 seconds. Between channels there is a separate 10–40 second pause — a boundary where previously there was no pause at all.
 
-Стоит понимать, что чинит что. Случайность интервалов не уменьшает **число** запросов за сутки, поэтому на суточный счётчик она не влияет никак — это дешёвая маскировка, а не защита. Суточный расход снижает не она, а то, что квотируемых запросов в обходе больше нет: peer берётся из кэша сессии, а описания и связанные чаты ушли в [`itgraph metadata`](#метаданные-каналов). Плюс длинный `FloodWait` останавливает запуск вместо того, чтобы просидеть в нём сутки.
+Keep clear what solves what. Jitter does not reduce the **count** of requests per day, so it does nothing for daily counters — it is cheap camouflage, not protection. Daily quota is saved not by jitter, but by removing quota-bearing calls from the walk: peers come from the session cache, and descriptions plus linked chats moved to [`itgraph metadata`](#channel-metadata). On top of that, a long `FloodWait` aborts the run instead of sitting idle in it for a day.
 
-| настройка (`.env`) | что делает | по умолчанию |
+| setting (`.env`) | what it controls | default |
 |---|---|---|
-| `pacing_jitter` | ширина полосы вокруг `--delay`, долей от него | `0.5` |
-| `pacing_long_pause_chance` | вероятность длинной паузы вместо обычной | `0.02` |
-| `pacing_long_pause_min` / `_max` | границы длинной паузы, секунды | `20` / `60` |
-| `backfill_channel_pause_min` / `_max` | пауза между каналами, секунды | `10` / `40` |
-| `flood_abort_threshold` | выше этого `FloodWait` запуск останавливается, а не пережидается | `1800` |
-| `request_timeout_seconds` | сколько ждать ответа на **один запрос**, прежде чем бросить его | `180` |
-| `channel_metadata_max_age_days` | сколько дней сохранённое описание канала считается свежим | `30` |
+| `pacing_jitter` | width of the jitter band around `--delay`, as a fraction of it | `0.5` |
+| `pacing_long_pause_chance` | probability of a long pause instead of a normal one | `0.02` |
+| `pacing_long_pause_min` / `_max` | long pause bounds, seconds | `20` / `60` |
+| `backfill_channel_pause_min` / `_max` | pause between channels, seconds | `10` / `40` |
+| `flood_abort_threshold` | `FloodWait` above this aborts the run instead of sleeping | `1800` |
+| `request_timeout_seconds` | how long to wait for **one request** before aborting it | `180` |
+| `channel_metadata_max_age_days` | how many days a stored channel description stays fresh | `30` |
 
-`request_timeout_seconds` ограничивает только сам запрос — ожидание лимита из него вынесено и по-прежнему не ограничено ничем. Значение обязано быть больше `flood_sleep_threshold` (Telethon пережидает короткий лимит **внутри** запроса), иначе настройки не пройдут валидацию.
+`request_timeout_seconds` bounds only the request itself — waiting out a flood limit sits outside it and remains unbounded. It must be larger than `flood_sleep_threshold` (Telethon sleeps through short waits **inside** a request), or settings validation fails.
 
-Трогать их в обычной работе не нужно. Повод появляется после инцидента: получили длинный `FloodWait` — есть смысл поднять паузы между каналами; собираете каналы, которые часто меняют описание — опустить `channel_metadata_max_age_days`.
+Leave these untouched during normal operation. The time to adjust them is after an incident: hit a long `FloodWait` → raise the inter-channel pause; collecting channels that constantly rewrite their descriptions → lower `channel_metadata_max_age_days`.
 
-### Как читать состояние
+### Reading collection state
 
 ```bash
 uv run itgraph channels --backfill
 ```
 
-Последняя колонка показывает, докуда дошёл сбор:
+The last column shows how far collection has progressed:
 
-| значение | смысл |
+| value | meaning |
 |---|---|
-| `-` | канал ещё не трогали |
-| `running` | идёт сейчас, либо прошлый запуск прервали |
-| `complete to 2026-01-01` | история собрана до этой даты |
-| `skipped` | не собирали и не из-за ошибки: нет username, либо файл сессии не знает этого канала (см. [файл сессии](#файл-сессии-и-что-будет-если-его-потерять)) |
-| `failed/permanent` | канал приватный, удалён или username больше не резолвится; повторно не запрашивается |
-| `failed/transient` | сеть, таймаут, ошибка сервера; следующий запуск попробует снова |
+| `-` | channel has not been touched yet |
+| `running` | currently running, or the previous run was interrupted |
+| `complete to 2026-01-01` | history collected back to this date |
+| `skipped` | not collected, and not due to an error: missing username, or the session file does not know this channel (see [session file](#session-file-and-what-happens-if-you-lose-it)) |
+| `failed/permanent` | channel is private, deleted, or its username no longer resolves; will not be retried |
+| `failed/transient` | network, timeout, or server error; the next run will retry |
 
-Повторный запуск с той же датой пропускает уже собранные каналы. Запуск с **более ранней** датой не пропускает, а продолжает вглубь — поэтому окно можно расширять постепенно.
+Re-running with the same date skips already-collected channels. Running with an **earlier** date does not skip them — it continues deeper, allowing you to expand the window incrementally.
 
-При `FloodWaitError` короче `flood_abort_threshold` (по умолчанию 30 минут) команда честно спит столько, сколько сказал Telegram, и повторяет тот же запрос. Другой сессии или аккаунта на этом пути нет ни в одной ветке: обход лимита — это то, что превращает ограничение в блокировку.
+On a `FloodWaitError` shorter than `flood_abort_threshold` (30 minutes by default), the command honestly sleeps as long as Telegram specifies and retries the same request. No alternate session or account exists anywhere on this path: evading a rate limit is what turns throttling into a ban.
 
-### Что делать, если запуск остановился сам
+### What to do if a run stops on its own
 
-Ожидание длиннее порога не пережидается внутри процесса. Команда печатает обычный отчёт (это реально сделанная и уже закоммиченная работа), затем в stderr — сколько ждать и с какого момента можно продолжать, и завершается с кодом 1:
+Waits longer than the threshold are not slept out in-process. The command prints its normal summary (actual committed work already saved), prints to stderr how long to wait and when work can resume, and exits with status 1:
 
 ```
 completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph metadata`
@@ -418,117 +421,117 @@ FloodWait of 86400s exceeds the 1800s halt threshold; stopping.
 Work may resume after 2026-07-27 14:05 UTC.
 ```
 
-Делать нужно ровно одно: дождаться названного времени и запустить ту же команду снова. Обход продолжится с сохранённого курсора, как после любого другого прерывания; канал, на котором всё остановилось, ошибочным не помечается и из будущих запусков не выпадает. Ненулевой код возврата нужен, чтобы остановленный запуск не выглядел успешным в расписании.
+There is only one thing to do: wait until the stated time and run the same command again. The walk resumes from its saved cursor like after any interruption; the channel it stopped on is not marked failed and is not dropped from future runs. The non-zero exit code prevents a halted scheduled run from looking successful.
 
-Последняя клауза отчёта — сколько каналов ждут `itgraph metadata`. Она печатается всегда, когда таким каналам есть чему быть, и считается из базы, без единого запроса.
+The trailing clause reports how many channels await `itgraph metadata`. It prints whenever there are any, computed from the database with zero network calls.
 
-Сутки ожидания на этой команде теперь означают что-то новое, а не привычную суточную квоту: обход истории квотируемых методов не трогает. Стоит посмотреть в `tg_flood_events`, какой метод назван, прежде чем что-то менять в настройках.
+A day-long wait on this command now signals something new rather than the old daily quota: history walking no longer touches quota-bearing methods. Check `tg_flood_events` to see which method triggered it before changing settings.
 
-### Что именно упёрлось
+### What exactly hit the limit
 
-Каждое ожидание записывается в таблицу `tg_flood_events` вместе с методом, который его вызвал. Отдельной команды для чтения у неё нет: таблица читается через туннель читателя, как любая другая.
+Every flood wait is recorded in `tg_flood_events` along with the method that triggered it. There is no separate CLI command to read it: inspect it through the reader tunnel like any other table.
 
-Ради чего это заведено: у каждой команды теперь свой квотируемый метод, и колонка `command` — это то, что делает такое соответствие **проверяемым**.
+Why this table exists: each command now owns its own quota-bearing method, and the `command` column makes that invariant **verifiable**.
 
-| команда | что тратит | суточная квота |
+| command | what it spends | daily quota |
 |---|---|---|
-| `resolve` | `contacts.resolveUsername`, `channels.getChannels` | да, и самая жёсткая — порядка пары сотен в сутки, батчей у неё нет |
-| `metadata` | `channels.getFullChannel` | да |
-| `backfill` | `messages.getHistory` | нет — лимитируется всплеском, ожидания секундные |
+| `resolve` | `contacts.resolveUsername`, `channels.getChannels` | yes, and the strictest — around a couple hundred per day, unbatched |
+| `metadata` | `channels.getFullChannel` | yes |
+| `backfill` | `messages.getHistory` | no — burst-limited, waits are seconds |
 
-`ResolveUsernameRequest`, записанный под командой `backfill` или `metadata`, — это не курьёз, а регрессия: обе обязаны брать peer из кэша сессии, а не резолвить username. Именно ради этой проверки колонка и существует — по имени метода такое не увидеть.
+A `ResolveUsernameRequest` logged under `backfill` or `metadata` is not a curiosity — it is a regression: both must read peers from the session cache instead of resolving usernames. That check is the entire reason the `command` column exists; a method name alone could never catch it.
 
-Чего таблица **не** говорит:
+What the table does **not** tell you:
 
-- **Строка не доказывает, что запрос ушёл в сеть.** Telethon ведёт свой учёт ожиданий по методам и отказывает в методе, который ещё под ожиданием, — такой отказ приходит тем же `FloodWaitError`. Отличить его от настоящего лимита по самому исключению нельзя, поэтому таблица и не пытается: считать строки как потраченные запросы значит завышать расход.
-- **Коротких ожиданий здесь нет.** Всё, что короче `flood_sleep_threshold` (60 секунд), Telethon пересыпает сам и до записи не доводит. А растущая частота именно коротких ожиданий — это ранний признак того, что троттлинг начался, и он отсюда не виден.
+- **A row does not prove a request went over the wire.** Telethon tracks waits per method internally and rejects calls to a method still under cooldown — raising the exact same `FloodWaitError`. The exception itself cannot distinguish the two, so the table does not try: counting rows as spent requests overcounts actual traffic.
+- **Short waits are absent.** Anything shorter than `flood_sleep_threshold` (60 seconds) is slept through silently inside Telethon and never reaches the table. Yet a rising rate of short waits is the early sign that throttling has begun, and it is invisible here.
 
-### Файл сессии и что будет, если его потерять
+### Session file and what happens if you lose it
 
-Канал адресуется по `access_hash`, который выдаётся **на каждый аккаунт свой**. В базе хранятся только `tg_id` и username; хэши живут в файле сессии, куда Telethon складывает их по мере того, как узнаёт о каналах — при `dump-dialogs`, при `resolve`.
+A channel is addressed by its `access_hash`, issued **per account**. The database stores only `tg_id` and username; hashes live in the session file where Telethon caches them as it encounters channels — during `dump-dialogs` and `resolve`.
 
-`backfill` и `metadata` берут peer **только оттуда** и в сеть за ним не ходят. Это и есть то, что держит их вне суточной квоты, но у этого есть обратная сторона: канал, которого файл сессии не знает, будет **пропущен** — со статусом `skipped` и записанной причиной, — а не отрезолвлен по-тихому. Пропуск не помечает канал ошибочным и не выводит его из области сбора; следующий запуск с прогретым кэшем обойдёт его как обычно.
+`backfill` and `metadata` pull peers **exclusively from there** and never go to the network for one. That keeps both out of daily quota, with one tradeoff: a channel unknown to the session file is **skipped** — with status `skipped` and a recorded reason — rather than quietly resolved. Skipping does not mark the channel failed and does not remove it from collection scope; the next run with a warmed cache collects it as usual.
 
-Практический вывод: потеря `itgraph.session` **не теряет данные**, но до `dump-dialogs` (для своих подписок) или `resolve` (для найденных по ссылке) обход будет пропускать каналы. Если очередной `backfill` вдруг отчитался о десятках `skipped` — смотреть надо сюда.
+Practical takeaway: losing `itgraph.session` **loses no data**, but until `dump-dialogs` (for subscriptions) or `resolve` (for channels found via links) warms the cache again, collection will skip channels. If a `backfill` run suddenly reports dozens of `skipped` channels, look here first.
 
-Резервных копий сессии не делайте: это полный доступ к аккаунту.
+Do not back up the session file: it is full account access.
 
-## Метаданные каналов
+## Channel metadata
 
-Описание канала и связанный чат обсуждений приходят одним запросом — `channels.getFullChannel`. Он не кэшируется, то есть это поход в сеть каждый раз, и у него **суточная квота**. Двести каналов — это двести квотируемых запросов, потраченных на то, чтобы перечитать описание, которое меняется раз в несколько месяцев.
+A channel's description and linked discussion chat arrive in one request — `channels.getFullChannel`. It is not cached, so every call goes over the wire and counts against a **daily quota**. Two hundred channels would spend two hundred daily-quota requests just to re-read descriptions that change once every few months.
 
-Поэтому это отдельная команда, а не шаг обхода истории:
+That is why it is its own command rather than a step inside history collection:
 
 ```bash
 uv run itgraph metadata --limit 50
 ```
 
-| опция | что делает | по умолчанию |
+| option | what it does | default |
 |---|---|---|
-| `--limit` | запросить не больше стольких каналов | все, кому пора |
-| `--delay` | опорная пауза между запросами, секунды | 4.0 |
-| `--refresh` | перезапросить всех, даже тех, чьё сохранённое описание ещё свежее | выключено |
+| `--limit` | fetch at most this many channels | all that are due |
+| `--delay` | base pause between requests, seconds | 4.0 |
+| `--refresh` | re-fetch all channels, even those whose stored description is still fresh | off |
 
-Свежесть считается по `channel_metadata_max_age_days` (по умолчанию 30). Канал, чьё описание моложе этого срока, команда молча пропускает; `--refresh` — это способ сказать «я знаю, что сохранённое врёт».
+Freshness uses `channel_metadata_max_age_days` (30 by default). Channels whose description is newer than that are silently skipped; `--refresh` is how you say "I know the stored copy is stale."
 
-**Зачем разделять.** Пока метаданные запрашивались перед каждым обходом, запуск, упёршийся в их квоту, не собирал и историю — дорогой проход утаскивал за собой дешёвый. Теперь `metadata` может остановиться на первом же канале, а следующий `backfill` всё равно обойдёт весь инвентарь. Ровно это и проверяется тестом `test_a_halted_metadata_pass_leaves_history_collectable`.
+**Why split them.** When metadata ran before every walk, hitting its quota prevented history collection too — the expensive pass dragged the cheap one down with it. Now `metadata` can halt on the very first channel and the next `backfill` still walks the entire inventory. That is exactly what `test_a_halted_metadata_pass_leaves_history_collectable` verifies.
 
-Практический ритм: `backfill` — когда захочется, `metadata` — примерно раз в месяц. Первый проход по инвентарю удобно разложить на несколько заходов через `--limit`; остановка стоит только остатка этой очереди.
+Practical cadence: `backfill` whenever needed, `metadata` roughly once a month. Splitting the first inventory pass with `--limit` is convenient; stopping early only leaves the rest of that queue for later.
 
-Забыть про команду сложно: `backfill` в конце отчёта печатает, сколько каналов её ждут.
+Hard to forget to run it: `backfill` prints at the end of its report how many channels are waiting for it.
 
 ```
 completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph metadata`
 ```
 
-Как и `backfill`, команда пропускает каналы, которых не знает файл сессии, вместо того чтобы резолвить их username: резолв — это [`itgraph resolve`](#resolve) и его бюджет. Ведёт себя при лимитах так же: короткий `FloodWait` пережидает, на длинном останавливается с кодом 1 и печатает, когда можно продолжать.
+Just like `backfill`, the command skips channels missing from the session file instead of resolving their usernames: resolution belongs to [`itgraph resolve`](#resolve) and its budget. Flood wait behavior is the same: sleeps through short `FloodWait`s, exits with code 1 on long ones and prints when to resume.
 
-## Слежение в реальном времени
+## Real-time watching
 
-`backfill` собирает историю и заканчивается. `watch` не заканчивается: он опрашивает seed-каналы по расписанию, складывает новые посты в сырой слой и пишет **снимки метрик** — сколько у поста просмотров, репостов, реакций и комментариев в этот момент.
+`backfill` collects history and finishes. `watch` never finishes: it polls seed channels on schedule, appends new posts to the raw layer, and records **metric snapshots** — how many views, forwards, reactions, and comments a post has at that moment.
 
 ```bash
 uv run itgraph watch
 ```
 
-Снимки нужны потому, что `tg_raw_messages` неизменяем по конструкции: первая загрузка сообщения выигрывает, и счётчик там жить не может. Каждое число просмотров в базе — это один замер, сделанный тогда, когда backfill дошёл до канала, на посте случайного возраста. Всплеск по одному замеру не виден вообще: 5000 просмотров — это много или мало, зависит от канала и от того, сколько посту часов.
+Snapshots are necessary because `tg_raw_messages` is immutable by design: the first fetch of a message wins, so live counters cannot live there. Every view count in the raw table is a single sample taken when `backfill` happened to reach the channel, on a post of arbitrary age. A spike is invisible from one sample: whether 5,000 views is high or low depends on the channel and how many hours old the post is.
 
-### Один запрос делает два дела
+### One request does two jobs
 
-`messages.getHistory` возвращает каждое сообщение со счётчиками **на момент ответа**. Поэтому одно окно свежей истории канала отвечает сразу на два вопроса: не появилось ли нового и что сейчас с уже известными постами. Стоимость — на канал за цикл, а не на пост: у канала с четырьмя живыми постами все четыре обновляются одним запросом.
+`messages.getHistory` returns each message with its counters **as of the response time**. A single window of a channel's recent history therefore answers two questions at once: whether anything new was posted, and where already-known posts currently stand. Cost is per channel per poll, not per post: a channel with four live posts updates all four in one request.
 
-### Расписание
+### Schedule
 
-Пост читается по затухающему графику от момента публикации — 15 минут, 30, час, 2, 4, 8, 24, 48 — и после этого по расписанию не читается; дальше — только [поздние чтения](#поздние-чтения), которые запросов не добавляют. Момент опроса канала — самый ранний из графиков его живых постов; у канала, где живых постов нет, интервал берётся из его собственного темпа публикаций и зажимается в границы (по умолчанию от 30 минут до 12 часов).
+A post is sampled on a decaying schedule from publication — 15 minutes, 30m, 1h, 2h, 4h, 8h, 24h, 48h — and leaves the active schedule after that; beyond that point only [late readings](#late-readings) apply, which add zero requests. A channel's next poll time is the earliest scheduled reading among its live posts; for a channel with no live posts, the interval comes from its own publishing pace clamped to bounds (30 minutes to 12 hours by default).
 
-Отсюда бюджет. По инвентарю на 500+ каналов это порядка 3–4 тысяч запросов в сутки — примерно один запрос в 20–25 секунд, то есть мягче, чем шёл backfill.
+From that follows the budget. Across a 500+ channel inventory, that is roughly 3–4k requests per day — about one request every 20–25 seconds, gentler than `backfill`.
 
-**Пропущенный замер пропадает, а не берётся позже.** Ноутбук закрыли на восемь часов — проснувшись, `watch` не будет догонять очередь: у каждого поста берётся тот замер, который соответствует его *текущему* возрасту, а пролетевшие просто не случились. Это не компромисс, а решение: замер, который должен был случиться на 30-й минуте жизни поста, а взят на восьмом часу — это не опоздавший замер ранней кривой, а другой замер под её именем. Цена — у постов, опубликованных ночью или во время простоя, ранней кривой не будет; они останутся измеримы по поздним сигналам.
+**A missed snapshot is lost, never caught up later.** If a laptop sleeps for eight hours, on wake `watch` will not backfill the backlog: each post gets the snapshot matching its *current* age, and skipped ones simply never happened. That is a decision, not a compromise: a snapshot meant for minute 30 of a post's life taken at hour 8 is not a late early-curve sample, it is a different measurement wearing the wrong name. The cost is that posts published overnight or during downtime have no early curve; they remain measurable on later signals.
 
-По той же причине всё, что читает `tg_message_metrics`, обязано брать возраст как `observed_at` минус дату публикации, а не как «какой это по счёту замер».
+For the same reason, anything reading `tg_message_metrics` must compute age as `observed_at` minus publication time, never as "which sample number this is."
 
-### Поздние чтения
+### Late readings
 
-Окно запроса меряется в сообщениях, а не во времени, поэтому в нём приходят и посты старше 49 часов: у медианного канала окно тянется примерно на 17 дней назад. Раньше их счётчики выбрасывались как «переставшие двигаться» — а они двигаются: просмотры от первых суток ко вторым растут в медиане в 1,12 раза. Теперь пост старше горизонта, но моложе `watch_late_horizon_days`, получает снимок в тот опрос, который первым пришёл после очередного позднего возраста из `watch_late_offsets_days`, если на этом возрасте его ещё не читали. Один снимок на опрос, сколько бы возрастов ни прошло, и с моментом самого опроса.
+The fetch window is measured in messages rather than time, so posts older than 49 hours arrive in it too: on the median channel, the window reaches back roughly 17 days. Previously their counters were discarded as "done moving" — except they do still move: views grow 1.12x at the median between day one and day two. Now a post past the active horizon but younger than `watch_late_horizon_days` gets a snapshot on the first poll after each late age in `watch_late_offsets_days` if not already sampled at that age — one snapshot per poll regardless of how many offsets elapsed, stamped with the poll's own time.
 
-Это единственный замер в проекте, который берётся позже своего момента, — и правило выше этому не противоречит: пропущенный замер выбрасывают, чтобы простой не превратился в шквал запросов, а позднее чтение запроса не стоит. Поздние посты **не делают канал просроченным и не расширяют окно**: пост, до которого окно не дотянулось, не читается. Так что у каналов, публикующих больше трёх постов в день, поздних чтений почти не будет.
+This is the only snapshot in the project taken past its nominal mark — and the rule above still holds: missed early snapshots are dropped so downtime does not trigger a storm of requests, whereas a late reading costs no extra request. Late posts **never make a channel overdue and never widen the window**: a post outside the window is not read. Channels posting more than three times a day will therefore have almost no late readings.
 
-Скоринг их не видит: полосы возраста кончаются окном оповещений, а подгонка базовых линий берёт только снимки моложе горизонта. Судить по ним будет отдельное изменение — раздел «второе дыхание» в недельном списке.
+Scoring ignores them: age bands end at the alert window, and baseline fitting uses only snapshots younger than the horizon. They feed a dedicated consumer — the "second wind" section in the weekly list.
 
-| настройка (`.env`) | что делает | по умолчанию |
+| setting (`.env`) | what it does | default |
 |---|---|---|
-| `watch_late_offsets_days` | поздние возрасты в днях; пустой список выключает поздние чтения | `[3, 4, 5, 7, 10, 14, 21, 30]` |
-| `watch_late_horizon_days` | старше этого пост не читается вовсе | `35` |
+| `watch_late_offsets_days` | late ages in days; an empty list disables late readings | `[3, 4, 5, 7, 10, 14, 21, 30]` |
+| `watch_late_horizon_days` | posts older than this are not sampled at all | `35` |
 
-В строке итога цикла поздние снимки входят в общее число и названы отдельно: `polled 25, 3 new messages, 61 snapshots (9 late)`.
+In the loop's summary line, late snapshots are included in the total and broken out separately: `polled 25, 3 new messages, 61 snapshots (9 late)`.
 
-### Тихие часы
+### Quiet hours
 
-Ночью опрос не идёт: по умолчанию с 02:00 до 07:00 в зоне `watch_timezone`. Живые аккаунты спят, это снимает заметную долю суточных запросов, и ничего в этом корпусе не требует минутной реакции в четыре утра. Чтобы выключить — задать одинаковые `watch_quiet_from_hour` и `watch_quiet_to_hour`.
+Polling pauses overnight: 02:00–07:00 in `watch_timezone` by default. Real user accounts sleep, this cuts a noticeable share of daily requests, and nothing in this corpus needs sub-minute reaction at four in the morning. To disable quiet hours, set `watch_quiet_from_hour` and `watch_quiet_to_hour` to the same value.
 
-### Сессию держит один процесс
+### One process holds the session
 
-Это первый процесс в проекте, который живёт постоянно, и он занимает файл сессии на всё время работы. Два процесса на одном файле сессии — это испорченный файл и, в худшем случае, отозванная авторизация, поэтому теперь **каждая сетевая команда берёт эксклюзивную аренду**, а не берущая — отказывается:
+This is the first long-running process in the project, and it occupies the session file for its entire lifetime. Two processes sharing a session file means a corrupted file and, at worst, a revoked authorization, so **every networked command takes an exclusive lease**, and a command that cannot acquire it refuses to run:
 
 ```
 $ uv run itgraph backfill --since 2026-05-01
@@ -536,34 +539,34 @@ the Telegram session itgraph.session is in use by itgraph watch pid=4131@olga-mi
 One process at a time may hold it — two would corrupt the session file. Stop the running command (or the `itgraph watch` loop) and try again.
 ```
 
-Практически: чтобы сделать `backfill`, `metadata`, `resolve` или `add`, цикл надо остановить. Аренда — это advisory-lock в Postgres, живущий на отдельном соединении, поэтому убитый процесс освобождает её сам: чистить нечего, PID-файлов нет.
+In practice: to run `backfill`, `metadata`, `resolve`, or `add`, stop the watch loop first. The lease is a Postgres advisory lock on a dedicated connection, so a killed process releases it automatically: nothing to clean up, no PID files.
 
-`watch` останавливается по Ctrl-C или `SIGTERM`, дочитав текущий канал. Оговорка важная: обработчик сигнала выставляет флаг, который цикл читает **между** итерациями, — значит, цикл, заблокированный внутри одного `await`, по `SIGTERM` не остановится вообще. Именно поэтому у запросов есть срок, а у цикла — сторож (см. [обрыв связи](#что-происходит-при-обрыве-связи)); 90-секундный grace period пода — последняя линия, а не первая.
+`watch` stops on Ctrl-C or `SIGTERM` after finishing the current channel. One important caveat: the signal handler sets a flag checked **between** iterations — meaning a loop blocked inside a single `await` will not exit on `SIGTERM` at all. That is why requests have a timeout and the loop has a stall watchdog (see [disconnect handling](#what-happens-on-disconnect)); the pod's 90-second grace period is the last line of defense, not the first.
 
-### Что происходит при лимитах
+### What happens on rate limits
 
-Короткий `FloodWait` пережидается и запрос повторяется — как везде. Длинный, на котором `backfill` останавливается с кодом 1, здесь **не останавливает цикл**: всё расписание сдвигается за конец ожидания, и работа продолжается. Пакетное задание может позволить себе выйти, а цикл — нет, потому что работать и есть его продукт.
+Short `FloodWait`s are slept out and retried like everywhere else. A long wait that causes `backfill` to exit with code 1 does **not stop the loop** here: the entire schedule shifts past the end of the wait and work continues. A batch job can afford to exit; a daemon cannot, because staying up is its job.
 
-Лимиты пишутся в `tg_flood_events` под командой `watch`. Опрос и обход не тратят ни одного квотируемого запроса — peer берётся из кэша сессии, как и у `backfill`. Квотируемые запросы цикла — только [резолв растущих кандидатов](#резолв-растущих-кандидатов), не больше `resolution_cap` за сутки на все команды вместе. Поэтому строка с `GetFullChannelRequest` под `watch` — регрессия всегда, а `ResolveUsernameRequest` или `GetChannelsRequest` — регрессия, только если резолвов цикла за сутки больше потолка (это и ловит алерт на `itgraph_telegram_resolutions_24h{command="watch"}`).
+Rate limits are recorded in `tg_flood_events` under command `watch`. Polling and walking spend zero quota-bearing calls — peers come from the session cache, just like `backfill`. The loop's only quota-bearing calls are [resolving rising candidates](#resolving-rising-candidates), capped at `resolution_cap` per rolling day across all commands combined. A `GetFullChannelRequest` row under `watch` is therefore always a regression, while `ResolveUsernameRequest` or `GetChannelsRequest` is a regression only if loop resolutions in 24 hours exceed the cap (caught by the alert on `itgraph_telegram_resolutions_24h{command="watch"}`).
 
-### Что происходит при обрыве связи
+### What happens on disconnect
 
-13 августа 2026 года цикл перестал собирать и не перестал работать: 67 часов `active (running)`, 551 канал просрочен, ни одной ошибки в логах после первой минуты. Telegram закрыл соединение, Telethon начал переподключение, цикл в этот момент отправил очередной запрос — а `send()` принимает запросы всё время, пока идёт переподключение. Запрос лёг в очередь отправки. Когда переподключение окончательно провалилось, Telethon завершил с ошибкой только те запросы, что уже ушли в сеть; тот, что остался в очереди, не был ни отправлен, ни завершён. `await` на нём не вернулся никогда.
+On August 13, 2026, the loop stopped collecting while staying up: 67 hours of `active (running)`, 551 channels overdue, zero errors in the logs after the first minute. Telegram closed the connection, Telethon began reconnecting, and the loop sent the next request right then — `send()` keeps accepting requests while reconnecting. The request went into the send queue. When reconnection eventually failed, Telethon failed only the requests already on the wire; the queued one was neither sent nor failed. Its `await` never returned.
 
-Отсюда три вещи, каждая из которых закрывает свой слой:
+From that come three layers, each closing one failure mode:
 
-- **У каждого запроса есть срок.** Прошёл — запрос бросается, а соединение считается негодным и закрывается: следующий канал не будет опрошен через то же соединение. Ожидание лимита при этом по-прежнему не ограничено, это разные вещи.
-- **Цикл проверяет соединение перед каждым опросом** и переподключается сам. Пока связи нет, он не опрашивает никого и **не пишет никому ошибок**: обрыв — это не вина каналов, которые в этот момент были просрочены, и они не должны разъезжаться по backoff'у из-за него.
-- **Цикл, который перестал продвигаться, выходит с ненулевым кодом**, и кластер поднимает его заново. Продвижение — это опрос, который чем-то закончился: сохранил, пропустил или получил ошибку от Telegram. Проверка живёт в отдельной задаче рядом с циклом, а не внутри него: проверка внутри срабатывает, только если цикл дошёл до своей следующей итерации, а он именно этого и не делал.
+- **Every request has a timeout.** If it expires, the request is aborted and the connection is treated as broken and closed: the next channel will not be polled over the same dead socket. Waiting out a rate limit remains unbounded; those are separate things.
+- **The loop checks the connection before every poll** and reconnects on its own. While offline, it polls nothing and **records no errors against channels**: a dropped link is not the fault of whichever channels happened to be due, and they should not drift apart in backoff over it.
+- **A loop that stops making progress exits non-zero**, letting the cluster restart it. Progress means a poll that finished somehow: saved, skipped, or received an error from Telegram. The check runs in a separate task beside the loop rather than inside it: an inside check only fires when the loop reaches its next iteration, and reaching the next iteration was the exact thing that failed.
 
-Простой запуск не тревожит: пустая очередь, тихие часы и сдвинутое лимитом расписание считаются нормальной работой, а не молчанием.
+An idle run does not trigger it: an empty queue, quiet hours, and a rate-limit-shifted schedule count as normal operation, not a stall.
 
-| настройка (`.env`) | что делает | по умолчанию |
+| setting (`.env`) | what it controls | default |
 |---|---|---|
-| `watch_reconnect_delay_seconds` | пауза между попытками переподключиться | `30` |
-| `watch_stall_minutes` | сколько цикл может не завершить ни одного опроса, прежде чем выйти | `30` |
+| `watch_reconnect_delay_seconds` | pause between reconnect attempts | `30` |
+| `watch_stall_minutes` | how long the loop may go without finishing any poll before exiting | `30` |
 
-### Посмотреть, что происходит
+### Inspecting status
 
 ```bash
 uv run itgraph watch-status
@@ -575,533 +578,533 @@ oldest overdue by 0:04:31
 snapshots: 118 in the last hour, 2843 in the last day, 61204 in all
 ```
 
-Команда не берёт аренду сессии — иначе её нельзя было бы запустить, пока цикл работает, то есть ровно тогда, когда она нужна.
+This command takes no session lease — otherwise you could not run it while the loop is running, which is the exact moment you need it.
 
-### Обход новых сидов
+### Walking new seeds
 
-Сид, у которого обход истории не завершён, `watch` обходит сам: неважно, как канал стал сидом — `itgraph mark --seed`, `itgraph add --seed` или кнопкой в боте. Останавливать цикл и запускать `backfill` руками для этого не нужно.
+Any seed whose history walk is incomplete is walked by `watch` itself — whether marked via `itgraph mark --seed`, `itgraph add --seed`, or a bot button. There is no need to stop the loop and run `backfill` manually for it.
 
-- **До какой глубины.** До `history_walk_since` — по умолчанию 24 июля 2025 года, до этой даты обойден весь первый инвентарь. Действует тот же потолок `backfill_max_messages`, что и у `backfill`. Канал, упёршийся в потолок, записывается обойдённым до самого старого сохранённого поста, а не до даты, которой у него нет.
-- **Когда.** По одной странице (`backfill_batch_size` сообщений) за раз, и только когда ни один опрос не просрочен. После каждой страницы цикл снова проверяет тихие часы, соединение и просроченные опросы. Паузы перед запросом — как у `backfill`, ночью обхода нет. Сиды идут по одному, начиная с отмеченного раньше всех. Следующий начинается не раньше паузы между каналами, но цикл в это время опрашивает или ждёт, а не спит.
-- **Что завершённое.** Сид, обход которого завершён, цикл больше не трогает, какой бы ни была глубина. Обойти глубже — это по-прежнему `itgraph backfill --since`, и для него цикл надо остановить.
-- **Что, если не вышло.** Сид, которого нет в кэше сессии, записывается как `skipped` с причиной; username при этом не резолвится. Временная ошибка записывается как `failed/transient`. В обоих случаях сид откладывается на час, а цикл тем временем обходит других. Постоянная ошибка (канал приватный или удалён) выводит канал из скоупа: он больше не обходится и не опрашивается. Отложенное хранится в памяти процесса, поэтому после рестарта цикл пробует всех ждущих сразу — не больше одного запроса на сид.
-- **Лимит.** Длинный `FloodWait` на странице обхода сдвигает расписание опросов, как на опросе, и держит обход до того же момента.
+- **How deep.** Down to `history_walk_since` — July 24, 2025 by default, the date the initial inventory was walked to. The same `backfill_max_messages` ceiling applies as in `backfill`. A channel hitting the cap is recorded as walked to its oldest saved post rather than to a date it does not have.
+- **When.** One page (`backfill_batch_size` messages) at a time, and only when no poll is overdue. After each page, the loop re-checks quiet hours, the connection, and overdue polls. Pre-request pacing matches `backfill`; no walking happens during quiet hours. Seeds run one at a time, oldest-marked first. The next seed waits at least the inter-channel pause, though the loop polls or waits during that time rather than sleeping idle.
+- **Completed walks.** Once a seed's walk is marked complete, the loop leaves it alone regardless of depth. Going deeper is still `itgraph backfill --since`, which still requires stopping the loop.
+- **Failures.** A seed missing from the session cache is recorded as `skipped` with a reason; its username is not resolved. Transient errors record `failed/transient`. In both cases the seed is set aside for an hour while the loop walks others. Permanent errors (private or deleted channel) drop the channel from scope: it is neither walked nor polled again. Deferrals live in process memory, so on restart the loop retries all waiting seeds once — at most one request per seed.
+- **Rate limits.** A long `FloodWait` on a walk page shifts the poll schedule just like on a poll, holding the walk until the same timestamp.
 
-Рёбра новый сид получает от ближайшего `derive` (каждые 15 минут): тот читает новые строки как любые другие. В строке итога цикла обход назван отдельно: `walked 3 page(s), 214 messages, 1 walk(s) complete`, и `, 1 set aside for an hour`, если кого-то отложили.
+A new seed receives its graph edges on the next `derive` (every 15 minutes), which processes new rows like any others. In the loop's summary line, walking is reported separately: `walked 3 page(s), 214 messages, 1 walk(s) complete`, plus `, 1 set aside for an hour` if any were deferred.
 
-### Резолв растущих кандидатов
+### Resolving rising candidates
 
-Когда ни один опрос не просрочен и у обхода нет страницы, цикл резолвит голову [рейтинга растущих](#растущие-кандидаты) — один кандидат за раз, теми же шагами, что и `resolve`: канал, известный только по id, — по id, имя из очереди упоминаний — по имени. Имя, оказавшееся каналом, заводится кандидатом (`discovered_via = mention`), а ближайший `derive` превращает его источники в рёбра. Неудача записывается туда же, куда её пишет `resolve`, и повторно цикл её не пробует.
+When no poll is overdue and no seed walk has a page due, the loop resolves the head of the [rising ranking](#rising-candidates) — one candidate at a time, using the same steps as `resolve`: a channel known only by ID is resolved by ID, a name from the mentions queue by username. A username that turns out to be a channel is created as `candidate` (`discovered_via = mention`), and the next `derive` turns its sources into edges. Failures are recorded in the same place `resolve` uses, and the loop does not retry them.
 
-Цикл не делает запроса, если:
+The loop makes no resolution request if:
 
-- с последнего резолва цикла (по журналу `tg_resolutions`, поэтому рестарт этот интервал не сбрасывает) прошло меньше `rising_resolve_gap_minutes` (20);
-- за скользящие сутки в журнале уже `resolution_cap` (10) резолвов или больше — **любых команд**: `resolve` и `add` оператора съедают долю цикла, а сами потолком не ограничены;
-- в `tg_flood_events` есть ещё не кончившееся ожидание на `ResolveUsernameRequest` или `GetChannelsRequest`, кем бы оно ни было записано: лимит — аккаунта;
-- ничего растущего не ждёт резолва.
+- less than `rising_resolve_gap_minutes` (20) has elapsed since the loop's last resolution (read from `tg_resolutions`, so restarts do not reset the interval);
+- the journal already has `resolution_cap` (10) or more resolutions in the rolling 24-hour window across **all commands combined** — operator `resolve` and `add` runs spend the loop's share, while not being capped themselves;
+- `tg_flood_events` holds an active wait on `ResolveUsernameRequest` or `GetChannelsRequest`, regardless of which command logged it: rate limits belong to the account;
+- nothing rising is awaiting resolution.
 
-Интервал, потолок и ожидание проверяются по журналу на каждом пустом тике — это три маленьких запроса. Сам рейтинг дороже: если в нём ничего не ждало резолва, цикл перечитывает его не раньше чем через `rising_resolve_gap_minutes`.
+The interval, cap, and flood wait are checked in the journal on each idle tick — three cheap queries. The ranking itself is heavier: if nothing in it awaited resolution, the loop waits `rising_resolve_gap_minutes` before recomputing it.
 
-**Лимит на резолве держит только резолв.** Любой `FloodWait` на нём записывается под `watch` и не пересыпается: опросы и обход идут дальше сразу, расписание не сдвигается, а резолва нет, пока записанное ожидание не кончится — и после рестарта тоже. Сам цикл вдобавок помнит конец ожидания в памяти, каким бы методом его ни назвал Telegram: лимит без названия запроса записывается как `unknown`, и по записи его не видно. Кандидат при этом не помечается неудачным: после ожидания его спросят снова. Резолв, на который Telegram не ответил в срок, закрывает соединение, как и опрос.
+**A rate limit on resolution holds only resolution.** Any `FloodWait` there is recorded under `watch` and is not slept out: polling and seed walking continue immediately, the poll schedule does not shift, and resolution stays paused until the recorded wait expires — across restarts as well. The loop also keeps the wait deadline in memory regardless of which method Telegram named: a limit without a request name is recorded as `unknown` and invisible to the method filter. The candidate is not marked failed; once the wait ends it is retried. A resolution request that times out closes the connection just like a poll.
 
-Имя из очереди цикл в лог не пишет никогда — ни при резолве, ни при неудаче: лог цикла хранится, а имя может оказаться человеком. Канал по id назван в логе своим id.
+The loop never logs a queued username — neither on success nor on failure: loop logs are retained, and a name could belong to a person. A channel known by ID is logged by its ID.
 
-В строке итога цикла: `resolved 2 rising candidate(s)`, и `resolution held by 1 rate limit(s)`, если лимит держал резолв.
+In the loop's summary line: `resolved 2 rising candidate(s)`, and `resolution held by 1 rate limit(s)` if a wait blocked resolution.
 
-| настройка (`.env`) | что делает | по умолчанию |
+| setting (`.env`) | what it controls | default |
 |---|---|---|
-| `rising_window_days` | окно, в котором считаются семьи | `14` |
-| `rising_min_families` | сколько разных семей делают кандидата растущим | `2` |
-| `resolution_cap` | резолвов всех команд за скользящие сутки, после которых цикл перестаёт резолвить; `0` — не резолвить вовсе | `10` |
-| `rising_resolve_gap_minutes` | наименьший интервал между резолвами цикла | `20` |
+| `rising_window_days` | window over which families are counted | `14` |
+| `rising_min_families` | how many distinct families make a candidate rising | `2` |
+| `resolution_cap` | total resolutions across all commands in a rolling 24h before the loop stops resolving; `0` disables | `10` |
+| `rising_resolve_gap_minutes` | minimum interval between loop resolutions | `20` |
 
-### Чего `watch` не делает
+### What `watch` does not do
 
-Не строит рёбра, не считает никаких оценок, ничего никуда не отправляет и не трогает статусы каналов в инвентаре. Он складывает сырое; `itgraph derive` по-прежнему запускается отдельно и разбирает собранное так же, как и всё остальное.
+It does not build edges, compute scores, send notifications anywhere, or alter channel statuses in the inventory. It writes raw payloads and snapshots; `itgraph derive` still runs separately and parses what was collected just like everything else.
 
-Потолок `backfill_max_messages` на сбор вперёд не распространяется: он ограничивает, насколько глубоко в прошлое имеет смысл платить за обход, а не сбор вперёд. Канал, упёршийся в потолок, — один из самых активных в инвентаре, и слепое пятно именно на нём было бы худшим из возможных. Обход новых сидов внутри цикла потолок соблюдает, как и `backfill`.
+The `backfill_max_messages` cap does not apply to forward collection: it bounds how far into the past is worth paying to walk, not ongoing collection. A channel that hit the backfill cap is one of the busiest in the inventory, and having a blind spot on it going forward would be the worst possible gap. Walking new seeds inside the loop honors the cap just like `backfill`.
 
-## Оповещения
+## Alerts
 
-Пока `watch` копит снимки, единственное, что уже можно посчитать без прогрева, — это **каскады репостов**: пост, который подхватили несколько независимых каналов.
+While `watch` accumulates snapshots, the one thing you can compute without warm-up is **repost cascades**: a post picked up by several independent channels.
 
 ```bash
-uv run itgraph alerts    # найти каскады, записать оповещения
-uv run itgraph bot       # доставлять их оператору
+uv run itgraph alerts    # detect cascades, record alerts
+uv run itgraph bot       # deliver to the operator
 ```
 
-### Сколько это будет говорить
+### How often it will alert
 
-Примерно **одно оповещение в сутки** — так было по замеру к началу августа 2026, по плотно собранным тогда 30 и 60 дням, с исключением внутрисемейных репостов:
+Roughly **one alert per day** — measured up to early August 2026 over densely collected 30- and 60-day windows with intra-family reposts excluded:
 
-| семей подхватило пост | оповещений в сутки | что это |
+| families picking up the post | alerts per day | what it is |
 |---|---|---|
-| 1 | ~19 | «кто-то репостнул» — шум |
-| 2 | ~1.1 | порог по умолчанию |
-| 3 | ~0.35 | раз в три дня |
-| ≥4 | ~0 | один случай за два месяца |
+| 1 | ~19 | "someone reposted this" — noise |
+| 2 | ~1.1 | default threshold |
+| 3 | ~0.35 | once every three days |
+| ≥4 | ~0 | one case in two months |
 
-Между шумом и молчанием почти нет промежутка, поэтому пороги — `(2, 3)` и на этом заканчиваются: четвёртый не срабатывал бы никогда и вводил бы в заблуждение того, кто следующим откроет конфиг.
+There is almost no middle ground between noise and silence, so thresholds stop at `(2, 3)`: a fourth level would never fire and would mislead whoever opens the config next.
 
-**Это ожидаемо, а не поломка.** Каскад — тонкий сигнал; объём приносит скоринг метрик (следующий раздел), а доставка была сделана раньше именно для того, чтобы к моменту объёма дедуп, потолки и формат сообщений были уже проверены на маленьком потоке.
+**That volume is expected, not broken.** A cascade is a sparse signal; volume comes from metric scoring (next section), and delivery was built early specifically so deduplication, caps, and message formatting would already be battle-tested on a trickle before volume arrived.
 
-Медиана до второй семьи — 4 часа 37 минут. Каскад складывается часами, поэтому оповещение никогда не про «минуту назад»; в сообщении явно написано, сколько посту времени.
+Median time to the second family is 4 hours 37 minutes. Cascades unfold over hours, so an alert is never "a minute ago"; the message explicitly shows the post's age.
 
-### Виральность: пост, который идёт лучше обычного
+### Virality: posts outperforming normal
 
-Второй источник оповещений — не «кого репостнули», а «сколько собрал». Считается по снимкам, которые копит `watch`:
-
-```bash
-uv run itgraph baselines   # пересчитать, что для канала нормально
-uv run itgraph score       # найти всплески, записать оповещения
-```
-
-**`baselines` обязателен перед первым `score`.** Без него сравнивать не с чем, и проход честно ничего не делает и говорит об этом вслух — вместо того чтобы подставить какие-нибудь значения по умолчанию. Дальше — **каждый день** (CronJob `itgraph-baselines`, 04:30 по Москве): опора канала — это его собственные последние посты, и она свежа ровно настолько, насколько свеж последний пересчёт.
-
-Оценка — z-score, и читается она так: **z 3 значит «примерно втрое больше того, что пост такого возраста на этом канале обычно набирает»**. Не «втрое больше среднего по каналу»: возраст поста учтён отдельно, поэтому пост в 15 минут и пост в 8 часов сравниваются каждый со своей нормой.
-
-```
-  ожидаемое(возраст) = опора канала × фактор × кривая(возраст, тип, метрика)
-  z                  = log(факт / ожидаемое) / разброс
-```
-
-**Опора канала — его собственные последние посты.** Медиана того, что набрали к восьми часам его 20 последних постов (`baseline_recent_posts`) не старше 90 дней, при минимуме в 10. Фактор для неё равен единице: это уже значение в восемь часов. Считается по последним постам, а не по окну в днях, потому что так опора успевает за быстро растущим каналом. Пост, чей восьмой час пришёлся на тихие часы сборщика (публикации около 19:00), в опору не попадает: его восьмичасового значения никто не видел.
-
-Раньше опорой была медиана «зрелых» постов (28–120 дней) с фактором типа канала — и она **с июля не двигалась**: сырой слой хранит первое чтение, а `watch` читает каждый пост в нулевом возрасте, так что ни один пост после бэкфилла в неё не попадал. 72 канала из 229 сидели больше чем на 1 z от нуля: выросшие оповещали почти на каждом посте, а каналы, чьи посты набирают неделями, не могли оповестить никогда. С собственной опорой таких каналов 3. Зрелая медиана осталась **запасной** — для каналов, которым не хватает свежих постов; их проход и пересчёт считают отдельно («scored against their settled history»), а за две недели от них пришло 2 оповещения из 196.
-
-Порог по умолчанию — **z 3.7, около восьми сообщений в сутки** после свёртки серий. Один порог на все метрики: деление на собственный разброс метрики — это ровно то, что делает z сравнимым между ними, и отдельная настройка на каждую всё это обнулила бы.
-
-Порог переоценивали дважды, и это стоит знать, если сравниваете с более старыми записями. Он начинался с 3.0; исправление опоры — ограниченное окно медианы и разброс по возрастным полосам — сдвинуло саму шкалу, и 3.0 стал давать в полтора раза больше. 3.3 воспроизводил прежний объём на той же неделе. Потом собственная опора убрала из разброса сдвиги каналов — он сузился с 0.40 до 0.18 у личных каналов, с 0.23 до 0.18 у агрегаторов, — и тот же пост стал набирать больший z; 3.7 воспроизводит прежние восемь сообщений в сутки на тех же двух неделях. Порядок оба раза: чинить, померить, потом переоценивать — иначе не сказать, что на что повлияло.
-
-Один пост даёт **одно оповещение** — по той метрике, которая набрала больше всех. Иначе самый интересный пост дня прислал бы четыре сообщения в течение часа.
-
-**Одно событие канала — одно сообщение.** Когда аудитория вырастает у всего канала разом (реклама, трансляция, накрутка), порог переходят сразу все его свежие посты. По отдельности каждый оценён верно, но это одно событие, а не семь. Поэтому первый всплеск канала становится *головным*, а все всплески того же канала в течение `alert_spike_fold_hours` (6 ч) от него **сворачиваются** в него: отдельно они не отправляются, а в головном сообщении написано «вместе с ним выше нормы ещё N пост(ов) канала». До этого 41% оповещений о всплесках приходили такими сериями; у `@aigency360`, которому каждый вечер одинаково накручивают все посты дня, было 66 сообщений за две недели, стало 10.
-
-Свёрнутое оповещение не выбрасывается: оно лежит в очереди со ссылкой на головное (`folded_into`), поэтому пост не поднимется заново, когда окно закроется, а `--replay` и `/status` его видят. Свёртка, пришедшая уже после отправки головного, ничего не присылает: о событии уже сказано.
-
-Окно отсчитывается от головного и не скользит: шесть часов накрывают самый широкий разрыв внутри одного события (5.5 ч), а всё, что через 12–24 часа, — уже другое событие. Сутки свернули бы во вчерашнее оповещение и совсем другие посты.
-
-**Пачка сообщений — один пост.** Сообщения одного канала, опубликованные меньше чем через `scoring_burst_seconds` (60 с) друг за другом, оцениваются как один пост — по первому сообщению, как альбом по первой части. Так публикуют «текст, а потом каждое видео отдельно», и альбомом Telegram это не считает.
-
-**Собственный разброс возрастной полосы — только от 100 разных постов** (`baseline_min_band_spread_posts`); иначе полоса делится на общий разброс метрики. Двадцать чтений могут оказаться четырьмя постами, а разброс по нескольким постам занижен — то есть завышает z. 18 октября так у полосы 150 минут типа `event` вышло 0.104 вместо 0.345, и пост с ×1.4 от нормы получил z 6.86.
-
-**Комментарии оцениваются как счётчик**, а не логарифмом отношения: больше половины их чтений — ровно ноль, и логарифм такой счётчик описать не может (при пороге 3.7 он давал 0,1 сообщения в день). Ожидание — среднее восьмичасовых значений 20 свежих постов канала вместе с нулями, умноженное на кривую, посчитанную как отношение сумм (нули тоже в ней). Счётчик считается отрицательно-биномиальным с этим средним и рассеянием, которое подбирается для вида канала по максимуму правдоподобия и хранится в запуске базовых линий (`metric_baselines.dispersion`). Оценка — z с тем же правым хвостом, поэтому порог тот же, `alert_spike_z`, и пост по-прежнему получает одно оповещение — по самой сильной метрике.
-
-Запасной линии по зрелой истории у комментариев нет: у канала, которому не хватает свежих постов, комментарии не оцениваются. Меньше `alert_spike_comments_min` (10) комментариев не оповещает, как бы невероятно это ни было для канала. Оповещение называет число и обычное для канала на этом возрасте: «💬 Комментарии — 117, обычно меньше одного (z 14.2)». Запуск базовых линий без рассеяния — снятый до этой версии — комментарии не оценивает, и итоговая строка прохода так и говорит; их начнёт оценивать ближайший `itgraph baselines`.
-
-Повтор на этом коде за 16 дней до 7 ноября 2026, с базовыми линиями, обновлёнными на каждый день: 0,75 сообщения в день по комментариям; из двадцати самых сильных за 30 дней семнадцать — естественная реакция на новости. Подробности и отвергнутые модели — в `docs/PLAN.md`.
-
-Каналов без базовой линии проход не молчит, а считает. Базовая линия есть у канала, у которого хватает либо свежих постов, либо зрелой истории в окне 28–120 дней; каналы, которые публикуют слишком редко и для того, и для другого, остаются без линии. Окно зрелой медианы ограничено сверху сознательно: без верхней границы медиана считалась по всей истории канала (медианному посту в ней — полгода, самому старому — восемь лет), и выросший канал сравнивался с собой прежним.
-
-«От этого канала не было оповещений», «этот канал не оценивается» и «этот канал оценивается по старой истории» — три разных факта, и в итоговой строке они различимы.
-
-### Подобрать порог, не дожидаясь суток
+The second alert source is not "who got reposted" but "how much engagement it drew," computed from the snapshots `watch` collects:
 
 ```bash
-uv run itgraph score --replay                    # что бы сработало за неделю
-uv run itgraph score --replay --threshold 2.5    # то же при другом пороге
-uv run itgraph score --replay --since 3          # за трое суток
+uv run itgraph baselines   # recompute what is normal per channel
+uv run itgraph score       # detect spikes, record alerts
 ```
 
-`--replay` ничего не пишет и никому не отправляет: он печатает список постов, которые сработали бы, с z, фактическим и ожидаемым значением и возрастом; у свёрнутого — в какой головной он свёрнут. Это тот же самый проход, которому передан момент в прошлом, а не вторая реализация — иначе она сходилась бы с боевой на всех случаях, которые кто-нибудь проверил, и расходилась на том единственном, который важен.
+**`baselines` is required before the first `score`.** Without it there is nothing to compare against, so `score` honestly does nothing and says so aloud instead of inventing defaults. After that, run it **daily** (CronJob `itgraph-baselines`, 04:30 Moscow time): a channel's reference comes from its own recent posts and is only as fresh as the latest baseline run.
 
-### Список недели: `weekly`
+The score is a z-score, read as: **z 3 means "roughly three times what a post of this age on this channel normally gets."** Not "three times the channel's average": post age is accounted for separately, so a 15-minute-old post and an 8-hour-old post are each judged against their own norm.
 
-Раз в неделю — каналы, чьи посты за неделю лучше всего превзошли их обычный уровень. Форма та же, что у списка YouTube (`yt weekly`), но список один и уходит в телеграмный топик чата оповещений.
+```
+  expected(age) = channel_reference × factor × curve(age, kind, metric)
+  z             = log(actual / expected) / spread
+```
+
+**A channel's reference comes from its own recent posts.** The median reached at 8 hours by its 20 latest posts (`baseline_recent_posts`) no older than 90 days, with a minimum of 10. Its factor is 1: it is already an 8-hour value. It uses recent post count rather than a day window so the reference keeps up with a fast-growing channel. A post whose 8th hour fell inside collector quiet hours (posts published around 19:00) is excluded from the reference: nobody observed its 8-hour reading.
+
+Previously the reference was the median of "settled" posts (28–120 days) with a channel-kind factor — and it **had not moved since July**: the raw layer keeps the first read, and `watch` reads every new post at age zero, so no post after backfill ever entered it. 72 of 229 channels sat more than 1 z away from zero: channels that had grown alerted on almost every post, while channels whose posts accumulate views over weeks could never alert. With a channel's own recent reference, only 3 such channels remain. The settled median stays as a **fallback** for channels with too few recent posts; both `score` and `baselines` count them separately ("scored against their settled history"), and over two weeks they produced 2 of 196 alerts.
+
+Default threshold is **z 3.7, roughly eight messages per day** after burst folding. One threshold across all metrics: dividing by each metric's own spread is precisely what makes z comparable across them, and separate per-metric thresholds would undo that.
+
+The threshold was recalibrated twice, worth knowing if you compare against older records. It started at 3.0; fixing the reference — a bounded median window and per-band spread — shifted the scale itself, making 3.0 fire 1.5x more often; 3.3 reproduced the original volume on the same week. Then per-channel recent references removed channel drift from the spread — narrowing it from 0.40 to 0.18 on personal channels and from 0.23 to 0.18 on aggregators — raising z on the same posts; 3.7 reproduces those same eight messages per day across the same two weeks. Both times the order was: fix, measure, then recalibrate — otherwise you cannot tell what caused what.
+
+One post emits **one alert** — on whichever metric scored highest. Otherwise the most interesting post of the day would send four messages over an hour.
+
+**One channel event — one message.** When a whole channel's audience surges at once (an ad buy, a livestream, view botting), all of its recent posts cross the threshold together. Individually each is scored accurately, yet it is one event, not seven. The channel's first spike therefore becomes the *lead* alert, and any spikes on the same channel within `alert_spike_fold_hours` (6 h) **fold** into it: they are not sent separately, and the lead message notes "plus N other post(s) from the channel above normal." Previously 41% of spike alerts arrived in bursts like that; `@aigency360`, whose posts are artificially boosted every evening alike, went from 66 messages in two weeks down to 10.
+
+A folded alert is not discarded: it stays in the queue pointing to its lead (`folded_into`), so the post will not resurface once the window closes, and `--replay` and `/status` see it. An alert that folds into an already-sent lead sends nothing: the event has already been reported.
+
+The window is anchored at the lead alert and does not slide: six hours covers the widest gap within a single event (5.5 h), while anything 12–24 hours later is a separate event. A 24-hour window would fold into yesterday's alert and unrelated posts.
+
+**A burst of messages counts as one post.** Messages from the same channel published less than `scoring_burst_seconds` (60 s) apart are scored as a single post — on the first message, just like an album is scored on its first part. That handles the "text first, then each video separately" pattern that Telegram does not group as an album.
+
+**Per-band spread requires at least 100 distinct posts** (`baseline_min_band_spread_posts`); otherwise the band falls back to the metric's overall spread. Twenty readings can easily belong to just four posts, and a spread across a handful of posts is artificially narrow — inflating z. On October 18, the 150-minute band for `event` channels came out to 0.104 instead of 0.345, giving a post at ×1.4 of norm a z-score of 6.86.
+
+**Comments are scored as a count**, not as a log-ratio: more than half of comment readings are exact zero, which log-ratio cannot model (at threshold 3.7 it produced 0.1 messages a day). Expected count is the mean 8-hour comment count across the channel's 20 recent posts including zeros, multiplied by a curve computed as a ratio of sums (zeros included). The count is modeled as negative binomial with that mean and a per-kind dispersion fitted by maximum likelihood and stored on the baseline run (`metric_baselines.dispersion`). Score is a z-equivalent on the same right tail, so the threshold stays `alert_spike_z` and a post still gets one alert on its strongest metric.
+
+Comments have no settled-history fallback: channels without enough recent posts do not have comments scored. Fewer than `alert_spike_comments_min` (10) comments never alerts, no matter how unusual for the channel. The alert reports the count and the channel's norm at that age: `"💬 Комментарии — 117, обычно меньше одного (z 14.2)"` ("Comments — 117, usually under one"). A baseline run lacking dispersion — from before this version — skips comment scoring and says so in the pass summary; the next `itgraph baselines` enables it.
+
+Replaying this code over the 16 days prior to November 7, 2026 with daily-refreshed baselines yielded 0.75 comment alerts per day; of the top twenty over 30 days, seventeen were organic reactions to news. Details and rejected models live in `docs/PLAN.md`.
+
+`score` counts channels lacking a baseline instead of staying silent. A channel has a baseline if it has enough recent posts or enough settled history in the 28–120 day window; channels posting too rarely for either stay unbaselined. The settled median window is deliberately capped at 120 days: without an upper bound, the median covered the channel's entire history (median post six months old, oldest eight years), comparing a channel that had grown against its past self.
+
+"This channel had no alerts," "this channel is not scored," and "this channel is scored against settled history" are three distinct facts, and the summary line keeps them apart.
+
+### Tuning the threshold without waiting a day
 
 ```bash
-uv run itgraph weekly                          # список последней закончившейся недели
-uv run itgraph weekly --preview                # то же по id, ничего не пишет
-uv run itgraph weekly --week 2026-11-16        # другая закончившаяся неделя, по её понедельнику
+uv run itgraph score --replay                    # what would have fired over the past week
+uv run itgraph score --replay --threshold 2.5    # same at a different threshold
+uv run itgraph score --replay --since 3          # past three days
 ```
 
-Команда читает только собранное: в Telegram не ходит, сессию и её блокировку не берёт, поэтому идёт рядом с коллектором и в окружении, которое ничего не собирает. На хосте её запускает CronJob `itgraph-weekly` по понедельникам в 10:00; пропущенный запуск догоняется в течение шести дней и считает всё ту же закончившуюся неделю. В тестовом окружении список уходит в его собственный чат.
+`--replay` writes nothing and sends nothing: it prints the posts that would have triggered, along with z, actual vs expected values, and age; folded alerts show which lead post they folded into. It runs the exact same scoring pass given a past timestamp, not a second reimplementation — otherwise the replay would match live on every test case anyone checked and diverge on the one case that matters.
 
-**Неделя** — с понедельника 00:00 до следующего понедельника 00:00 по Москве, по дате публикации поста. Полосы оценки Telegram кончаются на 9,5 часа, так что пост воскресного вечера к понедельнику 10:00 уже оценён полностью; позднее показание (`add-late-readings`) ни в одну полосу не попадает и ничего не оценивает.
+### Weekly list: `weekly`
 
-**Оценка — как у живого прохода.** Посты читаются так же, как их читает `score`: альбом — по первой части, серия сообщений — по первому, только сиды, которые не чаты. Каждое показание сравнивается с пересчётом баз, который был самым новым в момент показания, — пересчёты Telegram и так не удаляются. Показание, снятое раньше первого пересчёта, не оценивается и считается в итоге. Сигналы, их минимум комментариев и порог — те же, что у оповещений: `alert_spike_metrics`, `alert_spike_comments_min` и `alert_spike_z`. Своего порога у списка нет, поэтому он двигается вместе с порогом оповещений. Оценка поста — лучшая по всем его показаниям и сигналам.
+Once a week — the channels whose posts over the week outperformed their usual level the most. Same shape as YouTube's list (`yt weekly`), except there is one list and it goes to the Telegram topic of the alerts chat.
 
-**Одна запись на канал.** Канал попадает в список своим лучшим постом не ниже порога, остальные его посты не ниже порога считаются («ещё 2 поста канала выше порога»). Каналы — по убыванию оценки; при равенстве раньше тот, кто раньше перешёл порог, затем по id поста. В списке не больше `weekly_list_size` (10) каналов; если выше порога меньше — список короче. Каналы всех видов ранжируются одинаково.
+```bash
+uv run itgraph weekly                          # list for the latest completed week
+uv run itgraph weekly --preview                # same by ID, writes nothing
+uv run itgraph weekly --week 2026-11-16        # another completed week, by its Monday
+```
 
-**Итог и превью.** Итоговая строка называет, сколько каналов и постов не ниже порога и сколько из них в списке, сколько постов опубликовано и сколько оценено, против скольких пересчётов и каких именно (их id), и сколько показаний снято раньше первого пересчёта. `--preview` печатает каждую запись: ранг, z, сигнал, id канала, id поста и `+N` других постов канала. В логах — только id.
+The command reads only already-collected data: it never touches Telegram, takes no session or lease, and runs alongside the collector or in an environment that collects nothing. On the host, CronJob `itgraph-weekly` runs it Mondays at 10:00; a missed run catches up for six days and still computes that same completed week. In the test environment, the list goes to the test chat.
 
-**Что хранится.** `tg_weekly_lists` — неделя, момент расчёта, порог, размер, минимум комментариев, сколько постов оценено и сколько каналов не ниже порога, доставка. `tg_weekly_entries` — ранг, канал, пост, показание, сигнал, оценка, значение счётчика в этом показании и ожидание, против которого оно оценено, сколько ещё постов канала не ниже порога, доставка. Ни текста поста, ни названия канала: их бот читает при отправке, как у оповещения. Запись уходит вместе со своим показанием, а показание — вместе с каналом. Повторный расчёт той же недели ничего не пишет и говорит об этом.
+**Week** is Monday 00:00 to next Monday 00:00 Moscow time, by post publication time. Telegram scoring bands end at 9.5 hours, so a Sunday evening post is already fully scored by Monday 10:00; later snapshots (`add-late-readings`) match no band and do not score.
 
-**Сообщение.** Бот шлёт список в телеграмный топик чата оповещений, и только туда: не в счёт дневного лимита, не в дайджест, после тихих часов, без превью ссылки, частями, если не помещается в одно сообщение; отправленные части отмечаются, упавшая уходит снова. Без настроенного чата список ждёт. В заголовке — неделя, сколько постов оценено и момент оценки по Москве, подписанный как оценка itgraph. В каждой записи — то же, что в оповещении: канал и его @username, возраст поста, ссылка, если у канала есть username, первая строка текста (до 120 символов, обрезанная с «…»), сигнал — во сколько раз выше обычного для канала, для комментариев число и обычное — с z, и сколько ещё постов канала выше порога. Счётчиков просмотров, реакций и пересылок нет, как нет их в оповещении. Неделя, где выше порога ничего, тоже отправляется: «Выше порога — ничего», с числом оценённых постов, так что «ничего не выстрелило» отличается от «ничего не оценено».
+**Scoring matches the live pass.** Posts are read the same way `score` reads them: albums on the first part, message bursts on the first message, non-chat seed channels only. Each reading is evaluated against the baseline run that was newest at the reading's timestamp — Telegram baseline runs are never deleted. A reading taken before the first baseline run is skipped and counted in the summary. Metrics, comment minimum, and threshold match live alerts: `alert_spike_metrics`, `alert_spike_comments_min`, and `alert_spike_z`. The list has no separate threshold, so it moves with the alert threshold. A post's score is its best across all readings and metrics.
 
-**Проверка на копии.** Восстановление закрывает неотправленные списки Telegram как отправленные и проверяет это; потом гоняет `weekly --preview` на восстановленных данных и проверяет, что ничего не записано.
+**One entry per channel.** A channel enters via its best post at or above threshold; its other posts at or above threshold are counted ("+N more channel posts above threshold"). Channels sort by descending score; ties break by whichever crossed the threshold earlier, then by post ID. The list holds at most `weekly_list_size` (10) channels; if fewer crossed the threshold, the list is shorter. All channel kinds rank together.
 
-#### Второе дыхание
+**Summary and preview.** The summary line reports how many channels and posts met the threshold and how many made the list, how many posts were published and scored, against which baseline runs (by ID), and how many readings predated the first baseline run. `--preview` prints each entry: rank, z, signal, channel ID, post ID, and `+N` other posts. Logs hold IDs only.
 
-Раздел после записей списка: старые посты, которые за неделю снова разогнались. Сейчас он **в тени**: считается, хранится и печатается превью, но бот его не шлёт, пока пороги не откалиброваны (с недели 30 ноября, два-три списка) и раздел не включён релизом. Включение — смена значения по умолчанию в `config.py` и релиз, не вход роли.
+**What is stored.** `tg_weekly_lists` — week, computation timestamp, threshold, list size, comment minimum, posts scored, channels above threshold, delivery state. `tg_weekly_entries` — rank, channel, post, reading, signal, score, actual counter in that reading and expected value it was scored against, count of other posts above threshold, delivery state. Neither post text nor channel title is stored: the bot reads those at send time, like alerts. An entry cascades on deletion with its reading, and readings cascade with their channel. Re-running the same week writes nothing and says so.
 
-**Какие посты.** Опубликованные раньше прошлой недели, но не раньше горизонта поздних чтений (`watch_late_horizon_days`, 35 дней до начала недели), — те же посты, что читает `score`: альбом по первой части, серия по первому сообщению, сиды, которые не чаты. Только просмотры.
+**Message.** The bot sends the list to the Telegram topic of the alerts chat, and nowhere else: exempt from the daily cap, outside the digest, after quiet hours, with link previews disabled, split into parts if it exceeds one message; sent parts are recorded so only a failed part retries. Without a configured chat, the list waits. Header shows the week, count of scored posts, and computation time in Moscow time attributed to itgraph. Each entry matches an alert: channel and `@username`, post age, link if the channel has a username, first line of text (up to 120 chars, truncated with "…"), signal — fold-increase over channel norm, or count and norm for comments — with z, and how many more channel posts crossed the threshold. Raw view, reaction, and forward counts are omitted, just like in alerts. A week with nothing above threshold still sends: `"Выше порога — ничего"` ("Nothing above threshold") with the scored post count, distinguishing "nothing spiked" from "nothing was scored."
 
-**Три показания и два темпа.** У каждого поста берётся последнее показание не позже начала прошлой недели, не позже начала этой и не позже её конца (или момента расчёта). Темп — просмотры в день между двумя соседними показаниями; промежуток не короче двух дней, иначе пост не судится. Пост проходит, если оба условия:
+**Verification on backup.** Restore rehearsal marks unsent Telegram lists as sent and checks this; it then runs `weekly --preview` on the restored data and asserts nothing is written.
 
-- темп этой недели не ниже `weekly_second_wind_acceleration` (3) темпов прошлой — или на прошлой неделе он не рос вовсе;
-- неделя в этом темпе — не меньше `weekly_second_wind_norm_share` (0,5) нормы канала: сколько просмотров набирает его новый пост за 8 часов, по самому новому пересчёту баз. У канала без базы нормы нет, и его посты не судятся.
+#### Second wind
 
-Падение просмотров вторым дыханием не считается.
+A section after the weekly list entries: older posts that picked up speed again during the week. Currently **in shadow mode**: computed, stored, and printed by `--preview`, while the bot omits it until thresholds are calibrated (from the week of November 30, two or three lists) and the section is enabled by a release. Enabling it is changing the default in `config.py` and releasing, not a role input.
 
-**Одна запись на канал**, по доле нормы, при равенстве — у кого ускорение больше, затем по id поста; остальные прошедшие посты канала считаются. Не больше `weekly_second_wind_size` (5) записей. Канал может быть и в списке, и в разделе.
+**Eligible posts.** Published earlier than last week, and no older than the late-reading horizon (`watch_late_horizon_days`, 35 days before the week's start) — the same posts `score` considers: albums on first part, bursts on first message, non-chat seeds. Views only.
 
-**Включение.** `weekly_second_wind_enabled` (выключено) читается при расчёте и записывается в список вместе с порогами (`second_wind_shown`, `second_wind_acceleration`, `second_wind_norm_share`, `second_wind_size`). Бот шлёт раздел только у списка, посчитанного при включённом разделе, так что включение посреди недели посчитанный список не меняет. Включённый раздел без записей — одна строка: «🔁 Второе дыхание — ничего не разогналось.»
+**Three readings and two rates.** For each post, take the latest reading no later than last week's start, no later than this week's start, and no later than this week's end (or computation time). Rate is views per day between adjacent readings; the gap must be at least two days or the post is not judged. A post qualifies if both hold:
 
-**Итог и превью.** Итоговая строка добавляет: сколько каналов в разделе из скольких прошедших, сколько старых постов судилось, и показан раздел или в тени. `--preview` печатает раздел после записей, при любом выключателе: ранг, темп в день, ускорение (`x4.0` или `new growth`), доля нормы, id канала и поста, `+N`.
+- this week's rate is at least `weekly_second_wind_acceleration` (3) times last week's rate — or it did not grow at all last week;
+- views gained this week are at least `weekly_second_wind_norm_share` (0.5) of the channel's norm: how many views a new post gets in 8 hours according to the newest baseline run. Channels without a baseline have no norm, and their posts are not judged.
 
-**Что хранится.** `tg_weekly_revivals` — ранг, канал, пост, моменты трёх показаний, оба темпа (прошлый — пустой, если пост тогда не рос), норма, сколько ещё постов канала прошло, доставка. Запись уходит вместе с показанием, которым кончается её неделя.
+A drop in views does not count as a second wind.
 
-**Сообщение.** Под заголовком «🔁 Второе дыхание — старые посты, которые разогнались за неделю», нумерация с 1: канал, возраст, ссылка, первая строка, во сколько раз быстрее прошлой недели шли просмотры и сколько это от нормы канала — подписано как оценка itgraph. Счётчиков нет, как в списке. Заголовок едет в тексте первой записи, поэтому не отрывается от неё при делении на части. Части отмечаются по разделам; запись, чей пост пропал, пропускается, нумерация смыкается.
+**One entry per channel**, ranked by share of norm, breaking ties by higher acceleration, then post ID; other qualifying posts on the channel are counted. At most `weekly_second_wind_size` (5) entries. A channel may appear in both the main list and this section.
 
-**Проверка на копии.** Восстановление закрывает неотправленные записи раздела как отправленные и проверяет это; превью на копии обязано напечатать раздел.
+**Toggle.** `weekly_second_wind_enabled` (off by default) is read at computation time and recorded on the list alongside the thresholds (`second_wind_shown`, `second_wind_acceleration`, `second_wind_norm_share`, `second_wind_size`). The bot sends the section only for a list computed with it enabled, so toggling mid-week never alters an already-computed list. An enabled section with zero entries prints one line: `"🔁 Второе дыхание — ничего не разогналось."` ("Second wind — nothing accelerated.")
 
-### Свежесть данных
+**Summary and preview.** The summary line adds: how many channels made the section out of how many qualified, how many older posts were judged, and whether the section is shown or shadowed. `--preview` always prints the section after the main entries regardless of the toggle: rank, daily rate, acceleration (`x4.0` or `new growth`), norm share, channel ID and post ID, `+N`.
 
-Оповещения настолько свежи, насколько свеж `itgraph derive`. Полный проход занимает около 11 секунд и сети не касается, поэтому ответ — расписание, а не инкрементальность:
+**What is stored.** `tg_weekly_revivals` — rank, channel, post, timestamps of the three readings, both rates (prior rate null if not growing then), norm, count of other qualifying posts, delivery state. An entry cascades with the reading ending its week.
+
+**Message.** Under `"🔁 Второе дыхание — старые посты, которые разогнались за неделю"` ("Second wind — older posts that picked up steam this week"), numbered from 1: channel, age, link, first line, how many times faster than last week views grew and what share of channel norm that is — attributed to itgraph. No raw counters, like the main list. The header travels with the first entry so pagination cannot orphan it. Delivery marks are tracked per section; an entry whose post disappeared is skipped and numbering closes up.
+
+**Verification on backup.** Restore marks unsent section entries as sent and verifies this; `--preview` on the copy must print the section.
+
+### Data freshness
+
+Alerts are only as fresh as `itgraph derive`. A full pass takes around 11 seconds and never hits the network, so the answer is scheduling rather than incremental processing:
 
 ```bash
 uv run itgraph derive && uv run itgraph alerts
 ```
 
-Проход сам печатает, насколько стары рёбра, которые он читал. Это не украшение: нормальное состояние системы оповещений — молчание, и без этой строки «ничего не разлеталось» и «derive не запускался с вторника» выглядят одинаково.
+The alerts pass itself prints the age of the edges it read. That is not decoration: the normal state of an alert system is silence, and without that line "nothing cascaded" and "derive hasn't run since Tuesday" look identical.
 
-### Роль в базе для бота
+### Bot database role
 
-Токен бота — единственный секрет проекта, который реально может оказаться на чужой машине. Поэтому у бота своя роль, которая пишет только состояние доставки — оповещений, списков недели и карточек растущих каналов — и решение, нажатое под карточкой: он ничего не может записать ни в инвентарь, ни в сырой слой, ни в снимки, ни в рёбра, ни в данные YouTube, а в очереди YouTube не может ни поднять оповещение, ни поменять, о каком видео оно и с какой оценкой. Решение из карточки переносит в инвентарь не бот, а джоб детекции под общей ролью.
+The bot token is the one secret in the project that can plausibly end up on someone else's machine. The bot therefore has its own Postgres role that can write only delivery state — for alerts, weekly lists, and rising-channel cards — plus card button decisions: it cannot write to the inventory, raw layer, snapshots, edges, or YouTube data, and on the YouTube queue it can neither raise an alert nor alter which video or score an alert refers to. Moving a card's decision into the inventory is done not by the bot, but by the detection job under the shared role.
 
-Миграция создаёт роль **без пароля** — пароль в файле миграции был бы закоммиченным секретом. Пароль задаётся руками, один раз:
+The migration creates the role **without a password** — a password inside a migration file would be a committed secret. Set the password manually once:
 
 ```sql
-ALTER ROLE itgraph_bot LOGIN PASSWORD 'сгенерируйте-длинный';
+ALTER ROLE itgraph_bot LOGIN PASSWORD 'generate-a-long-one';
 ```
 
-Бот подключается под этой ролью через ту же переменную `DATABASE_URL` — но в его поде это адрес с ролью `itgraph_bot` и ничего другого: роль кладёт в Secret бота одну эту переменную. Под какой ролью бот подключился, он печатает при старте. Остаточный риск назван честно: роль ограничивает запись, но не чтение — бот читает тексты постов, названия каналов и, для оповещений YouTube, данные API из `yt_raw_*`, — поэтому пока нет причины выносить его наружу, пусть живёт на той же машине.
+The bot connects under this role through the same `DATABASE_URL` variable — except in its pod that URL carries `itgraph_bot` and nothing else: the Ansible role places only that single variable in the bot's Secret. Which role the bot connected as is printed at startup. The residual risk is stated plainly: the role bounds writes, not reads — the bot reads post text, channel titles, and (for YouTube alerts) API data in `yt_raw_*` — so until there is a reason to host it elsewhere, keep it on the same machine.
 
-### Метрики для общего мониторинга
+### Metrics for shared monitoring
 
-`itgraph metrics` отдаёт серии на порту 9090, `GET /metrics`. Это отдельный процесс, поэтому ни коллектор, ни бот портов не открывают. Каждая серия считается в момент запроса из того, что уже записано в базе, поэтому остановившийся коллектор измеряется так же, как работающий. Порт отвечает только на этот один запрос, запрос ничего не меняет, в Telegram, YouTube и B2 процесс не ходит. Если база не отвечает, ответ 503.
+`itgraph metrics` serves Prometheus series on port 9090, `GET /metrics`. It is a standalone process, so neither the collector nor the bot opens any listening ports. Every series is computed at scrape time from what is already in the database, so a stopped collector is measured just like a running one. The port serves only that single route, handles read-only queries, and never contacts Telegram, YouTube, or B2. If the database is unreachable, it returns 503.
 
-| Серия | Что значит |
+| Series | Meaning |
 |---|---|
-| `itgraph_telegram_last_poll_timestamp_seconds` | когда коллектор последний раз закончил опрос канала |
-| `itgraph_telegram_oldest_overdue_seconds` | насколько опаздывает самый старый канал в очереди опроса |
-| `itgraph_telegram_failing_channels` | у скольких каналов последний опрос не удался |
-| `itgraph_telegram_quiet_hours` | 1 в тихие часы коллектора, когда он ничего не опрашивает |
-| `itgraph_telegram_last_flood_timestamp_seconds` | когда записан последний лимит |
-| `itgraph_telegram_seeds_awaiting_history` | сколько сидов ждут обхода истории (обход не завершён, канал в скоупе) |
-| `itgraph_telegram_oldest_awaiting_history_seconds` | сколько ждёт самый давний из них — с момента, когда его отметили сидом; 0, если никто не ждёт |
-| `itgraph_telegram_resolutions_24h{command}` | резолвов за скользящие сутки по журналу `tg_resolutions`, по командам `resolve`, `add`, `watch`; 0 у команды, которая не резолвила. У `watch` — не больше `resolution_cap`; больше — регрессия |
-| `itgraph_telegram_rising_offers_computed_timestamp_seconds` | когда последний раз отработал дневной отбор растущих каналов, пустой день тоже; 0, если ни разу |
-| `itgraph_telegram_rising_offers_oldest_undelivered_seconds` | сколько ждёт отправки самая старая карточка, с момента отбора; 0, если ждущих нет |
-| `itgraph_telegram_rising_decisions_oldest_unapplied_seconds` | сколько ждёт применения самое старое решение, нажатое в боте; 0, если ждущих нет |
-| `itgraph_youtube_rising_offers_computed_timestamp_seconds` | когда последний раз отработал дневной отбор растущих каналов YouTube, пустой день тоже; 0, если ни разу |
-| `itgraph_youtube_rising_offers_oldest_undelivered_seconds` | сколько ждёт отправки самая старая карточка YouTube, с момента отбора; 0, если ждущих нет |
-| `itgraph_youtube_rising_decisions_oldest_unapplied_seconds` | сколько ждёт применения самое старое решение YouTube, нажатое в боте; 0, если ждущих нет |
-| `itgraph_youtube_quota_spent_units{pool}` | сколько единиц пул забронировал за этот квотный день |
-| `itgraph_youtube_quota_cap_units{pool}` | потолок пула на квотный день |
-| `itgraph_youtube_quota_exhausted{bucket}` | 1, если YouTube объявил день этой квоты законченным |
-| `itgraph_youtube_last_complete_pass_timestamp_seconds` | когда последний раз завершился проход `yt watch` |
-| `itgraph_youtube_last_complete_refresh_timestamp_seconds` | когда последний раз завершился `yt refresh` целиком, с поздними чтениями; остановленный квотой не в счёт; 0, если такого не было |
-| `itgraph_youtube_oldest_payload_age_seconds{kind}` | возраст самых старых данных API каждого вида; серии нет, если данных этого вида нет |
-| `itgraph_alerts_oldest_undelivered_seconds{platform}` | сколько ждёт самое старое недоставленное оповещение очереди `telegram` или `youtube`, удержанные до дайджеста тоже |
-| `itgraph_alerts_failing{platform}` | сколько недоставленных оповещений очереди набрали порог неудачных попыток |
-| `itgraph_baselines_completed_timestamp_seconds{platform}` | когда завершился последний пересчёт базовых линий платформы; 0, если его не было |
-| `itgraph_baselines_channels{platform,state}` | сколько каналов в этом пересчёте в охвате (`in_scope`) и сколько получили базовую линию (`with_baseline`) |
-| `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` | когда посчитан последний список недели этого языка; 0, если его не было |
-| `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` | когда ушёл последний доставленный список недели этого языка; 0, если такого не было |
-| `itgraph_telegram_weekly_list_computed_timestamp_seconds` | когда посчитан последний список недели Telegram; 0, если его не было |
-| `itgraph_telegram_weekly_list_delivered_timestamp_seconds` | когда ушёл последний доставленный список недели Telegram; 0, если такого не было |
+| `itgraph_telegram_last_poll_timestamp_seconds` | when the collector last finished polling a channel |
+| `itgraph_telegram_oldest_overdue_seconds` | how overdue the oldest channel in the poll queue is |
+| `itgraph_telegram_failing_channels` | how many channels failed their last poll |
+| `itgraph_telegram_quiet_hours` | `1` during collector quiet hours when nothing is polled |
+| `itgraph_telegram_last_flood_timestamp_seconds` | when the last flood wait was recorded |
+| `itgraph_telegram_seeds_awaiting_history` | how many in-scope seeds are awaiting history walk completion |
+| `itgraph_telegram_oldest_awaiting_history_seconds` | how long the oldest has waited since being marked seed; `0` if none |
+| `itgraph_telegram_resolutions_24h{command}` | resolutions in the last 24h from `tg_resolutions`, by command (`resolve`, `add`, `watch`); `0` when unused; `watch` must stay ≤ `resolution_cap` |
+| `itgraph_telegram_rising_offers_computed_timestamp_seconds` | when the daily rising-channel offer selection last ran (empty days included); `0` if never |
+| `itgraph_telegram_rising_offers_oldest_undelivered_seconds` | age of the oldest undelivered card since selection; `0` if none |
+| `itgraph_telegram_rising_decisions_oldest_unapplied_seconds` | age of the oldest card decision clicked in the bot awaiting application; `0` if none |
+| `itgraph_youtube_rising_offers_computed_timestamp_seconds` | when the daily YouTube rising-channel selection last ran (empty days included); `0` if never |
+| `itgraph_youtube_rising_offers_oldest_undelivered_seconds` | age of the oldest undelivered YouTube card since selection; `0` if none |
+| `itgraph_youtube_rising_decisions_oldest_unapplied_seconds` | age of the oldest YouTube card decision awaiting application; `0` if none |
+| `itgraph_youtube_quota_spent_units{pool}` | how many quota units a pool reserved in the current quota day |
+| `itgraph_youtube_quota_cap_units{pool}` | the pool's daily quota cap |
+| `itgraph_youtube_quota_exhausted{bucket}` | `1` if YouTube marked that quota bucket exhausted for the day |
+| `itgraph_youtube_last_complete_pass_timestamp_seconds` | when `yt watch` last completed a full pass |
+| `itgraph_youtube_last_complete_refresh_timestamp_seconds` | when `yt refresh` last completed in full including late readings (quota-halted excluded); `0` if never |
+| `itgraph_youtube_oldest_payload_age_seconds{kind}` | age of the oldest API payload of each kind; omitted if none of that kind exist |
+| `itgraph_alerts_oldest_undelivered_seconds{platform}` | age of the oldest undelivered alert in `telegram` or `youtube`, including held-for-digest alerts |
+| `itgraph_alerts_failing{platform}` | how many undelivered alerts hit the failure attempt threshold |
+| `itgraph_baselines_completed_timestamp_seconds{platform}` | when the platform's last baseline recomputation finished; `0` if never |
+| `itgraph_baselines_channels{platform,state}` | how many channels were `in_scope` and `with_baseline` in that run |
+| `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` | when the latest weekly list for that language was computed; `0` if never |
+| `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` | when the latest weekly list for that language was delivered; `0` if never |
+| `itgraph_telegram_weekly_list_computed_timestamp_seconds` | when the latest Telegram weekly list was computed; `0` if never |
+| `itgraph_telegram_weekly_list_delivered_timestamp_seconds` | when the latest Telegram weekly list was delivered; `0` if never |
 
-Процесс подключается под ролью `itgraph_metrics`. Её создаёт миграция без пароля и даёт ей чтение только служебных таблиц, из таблиц `yt_raw_*` только столбец с моментом получения, из `yt_alerts` только моменты и состояние доставки, из пересчётов базовых линий обеих платформ только момент завершения и число каналов, из списков недели YouTube только язык и моменты, а из списков недели Telegram только моменты, из дневного отбора растущих — обеих платформ — только моменты: прочитать название, handle или описание, узнать, о каком видео оповещение и с какой оценкой, увидеть опору канала, кривую или фактор, узнать, какой канал был предложен и что по нему решено, эта роль не может, писать не может никуда. Исключённое по языку оповещение YouTube не считается ни недоставленным, ни застрявшим: его и не должны были отправлять. Значения меток берутся только из констант и перечислений кода, поэтому канал, видео или человек в хранилище метрик попасть не могут. Правила и дашборд лежат в инфраструктурном репозитории; оповещения проекта в его чате к ним отношения не имеют.
+The process connects under role `itgraph_metrics`. The migration creates it without a password and grants read access only to operational tables — from `yt_raw_*` only the fetched timestamp column, from `yt_alerts` only timestamps and delivery state, from baseline runs of both platforms only completion time and channel counts, from YouTube weekly lists only language and timestamps, from Telegram weekly lists only timestamps, and from daily rising-channel selections of both platforms only timestamps: it cannot read titles, handles, or descriptions, see which video triggered an alert or at what score, inspect channel references/curves/factors, see which channel was offered or what was decided, or write anywhere. A YouTube alert excluded by language counts as neither undelivered nor stuck: it was never supposed to be sent. All label values come strictly from code constants and enums, so no channel, video, or person can ever enter the metrics store. Alert rules and dashboards live in the infrastructure repository; the project's own chat alerts are separate.
 
-### Роль для чтения базы
+### Database reader role
 
-`itgraph_reader` — роль для оператора, который смотрит базу через туннель (`deploy/runbook.md`, «База через туннель»). Ни один процесс проекта под ней не подключается. Она читает все таблицы и представления схемы `public`, включая `yt_raw_*` и заметки оператора, и ничего не может изменить: у неё нет прав на `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, на последовательности и на создание таблиц. Таблицу, которую создаст следующая миграция, роль читает сразу: права по умолчанию выданы роли, которая выполняет миграции.
+`itgraph_reader` is the role for an operator inspecting the database over an SSH tunnel (`deploy/runbook.md`, "База через туннель"). No project process connects under it. It reads every table and view in schema `public`, including `yt_raw_*` and reviewer notes, and can modify nothing: it has no `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, sequence, or table-creation privileges. Tables added by future migrations are readable immediately: default privileges are granted on the migrating role.
 
-Миграция создаёт её без пароля и без права входа. Пароль задаёт деплой из `itgraph_reader_postgres_password`; если вход пуст, роль снова не может войти. Когда деплой меняет или убирает пароль, он завершает открытые сессии роли.
+The migration creates it without a password and without `LOGIN`. Deployment sets the password from `itgraph_reader_postgres_password`; if empty, login stays disabled. When deployment changes or clears the password, it terminates open sessions for the role.
 
-Сессия роли начинается с ограничений: транзакции только для чтения, `work_mem` 16 МБ, запрос не дольше 10 минут, открытая транзакция без дела не дольше 5 минут, не больше 4 подключений сразу. Это защита от случайностей, а не граница: сессия может снять любую настройку, кроме лимита подключений. Граница — права: даже в сессии, снявшей режим только для чтения, запись отклоняется с `permission denied`.
+Each session starts with guardrails: read-only transactions, 16 MB `work_mem`, 10-minute statement timeout, 5-minute idle-in-transaction timeout, and at most 4 concurrent connections. Those guard against accidents, not malice: a session can override any setting except the connection limit. The actual boundary is permissions: even in a session that turns off read-only mode, writes fail with `permission denied`.
 
-### Что бот делает и чего не делает
+### What the bot does and does not do
 
-Отправляет оповещения туда, куда настроено, и **не отвечает никому другому**: сообщение из чата, которого нет в настройках, отбрасывается до того, как отработает хоть один обработчик. Имя бота видно всем, а инвентарь — это ваши подписки.
+It delivers alerts to the configured destination and **ignores everyone else**: a message from any chat not in settings is dropped before any handler runs. The bot's username is public, while the inventory is your subscriptions.
 
-Куда — это **назначение**: топик единого чата-форума `alert_chat_id`. Телеграмные сообщения идут в топик `telegram_alert_topic`, оповещения YouTube — в топик языка канала: `youtube_alert_topic_en` или `youtube_alert_topic_ru`. Язык читается **в момент отправки**: если канал переразметили, пока оповещение ждало, оно уходит в топик нового языка. Каналы с языком `other` оповещений не получают: такое оповещение закрывается как исключённое, ничего не отправляя, и `/status` считает его отдельно. Канал, который перестал быть сидом, своё уже поднятое оповещение всё равно получает. Чат и все три топика задаются вместе или не задаются вовсе: без них оповещения копятся как недоставленные.
+Destinations are **topics inside a single forum supergroup** `alert_chat_id`. Telegram messages go to `telegram_alert_topic`; YouTube alerts go to the topic matching the channel's language: `youtube_alert_topic_en` or `youtube_alert_topic_ru`. Language is read **at send time**: if a channel is relabeled while an alert waits, it routes to the new language topic. Channels with language `other` receive no alerts: such alerts close as excluded without sending, and `/status` counts them separately. A channel that stops being a seed still receives any alert already raised for it. The chat and all three topics must be set together or omitted together: without them, alerts queue up as undelivered.
 
-Кнопок под оповещениями нет. Они собирали оценку 👍/👎 с первого дня, и за три месяца ею воспользовались один раз — для проверки; порог обсуждали, перечитывая оповещения, а не по кнопкам. Нажатие под старым сообщением, где кнопки ещё остались, бот не обрабатывает.
+There are no buttons under alerts. They collected 👍/👎 feedback from day one, and over three months were clicked once — to test them; thresholds were tuned by re-reading alerts rather than by buttons. Clicking buttons left on old messages does nothing.
 
-У каждого назначения **свой учёт**: свой суточный потолок, свои тихие часы, свой дайджест и своя дневная сводка. Всплеск в Telegram не тратит потолок YouTube, а английский топик — русский. Значения общие для платформы: у Telegram `alert_daily_cap` (20), `alert_quiet_*_hour`, `alert_digest_hour`, у обоих топиков YouTube — `youtube_alert_daily_cap` (10), `youtube_alert_quiet_*_hour`, `youtube_alert_digest_hour`, `youtube_alert_timezone`.
+Each destination has **its own accounting**: its own daily cap, quiet hours, digest, and daily summary. A Telegram burst does not spend YouTube's cap, and the English topic does not spend the Russian one. Settings are per platform: Telegram uses `alert_daily_cap` (20), `alert_quiet_*_hour`, `alert_digest_hour`; both YouTube topics use `youtube_alert_daily_cap` (10), `youtube_alert_quiet_*_hour`, `youtube_alert_digest_hour`, `youtube_alert_timezone`.
 
-Ночью бот молчит (по умолчанию 02:00–07:00) и в 09:00 присылает дайджест тем, что накопилось, — с указанием, сколько там всего. Поднятое в тихие часы и сверх потолка **помечается как удержанное до дайджеста** и больше не попадает в то, что бот забирает для прямой отправки: раньше десять таких в голове очереди останавливали всю прямую доставку до утренней сводки. Удержанное уходит именно в дайджесте, даже если потолок к тому времени освободился. Дайджест, который не помещается в одно сообщение Telegram (4096 символов), уходит **частями**: каждое оповещение целиком в одной части, в первой — сколько их всего. Неудачная часть засчитывается неудачной попыткой каждому своему оповещению и отправляется снова на следующем проходе; уже отправленные части не повторяются. Раньше такая сводка падала целиком и повторялась каждую минуту. Час дайджеста обязан быть вне тихого окна, и настройки это проверяют при загрузке.
+Overnight the bot stays quiet (02:00–07:00 by default) and at 09:00 sends a digest of everything accumulated, stating the total count. Alerts raised during quiet hours or past the daily cap are **marked held for digest** and skipped by direct delivery: previously ten held alerts at the head of the queue blocked all direct delivery until the morning digest. Held alerts go out strictly in the digest even if the daily cap resets beforehand. A digest exceeding one Telegram message (4096 chars) is sent **in parts**: each alert stays intact inside one part, and the first part states the total count. A failed part increments the failure count for each alert in it and retries on the next pass; already-sent parts do not repeat. Previously such a digest failed as a whole and retried every minute. The digest hour must fall outside quiet hours, enforced on settings load.
 
-**Дневная сводка** закрывает день каждого топика: как только начинаются его тихие часы (по умолчанию 02:00), бот присылает в топик всё, что ушло в него напрямую за минувший день — период от конца прошлых тихих часов до начала этих, — по одной записи на оповещение, по времени публикации поста или видео. Запись — те же строки, что в самом оповещении: заголовок с сигналом и оценкой (у комментариев — число и обычное, у каскада — семьи, без списка перенёсших), затем канал (у YouTube — видео и его канал) с временем публикации по часам, затем ссылка. Заголовок — «Сводка за 18.11.2026», без счётчика. Пустой день проходит молча; удержанное до дайджеста в сводку не попадает — дайджест и есть его итог; карточки растущих каналов и списки недели — не оповещения и в ней не участвуют. Сводка не считается в дневной лимит, не ждёт конца тихих часов и не держится ими: это одно сообщение, которое само начало окна и отправляет. Какой день уже закрыт, хранится в базе (`bot_daily_summaries`), поэтому перезапуск не повторяет вчерашнюю сводку; сводка, прерванная на середине, уходит целиком заново.
+A **daily summary** closes each topic's day: as soon as its quiet hours start (02:00 by default), the bot sends everything delivered directly to that topic over the past day — from the end of the previous quiet window to the start of this one — one entry per alert, ordered by post or video publication time. Each entry repeats the alert lines: header with signal and score (for comments, count and norm; for cascades, family count without listing reposters), then channel (for YouTube, video and channel) with hourly publication timestamp, then link. Header is `"Сводка за 18.11.2026"` ("Summary for 18.11.2026") with no counter. Empty days stay silent; alerts held for digest are excluded — the digest already summarizes them; rising-channel cards and weekly lists are not alerts and stay out too. The summary is exempt from the daily cap and ignores quiet hours: it is a single message triggered by the start of the quiet window. Which date was closed is stored in `bot_daily_summaries`, so a restart never duplicates yesterday's summary; an interrupted summary retries as a whole.
 
-Всё, что взято из поста, канала или видео, в сообщении экранируется: сообщения в HTML, и `<` или `&` в тексте Telegram отверг бы при каждой попытке.
+Everything taken from a post, channel, or video is HTML-escaped: messages use HTML parse mode, and unescaped `<` or `&` would make Telegram reject every send attempt.
 
-`/status` отвечает в тот же топик, где его спросили, и один ответ покрывает обе платформы: сначала телеграмная половина — сколько оповещений поднято (и сколько из них свёрнуто в серии), сколько не доставлено и сколько из них ждут дайджеста, сколько застряло и насколько отстаёт очередь опроса, — затем ютубная: сколько оповещений YouTube поднято, свёрнуто и исключено по языку, по каждому топику — сколько не доставлено, ждут дайджеста и застряло, когда последний раз полностью прошёл `yt watch`.
+`/status` replies in the topic where it was invoked, and a single reply covers both platforms: first Telegram — alerts raised (and how many folded into bursts), undelivered, awaiting digest, failing, and poll queue lag — then YouTube — raised, folded, excluded by language, and per-topic undelivered, digest-held, failing, plus when `yt watch` last completed a full pass.
 
-При старте бот спрашивает у Telegram настроенный чат и **не запускается**, назвав настройку, если чата не знает или если чат — не форум. Проверить, что топик существует, Bot API без отправки не даёт: недоступный топик даёт неудачную отправку, она копится в попытках и в `itgraph_alerts_failing{platform="youtube"}`, и в другое место оповещение не уходит.
+At startup, the bot queries Telegram for the configured chat and **refuses to start**, naming the setting, if the chat is unknown or not a forum. The Bot API provides no way to check whether a topic exists without sending: an unreachable topic fails on send, increments attempt counters and `itgraph_alerts_failing{platform="youtube"}`, and never reroutes elsewhere.
 
-### Чаты и топики
+### Chats and topics
 
-**Чат оповещений** — супергруппа с включёнными топиками и тремя топиками: «Telegram», английским и русским. Топики создаёте вы; бот в чате обычный участник, не администратор, и создавать или закрывать топики не может — так утёкший токен не может их переименовать, закрыть или удалить. Id топика берётся из ссылки на любое сообщение в нём: «Копировать ссылку» даёт `https://t.me/c/<id>/<топик>/<сообщение>`; `alert_chat_id` — это `-100<id>`, не id бота и не ваш личный id. Чат и все три топика задаются вместе или не задаются вовсе: половину настройки бот откажется загрузить.
+**Alerts chat** is a supergroup with topics enabled and three topics: "Telegram", English, and Russian. You create the topics; the bot is an ordinary member, not an admin, and cannot create or close topics — so a leaked token cannot rename, close, or delete them. Topic IDs come from a link to any message inside the topic: "Copy Link" gives `https://t.me/c/<id>/<topic>/<msg>`; `alert_chat_id` is `-100<id>`, not the bot's ID or your personal ID. The chat and all three topics must be set together or not at all: the bot refuses to load half a config.
 
-**Чтобы оповещения видели несколько человек, кода менять не нужно:** пригласите их в этот чат. Для `/status` **в BotFather выключите privacy mode** либо обращайтесь к боту явно — `/status@имя_бота`: с включённым privacy бот получает только адресованные ему команды.
+**To share alerts with multiple people, no code change is needed:** invite them to that chat. For `/status` to work, **turn off privacy mode in BotFather** or invoke the bot explicitly as `/status@bot_username`: with privacy mode on, the bot only sees commands addressed to it.
 
-Публичный канал — это уже другой продукт, а не смена одного числа: `/status` отдаёт операционную изнанку и публиковаться не должен.
+A public channel would be a different product, not a config change: `/status` exposes operational internals and must never be published.
 
-Бот не берёт аренду сессии и не открывает MTProto, поэтому спокойно работает одновременно с `itgraph watch`.
+The bot takes no session lease and opens no MTProto connection, so it runs happily alongside `itgraph watch`.
 
-## Граф: репосты и упоминания
+## Graph: reposts and mentions
 
-Сырой слой хранит сообщения целиком, но ничего в них не разбирает. `derive` строит из этих строк рёбра графа — кто кого репостит и упоминает, — а `resolve` добирает username и название каналам, найденным по ссылке. Это две разные команды, потому что операционно у них нет ничего общего: `derive` быстрый, повторяемый и **в сеть не ходит вообще**; `resolve` медленный, лимитируемый и несёт тот же риск для аккаунта, что и весь сетевой код проекта.
+The raw layer stores whole messages without parsing anything inside them. `derive` builds graph edges from those rows — who reposts and mentions whom — while `resolve` fetches usernames and titles for channels discovered via links. They are separate commands because operationally they have nothing in common: `derive` is fast, repeatable, and **never hits the network**; `resolve` is slow, rate-limited, and carries the same account risk as all networked code in the project.
 
 ```bash
-uv run itgraph derive     # построить рёбра из сырого слоя
-uv run itgraph resolve    # дорезолвить найденные каналы (идёт в сеть)
-uv run itgraph derive     # второй проход дописывает рёбра упоминаний
+uv run itgraph derive     # build edges from the raw layer
+uv run itgraph resolve    # resolve newly discovered channels (hits the network)
+uv run itgraph derive     # second pass writes mention edges
 ```
 
-### Почему два прохода, а не один
+### Why two passes instead of one
 
-Форвард несёт числовой id — это первичный ключ канала, поэтому и строку канала, и ребро можно создать сразу, в том же проходе. Упоминание несёт только `@username`: без id ни строки, ни ребра не создать. Такие username складываются в отдельную очередь (`tg_pending_mentions`); `resolve` превращает их в каналы, и **следующий** `derive` дописывает рёбра. Рёбра упоминаний по построению отстают на один цикл, и граф достраивается за два-три чередующихся прохода: derive → resolve → derive. Это задумано так, а не ограничение, которое надо обходить.
+A forward carries the source channel's numeric ID — the primary key — so both the channel row and the edge can be created immediately in the same pass. A mention carries only `@username`: without an ID, neither a channel row nor an edge can be created. Those usernames go into a separate queue (`tg_pending_mentions`); `resolve` turns them into channels, and the **next** `derive` writes the edges. Mention edges lag by one cycle by design, and the graph fills in over two or three alternating passes: derive → resolve → derive. That is intentional, not a limitation to work around.
 
-`derive` **безопасно перезапускать в любой момент**: проход по неизменившимся данным не пишет ничего (рёбра вставляются с `ON CONFLICT DO NOTHING` по естественному ключу `источник + сообщение + тип + канал-цель + пост-цель`). Производные данные одноразовы — их всегда можно перестроить из сырого слоя, и именно поэтому эту часть дёшево ошибиться и дёшево итерировать, в отличие от сбора.
+`derive` is **safe to rerun at any time**: running over unchanged data writes nothing (edges insert with `ON CONFLICT DO NOTHING` on the natural key `source + message + kind + target_channel + target_post`). Derived data is disposable — it can always be rebuilt from the raw layer, which is precisely why mistakes here are cheap and iteration is cheap, unlike collection.
 
-> **После миграции «post level forwards» таблица `tg_edges` пуста — нужен один прогон `derive`.** Миграция добавляет в рёбра ссылку на исходный пост, а вставка идёт с `ON CONFLICT DO NOTHING`: дописать новые колонки в уже существующие строки такой вставкой нельзя — повторный `derive` посчитал бы их за конфликт и оставил колонки пустыми, отчитавшись об успехе. Поэтому миграция очищает `tg_edges` целиком, и после `alembic upgrade head` граф восстанавливается одним `derive`. Сырой слой не трогается, перекачивать ничего не нужно; `tg_pending_mentions` тоже остаётся на месте.
+> **After the "post level forwards" migration, `tg_edges` is empty — one `derive` pass is needed.** That migration adds a reference to the original post to each edge, and inserts use `ON CONFLICT DO NOTHING`: backfilling new columns on existing rows cannot work with that insert — a rerun would treat them as conflicts and leave the columns null while reporting success. The migration therefore clears `tg_edges` completely, and after `alembic upgrade head` a single `derive` rebuilds the graph. The raw layer is untouched and nothing needs re-fetching; `tg_pending_mentions` stays intact too.
 
 ### derive
 
-| опция | что делает |
+| option | what it does |
 |---|---|
-| `--rebuild` | очистить `tg_edges`, `tg_pending_mentions` и источники упоминаний и построить заново. Единственный путь, удаляющий производные данные; `tg_channels` и сырой слой он не трогает, поэтому канал, найденный форвардом, переживает `--rebuild`, а его рёбра просто перестраиваются |
-| `--batch-size` | сообщений за партию (по умолчанию 1000) |
+| `--rebuild` | clear `tg_edges`, `tg_pending_mentions`, and mention sources, then rebuild from scratch. The only path that deletes derived data; it leaves `tg_channels` and the raw layer untouched, so channels discovered via forwards survive `--rebuild` while their edges simply rebuild |
+| `--batch-size` | messages per batch (default 1000) |
 
-Что попадает в граф:
+What enters the graph:
 
-- **форвард из канала** → ребро `forward` к каналу-источнику. Ребро несёт и сам исходный пост: его id и дату первой публикации (`fwd_from.channel_post` и `fwd_from.date`). Форвард, не называющий исходного поста, всё равно даёт ребро — эти поля просто остаются пустыми. Форвард от пользователя, со скрытым источником (приватность автора) и репост канала самого себя — не рёбра: на том конце нет второго канала.
-- **`@username` и ссылка `t.me/...`** → ребро `mention`. Ссылка на один пост (`t.me/name/123`, `t.me/c/<id>/<msg>`) несёт id этого поста; ссылка на канал целиком и обычное `@упоминание` — нет. Ссылка-приглашение (`t.me/joinchat/...`, `t.me/+...`), служебная ссылка — та, где первый сегмент пути `t.me` занимает под действие, а не под канал (`t.me/addlist/...` и `t.me/addlist?slug=...` — папка каналов, `t.me/addstickers/...` — набор стикеров, а также `addemoji`, `addtheme`, `setlanguage`, `share`, `proxy`, `socks`, `login`, `confirmphone`, `invoice`, `giftcode`, `contact`, `boost`), упоминание бота или человека, ссылка не на Telegram — не рёбра. Служебное слово выглядит как обычный юзернейм, поэтому без явного списка каждая такая ссылка заводила в `tg_pending_mentions` несуществующий канал `addlist` или `addstickers`, который разрешиться не мог.
-- одно сообщение, сославшееся на **один и тот же пост** дважды, даёт одно ребро; но две ссылки на разные посты одного канала — это два ребра, а форвард из канала и его же упоминание в том же сообщении — два ребра разных типов.
-- **пересланный альбом** приходит несколькими сообщениями, у каждого свой `fwd_from`. Каждое даёт своё ребро, и все они несут общий id группы (`grouped_id`); derive их не схлопывает — свести альбом в одно событие это решение подсчёта, а оно относится к анализу, а не к разбору. `grouped_id` осмыслен только вместе с каналом-источником.
+- **forward from a channel** → `forward` edge to the source channel. The edge also carries the original post: its ID and original publication timestamp (`fwd_from.channel_post` and `fwd_from.date`). A forward without original post metadata still produces an edge — those fields simply stay null. Forwards from a user, hidden-source forwards (author privacy), and self-reposts by the same channel produce no edge: there is no second channel at the other end.
+- **`@username` and `t.me/...` link** → `mention` edge. A link to a specific post (`t.me/name/123`, `t.me/c/<id>/<msg>`) carries that post's ID; a channel-level link or plain `@mention` does not. Invite links (`t.me/joinchat/...`, `t.me/+...`), service links where the first `t.me` path segment is an action rather than a channel (`t.me/addlist/...` and `t.me/addlist?slug=...` folder links, `t.me/addstickers/...` sticker packs, plus `addemoji`, `addtheme`, `setlanguage`, `share`, `proxy`, `socks`, `login`, `confirmphone`, `invoice`, `giftcode`, `contact`, `boost`), bot or user mentions, and non-Telegram links produce no edge. A service keyword looks like a normal username, so without an explicit allow/deny list every such link created a nonexistent `addlist` or `addstickers` row in `tg_pending_mentions` that could never resolve.
+- one message referencing **the same post** twice produces one edge; two links to different posts on the same channel produce two edges; a forward from a channel plus a mention of it in the same message produce two edges of different kinds.
+- **a forwarded album** arrives as multiple messages, each with its own `fwd_from`. Each produces its own edge, sharing the same `grouped_id`; `derive` does not collapse them — collapsing an album into one event is a counting choice belonging to analytics, not parsing. `grouped_id` is meaningful only together with the source channel.
 
-**Источники и цели.** Рёбра строятся только из каналов в статусе `candidate`, `seed` или `maybe`. Статусы перечислены явно, а не как «всё, кроме `rejected`»: когда в `channel_status` появится новое значение, его придётся включить или исключить осознанно — белый список уронит новый статус заметно (рёбра пропадут на следующем `--rebuild`), чёрный впустил бы его молча, а для таблицы, растящей инвентарь, шумный отказ безопаснее. Каналы-обсуждения (`is_chat`) источниками не служат, даже если их статус в списке: форвард внутри комментария — это репост человека, а не публикация чата. Каналы-**цели** не фильтруются: ребро к отклонённому каналу всё равно пишется — то, что сид репостит отклонённый канал, это факт о сиде.
+**Sources and targets.** Edges are built only from channels in status `candidate`, `seed`, or `maybe`. The statuses are listed explicitly rather than as "everything except `rejected`": when a new value is added to `channel_status`, it must be included or excluded deliberately — an allowlist fails loudly on a new status (edges disappear on the next `--rebuild`), whereas a blocklist would admit it silently, and for a table that grows the inventory, loud failure is safer. Discussion groups (`is_chat`) are never sources even if their status is listed: a forward inside comments is a user's repost, not a channel post. **Target** channels are not filtered: an edge pointing to a rejected channel is still written — the fact that a seed reposts a rejected channel is a fact about the seed.
 
-**Отклонение вступает в силу только на `--rebuild`.** Обычный `derive` ничего не удаляет, поэтому рёбра канала, отклонённого уже после сбора, остаются на месте до следующего `derive --rebuild`, который очищает `tg_edges` и строит их заново — уже без отклонённого источника. Сам инвентарь при этом не трогается: каналы, которые такой источник ввёл раньше (форвардом или упоминанием), остаются в `tg_channels` со своим исходным `discovered_via`. Каналы вообще никогда не удаляются — `--rebuild` перестаёт добавлять новое, а не отменяет прошлое.
+**Rejection takes effect only on `--rebuild`.** Plain `derive` never deletes rows, so edges from a channel rejected after collection remain until the next `derive --rebuild`, which clears `tg_edges` and rebuilds without the rejected source. The inventory itself is untouched: channels previously introduced by that source (via forward or mention) stay in `tg_channels` with their original `discovered_via`. Channels are never deleted — `--rebuild` stops adding new data from a source rather than erasing the past.
 
-Время в пути — разница между датой исходного поста и датой репоста — намеренно не хранится: это вычитание двух колонок одной строки, и держать его в таблице наблюдений значило бы завести там первую производную величину. По той же причине альбом не схлопывается и никакие счётчики в рёбра не пишутся.
+Travel time — the difference between the original post timestamp and the repost timestamp — is deliberately not stored: it is a subtraction of two columns in the same row, and keeping it in the observations table would introduce the first derived column there. For the same reason, albums are not collapsed and no counters are stored on edges.
 
-Персональные данные в граф не попадают, и в сыром слое их нет: id пользователей и подписи коллектор убирает до записи, а деривация читает только каналы. Именно это оставляет производные таблицы безопасными для визуализации.
+Personal data never enters the graph and does not exist in the raw layer: user IDs and signatures are stripped by the collector before writing, and derivation reads channels only. That is what keeps the derived tables safe to visualize.
 
 ### resolve
 
-Резолвит две очереди сразу: каналы, найденные форвардом (по id), и username из очереди упоминаний (публичным поиском). Подчиняется тем же правилам, что и `backfill`: последовательные запросы, случайная пауза между ними из той же полосы, честное ожидание короткого `FloodWaitError` — и та же остановка на длинном, с тем же кодом возврата 1 и тем же лечением (дождаться и запустить снова). Останавливаются при этом обе очереди сразу: лимит относится к аккаунту, а не к той ссылке, которая оказалась следующей.
+Resolves both queues at once: channels discovered via forwards (by ID) and usernames from the mentions queue (via public lookup). Follows the same rules as `backfill`: sequential requests, randomized delay from the same jitter band, honest waiting on short `FloodWaitError`s, and the same halt on long ones with exit code 1 and the same recovery (wait until the stated time and rerun). Both queues stop together on a limit: rate limits belong to the account, not to whichever link came next.
 
-| аргумент / опция | что делает |
+| arg / option | what it does |
 |---|---|
-| `TG_ID` | резолвить ровно этот канал и больше ничего |
-| `--limit` | не больше стольких запросов за запуск, суммарно по обеим очередям |
-| `--delay` | опорная пауза между запросами, секунды |
-| `--retry-failed` | повторить и те ссылки, что не резолвились в прошлый раз |
-| `--min-sources` | резолвить только username-ы, упомянутые как минимум стольким числом разных каналов |
+| `TG_ID` | resolve only this exact channel and nothing else |
+| `--limit` | at most this many requests in one run, summed across both queues |
+| `--delay` | base pause between requests, seconds |
+| `--retry-failed` | retry links that failed to resolve previously |
+| `--min-sources` | resolve only usernames mentioned by at least this many distinct channels |
 
-Каждый запрос записывается в журнал резолвов (`tg_resolutions`) под командой `resolve`: когда, по id или по имени, и что нашлось — канал, не канал или неудача (длинный лимит тоже неудача). Ни id, ни имени в журнале нет. Журнал читает `watch`: его потолок — `resolution_cap` резолвов за скользящие сутки на `resolve`, `add` и сам цикл вместе, поэтому `resolve --limit 50` съедает долю цикла на сутки вперёд. Самих `resolve` и `add` потолок не останавливает.
+Every request is logged to the resolution journal (`tg_resolutions`) under command `resolve`: timestamp, by ID or by name, and outcome — channel, not a channel, or failure (a long flood wait counts as failure too). Neither the ID nor the name is stored in the journal. `watch` reads this journal for its ceiling — `resolution_cap` resolutions per rolling 24 hours across `resolve`, `add`, and the loop combined — so `resolve --limit 50` spends the loop's budget for the next day. `resolve` and `add` themselves are not stopped by the ceiling.
 
-### Один канал по id
+### A single channel by ID
 
-Очередь по id обходится в порядке `tg_id`, поэтому `--limit 1` резолвит **наименьший** id из ожидающих, а не тот, о котором вопрос. Чтобы спросить про один конкретный канал, он называется прямо:
+The ID queue runs in `tg_id` order, so `--limit 1` resolves the **smallest** pending ID rather than whichever channel you have a question about. To query one specific channel, pass it directly:
 
 ```bash
-uv run itgraph resolve 2000000001                  # один запрос, и только он
-uv run itgraph resolve 2000000001 --retry-failed   # он же, после прошлой неудачи
+uv run itgraph resolve 2000000001                  # one request, and only this channel
+uv run itgraph resolve 2000000001 --retry-failed   # same, after a previous failure
 ```
 
-Очередь упоминаний при этом не трогается вообще — ни запроса, ни чтения. `--limit` и `--min-sources` вместе с `TG_ID` команда не принимает: первый ограничивает прогон, который и так в один запрос, второй сортирует очередь, которая не разбирается.
+The mentions queue is completely untouched — neither queried nor read. `--limit` and `--min-sources` are rejected alongside `TG_ID`: the first caps a run that already takes one request, and the second sorts a queue that is not even consulted.
 
-**Аргумент сужает очередь, а не заменяет её правила.** Названный канал должен в этой очереди быть, иначе команда откажется — и скажет, чем именно:
+**The argument narrows the queue rather than overriding its rules.** The named channel must already be in that queue; otherwise the command refuses and says why:
 
-| состояние | что делать |
+| state | what to do |
 |---|---|
-| такого канала в инвентаре нет | `itgraph add`, или проверить id |
-| уже отрезолвлен | ничего, username и название на месте |
-| падал в прошлый раз | повторить с `--retry-failed` |
+| channel not in inventory | `itgraph add`, or check the ID |
+| already resolved | nothing; username and title are already present |
+| failed previously | retry with `--retry-failed` |
 
-Отказ происходит **до подключения к Telegram**: аренда сессии не берётся, так что несуществующий id не может оказаться причиной, по которой не стартует `itgraph watch`.
+Refusal happens **before connecting to Telegram**: no session lease is taken, so a nonexistent ID can never keep `itgraph watch` from starting.
 
-Id берётся в том виде, в каком его хранит инвентарь, — как печатает `itgraph channels`, без префикса `-100`, которым его показывают некоторые клиенты.
+Use the ID in the form the inventory stores — as printed by `itgraph channels`, without the `-100` prefix shown by some clients.
 
-### Очередь упоминаний идёт по весу свидетельства
+### The mentions queue is ordered by evidence weight
 
-Очередь по id дешёвая, а очередь упоминаний — нет: каждая строка это один `contacts.resolveUsername`, которых пара сотен в сутки и которые не батчатся. Поэтому важно не сколько их, а в каком порядке.
+The ID queue is cheap while the mentions queue is expensive: each row costs one `contacts.resolveUsername`, capped at roughly a couple hundred per day with no batching. So what matters is not how many rows exist, but the order they run in.
 
-Замер на реальной очереди: **девять из десяти username-ов упомянуты ровно одним каналом**. В графе «кто кого репостит и упоминает» они дают вершины со степенью 1 — то есть суточная квота уходила на самое неинформативное, что в инвентаре бывает.
+Measurement on the real queue: **nine out of ten usernames are mentioned by just one channel.** In the "who reposts and mentions whom" graph they create degree-1 leaves — meaning daily quota was going to the least informative nodes in the inventory.
 
 ```
-2888 строк в pending_mentions
-├─  365  username уже существует как канал  → в очередь не попадают вовсе
-├─  122  падали в прошлые запуски           → только под --retry-failed
-└─ 2401  собственно очередь
-     ├─ 2152  упомянуты одним каналом
-     └─  248  упомянуты двумя и больше       ← голова, ~день квоты
+2888 rows in pending_mentions
+├─  365  username already exists as a channel → excluded from queue altogether
+├─  122  failed in previous runs              → only under --retry-failed
+└─ 2401  actual queue
+     ├─ 2152  mentioned by one channel
+     └─  248  mentioned by two or more        ← head, ~one day of quota
 ```
 
-Поэтому очередь сортируется по числу **разных** каналов, упомянувших username, по убыванию; `first_seen_at` остался тай-брейком, так что внутри одного захода `--limit` детерминирован. Повторное упоминание внутри одного канала — это по-прежнему одно мнение одного канала, а не два.
+The queue is therefore ordered by descending count of **distinct** channels mentioning the username; `first_seen_at` breaks ties so `--limit` stays deterministic within a run. Mentioning the same username repeatedly inside one channel still counts as one channel's vote, not two.
 
 ```bash
-uv run itgraph resolve --limit 200 --min-sources 2   # голова очереди, два дня
-uv run itgraph resolve --limit 200                   # дальше хвост, тем же порядком
+uv run itgraph resolve --limit 200 --min-sources 2   # head of queue, two days
+uv run itgraph resolve --limit 200                   # tail afterward, same order
 ```
 
-Между заходами порядок может сдвинуться: новый `derive` добавит источник и поднимет username выше других. Это задумано — новое свидетельство должно перерасставлять приоритеты, — но означает, что очередь упоминаний даёт более слабое обещание, чем очередь по id, которая обходит одни и те же строки в одном и том же порядке всегда.
+Order can shift between runs: a new `derive` adds sources and promotes a username higher. That is by design — new evidence should reprioritize — though it means the mentions queue makes a weaker ordering promise than the ID queue, which always walks rows in fixed order.
 
-**Username, у которого канал уже есть, не запрашивается вообще.** Такие строки копятся из-за асимметрии двух очередей: канал, найденный форвардом и отрезолвленный по id, получает username, но строку в `tg_pending_mentions`, ждавшую то же имя, никто не убирал — удалением занималась только очередь упоминаний. Запрос по такой строке может вернуть лишь канал, который в инвентаре уже есть. Теперь очередь их пропускает, а резолв по id удаляет строку, которую сам же сделал лишней. Накопившиеся уходят на ближайшем `derive --rebuild`.
+**A username whose channel already exists is never queried.** Such rows accumulate from asymmetry between the two queues: a channel discovered via forward and resolved by ID gains a username, while the row in `tg_pending_mentions` waiting on that same name used to stay behind — only the mentions queue deleted from itself. Querying that row could only return a channel already in the inventory. Now the queue skips them, and ID resolution deletes the redundant row it just rendered obsolete. Existing stale rows clear on the next `derive --rebuild`.
 
-**Кем упомянут username, записывает `derive`**, парами «канал → username», а не счётчиком: счётчик сломал бы главное свойство деривации — повторный проход по неизменившимся данным ничего не пишет, а инкремент пишет всегда. У пары две даты — публикация первого и последнего сообщения канала, где это имя упомянуто (`first_referenced_at`, `last_referenced_at`); по ним рейтинг растущих кандидатов видит, кто упомянул имя за последние две недели. Пара пишется upsert-ом: первая дата только уходит раньше, последняя только позже, а строка, чьи даты не сдвинулись бы, не пишется вовсе — так что повторный проход по-прежнему ничего не пишет и счёт не поедет. Источники удаляются вместе с username-ом, когда тот резолвится, и вместе с очередью на `derive --rebuild`.
+**Who mentioned a username is recorded by `derive`**, as `(channel → username)` pairs rather than a counter: a counter would break derivation's key invariant — rerunning over unchanged data writes nothing, whereas an increment writes every time. Each pair carries two timestamps — publication times of the channel's first and last message mentioning that name (`first_referenced_at`, `last_referenced_at`), letting the rising-candidates ranking see who mentioned a name within the last two weeks. Pairs upsert so the first timestamp only moves earlier and the last only moves later; rows whose timestamps would not move are not written at all, keeping reruns no-op and counts stable. Sources are deleted together with the username on resolution, and together with the queue on `derive --rebuild`.
 
-> **После миграции «rising candidates» даты у источников пусты, пока не прогнан `derive`.** Колонки добавлены пустыми; первый же проход читает весь сырой слой и заполняет их — на хосте это ближайший `itgraph-detect`, в пределах 15 минут. До этого рейтинг считает пару без дат отсутствием свидетельства в окне: имена в нём не растут, каналы не затронуты.
+> **After the "rising candidates" migration, source timestamps stay null until `derive` runs.** Columns are added empty; the very first pass reads the raw layer and fills them — on the host that is the next `itgraph-detect` within 15 minutes. Until then, the ranking treats dateless pairs as no evidence inside the window: pending names do not rise, while channels are unaffected.
 
-> **После миграции таблица источников пуста, пока не прогнан `derive`.** До этого у всех username-ов ноль источников, `--min-sources 2` вернёт пусто, а обычный `resolve` тихо откатится к порядку поступления. Заполнить в миграции нельзя: счётчики берутся из разбора payload'ов, а замораживать копию парсера внутри alembic-ревизии — плохая идея. Поэтому `resolve` это замечает и предупреждает в логе. Лечится одним обычным `itgraph derive` — без сети, без `--rebuild`.
+> **After migration, the sources table is empty until `derive` runs.** Until then, every username has zero sources, `--min-sources 2` returns empty, and plain `resolve` silently falls back to arrival order. Populating it in a migration is impossible: counts come from parsing payloads, and freezing a copy of the parser inside an Alembic revision is a bad idea. `resolve` detects this and logs a warning. The fix is one plain `itgraph derive` — offline, no `--rebuild`.
 
-**`contacts.resolveUsername` тратят только `resolve`, `add` и цикл `watch` в пределах потолка.** Ни `backfill`, ни `metadata`, ни опросы его не трогают. Цикл резолвит не больше `resolution_cap` (10) за скользящие сутки на все три команды вместе и останавливается, когда `resolve` и `add` этот потолок уже выбрали, — так что квоту по-прежнему планирует оператор, а цикл берёт остаток. Это самая жёсткая квота в проекте: батч-формы у метода нет, поэтому очередь упоминаний разбирается со скоростью примерно пары сотен в сутки, и ускорить её нечем. Растянуть по дням через `--limit` — единственный рычаг.
+**`contacts.resolveUsername` is spent only by `resolve`, `add`, and the `watch` loop within its cap.** Neither `backfill`, `metadata`, nor polling touches it. The loop resolves at most `resolution_cap` (10) per rolling 24 hours across all three commands combined and stops once `resolve` and `add` have spent that ceiling — so the operator still plans the quota while the loop takes whatever remains. This is the tightest quota in the project: the method has no batch form, so the mentions queue drains at around a couple hundred per day with no way to speed it up. Pacing across days via `--limit` is the only lever.
 
-Резолв канала по id требует `access_hash` — он выдаётся на каждый аккаунт свой и в сыром payload не хранится; Telethon кэширует его в файле сессии по мере сбора. Поэтому нерезолвящийся id — это промах кэша, а не приговор: следующий `backfill`, наткнувшись на тот же канал, может сделать его резолвящимся. Обычный запуск пропускает ранее упавшие ссылки, а `--retry-failed` пробует их снова — считать первую неудачу окончательной значило бы молча обрезать граф. Резолв username хэша не требует (это публичный поиск), поэтому у упоминаний этой проблемы нет — но именно они и стоят квоты.
+Resolving a channel by ID requires an `access_hash`, issued per account and absent from raw payloads; Telethon caches it in the session file while collecting. An unresolvable ID is therefore a cache miss rather than a verdict: a subsequent `backfill` encountering that channel can make it resolvable. Normal runs skip previously failed links while `--retry-failed` tries them again — treating the first failure as permanent would silently prune the graph. Username resolution needs no hash (it is a public search), so mentions do not hit cache misses — though they spend the quota.
 
-То, что оказалось пользователем или ботом, а не каналом, канала не создаёт и записывается как таковое: граф хранит только каналы.
+Anything that resolves to a user or bot rather than a channel creates no channel row and is recorded as such: the graph stores channels only.
 
-## Растущие кандидаты
+## Rising candidates
 
-Канал, о котором сразу несколько семей сидов заговорили недавно, — кандидат в сиды. `itgraph rising` показывает такие каналы, ничего не записывая:
+A channel that several seed families recently started talking about is a candidate for becoming a seed. `itgraph rising` displays those channels without writing anything:
 
 ```bash
 uv run itgraph rising
-scripts/on-host.sh rising     # на хосте; без --session: ни клиента, ни аренды
+scripts/on-host.sh rising     # on the host; no --session: neither client nor lease
 ```
 
-**Что растёт.** Канал в статусе `candidate` или `maybe`, или имя из очереди упоминаний, на которое ещё не отвечает ни один канал, — если за последние `rising_window_days` (14) дней на него сослались — форвардом или упоминанием — сиды из не меньше чем `rising_min_families` (2) разных семей. Считаются только сиды и только не чаты. Семья — ключ из `tg_channel_families`, а у канала без подтверждённой семьи — он сам. Собственная семья кандидата не считается: автор, назвавший свой новый канал, — не свидетельство, что его заметил кто-то ещё. Для канала время ссылки — дата сообщения в ребре. Для имени — даты источника: в окне, если последнее упоминание в окне; до окна, если первое раньше окна. Источник без дат (до первого `derive` после миграции) не считается ничем.
+**What rises.** A channel in status `candidate` or `maybe`, or a pending username from the mentions queue with no matching channel yet, if within the last `rising_window_days` (14) days it was referenced — by forward or mention — by seeds from at least `rising_min_families` (2) distinct families. Only non-chat seed channels count. A family is the key in `tg_channel_families`, or the channel itself if unaffiliated. The candidate's own family is excluded: an author announcing their own new channel is not evidence that anyone else noticed it. For channels, reference time is the message date on the edge; for pending names, it comes from source dates — in-window if the last mention falls in the window, pre-window if the first mention precedes it. A dateless source (before the first `derive` after migration) counts as nothing.
 
-**Как ранжируется.** Больше семей в окне — выше. При равенстве выше тот, на кого до окна ссылалось меньше семей, — он новее. Дальше — фиксированный порядок: каналы по id, затем имена по алфавиту, так что одни и те же данные всегда дают один и тот же рейтинг. Рейтинг считается при каждом чтении и нигде не хранится.
+**How it ranks.** More families in the window ranks higher. Ties favor fewer families before the window — meaning newer arrivals. Remaining ties break deterministically: channels by ID, then names alphabetically, so identical data always produces the exact same ranking. The ranking is computed on read and never stored.
 
-**Что печатается и что нет.** По местам — каналы с публичным username: место, `@username`, название, семьи в окне и до него, первая ссылка в окне. Остальное — только числами:
+**What prints and what does not.** Ranked entries show channels with a public username: rank, `@username`, title, families in-window and pre-window, and first reference in the window. Everything else appears only as counts:
 
-| строка | что значит |
+| line | meaning |
 |---|---|
-| `awaiting a resolution` | каналы, известные только по id и ни разу не резолвившиеся, и имена, ни разу не запрошенные. Их по одному резолвит `watch` |
-| `left out` | `chat` — супергруппа; `no username` — канал отрезолвлен, публичного имени нет; `not a channel` — пользователь или бот; `failed` — резолв не удался. Повторно они не пробуются |
-| `resolutions in the last 24 hours` | резолвы из журнала за скользящие сутки против `resolution_cap`, по командам |
+| `awaiting a resolution` | channels known only by ID and never resolved, plus never-queried pending names; `watch` resolves them one by one |
+| `left out` | `chat` — supergroup; `no username` — channel resolved with no public username; `not a channel` — user or bot; `failed` — resolution failed; not retried |
+| `resolutions in the last 24 hours` | journaled resolutions over the rolling 24h against `resolution_cap`, by command |
 
-**Имя из очереди не печатается никогда** — ни в отчёте, ни в журнале: это может быть человек. Канал, отклонённый или уже ставший сидом, в рейтинг не попадает и в `left out` не считается.
+**A pending username from the queue is never printed** — neither in the report nor in logs: it could be a person. Rejected channels and channels already marked `seed` do not appear in the ranking and are not counted under `left out`.
 
-Команда для человека за терминалом: она печатает названия каналов, а вывод джоба кластер хранит, поэтому ни один джоб роли её не запускает.
+Intended for a human at a terminal: it prints channel titles, and cluster job logs persist, so no role job ever runs it.
 
-### Разбор в боте
+### Reviewing in the bot
 
-Каждый день в 11:00 по Москве джоб `itgraph-offer` отбирает из рейтинга до `rising_offers_per_day` (5) каналов с username, которые ещё ни разу не предлагались, и бот присылает по карточке на каждый в телеграмный топик чата оповещений.
+Every day at 11:00 Moscow time, the `itgraph-offer` job picks up to `rising_offers_per_day` (5) never-offered channels with usernames from the ranking, and the bot sends one card per channel to the Telegram topic of the alerts chat.
 
 ```bash
-uv run itgraph offer                  # отобрать сегодняшние; печатает только числа
-uv run itgraph offer --preview        # показать, кого бы отобрал, ничего не записывая
-scripts/on-host.sh offer --preview    # то же на хосте; без --session
+uv run itgraph offer                  # select today's offers; prints counts only
+uv run itgraph offer --preview        # show who would be selected, writing nothing
+scripts/on-host.sh offer --preview    # same on the host; no --session
 ```
 
-- **Один раз в день.** День — московская дата отбора; второй запуск в тот же день ничего не пишет и говорит, что отбор уже есть. Пустой день тоже записывается: по нему серия видит, что джоб отработал, даже когда расти было нечему.
-- **Один раз на канал.** Канал, который уже предлагали, больше не предлагается никогда — что бы с ним ни сделали, хоть ничего. Напоминаний нет: не размеченный канал остаётся кандидатом, его можно разметить `itgraph mark`.
-- **Остальные — завтра.** Не вошедшие в пятёрку ждут следующего дня, и там рейтинг считается заново: за ночь может вырасти кто-то новый.
-- **Что печатает.** Без `--preview` — только числа: вывод джоба хранится в кластере. `--preview` называет каналы и нужен человеку за терминалом; джобы роли его не передают.
+- **Once per day.** The day is the Moscow date of selection; a second run on the same day writes nothing and reports that today's offers already exist. Empty days are recorded too so monitoring can see the job ran even when nothing was rising.
+- **Once per channel.** A channel once offered is never offered again — regardless of what happened to it, even if left untouched. There are no reminders: an unreviewed channel stays `candidate` and can be labeled with `itgraph mark`.
+- **The rest wait for tomorrow.** Channels outside the top five wait for the next day, when the ranking recomputes from scratch: someone new may rise overnight.
+- **Output.** Without `--preview`, counts only: job output is stored in the cluster. `--preview` names channels and is for a human at the terminal; role jobs never pass it.
 
-**Карточка.** Бот присылает по сообщению на канал, по порядку мест: `@username` со ссылкой, название, сколько семей сидов сослались на канал за окно и до него, когда была первая ссылка в окне, и до трёх постов сидов, которые на него сослались, — по одному на семью, сначала самые свежие. Превью — самого канала: Telegram покажет его аватар и описание, которых проект не хранит. Карточки идут вне тихих часов чата, не считаются в лимит оповещений и не уходят в дайджест. Не отправленная из-за ошибки карточка пробуется на следующем опросе бота, уже отправленные не повторяются. Канал, который успели разметить по-другому (например, `itgraph mark`) до отправки карточки, не отправляется — предложение закрывается.
+**Card.** The bot sends one message per channel in rank order: `@username` with link, title, how many seed families referred to it in the window and before it, timestamp of the first reference in the window, and up to three referring seed posts — one per family, newest first. Link preview points to the channel itself: Telegram displays its avatar and description, which the project does not store. Cards bypass quiet hours, do not count against the alert cap, and stay out of the digest. A card that fails to send retries on the next bot pass; already-sent cards do not repeat. A channel reviewed elsewhere (e.g., via `itgraph mark`) before its card is sent is skipped — the offer closes without sending.
 
-**Кнопки** — как `itgraph mark`:
+**Buttons** match `itgraph mark`:
 
-| нажатие | что делает |
+| button | what it does |
 |---|---|
-| «🌱 В сиды» | показывает семь видов канала (`--kind`) и «↩️ Назад» |
-| «🤔 Может быть» | решение `maybe`, сразу |
-| «🚫 Отклонить» | показывает семь причин (`--reason`) и «↩️ Назад» |
-| вид или причина | решение: сид этого вида или отклонение по этой причине |
+| `"🌱 В сиды"` ("Seed") | shows the seven channel kinds (`--kind`) and `"↩️ Назад"` ("Back") |
+| `"🤔 Может быть"` ("Maybe") | sets `maybe` immediately |
+| `"🚫 Отклонить"` ("Reject") | shows the seven reasons (`--reason`) and `"↩️ Назад"` ("Back") |
+| kind or reason | applies: seed of that kind, or reject with that reason |
 
-Решение в боте окончательное: карточка дописывает его строкой («✅ В сиды · медиа») и теряет кнопки. Если двое нажали одновременно, записывается одно решение, второму бот отвечает «уже размечено». Ошибку исправляют `itgraph mark`. Кто нажал, нигде не записывается и не логируется. Кнопки работают только в чате оповещений.
+Bot decisions are final: the card appends a status line (`"✅ В сиды · медиа"`) and removes its buttons. If two people tap simultaneously, one decision wins and the second gets `"уже размечено"` ("already reviewed"). Mistakes are corrected with `itgraph mark`. Who clicked is never recorded or logged. Buttons work only in the alerts chat.
 
-**Когда решение доходит до инвентаря.** Бот пишет решение только в само предложение: у его роли в базе нет прав на `tg_channels`. Переносит его `itgraph apply-reviews` — третий контейнер джоба `itgraph-detect`, то есть в пределах 15 минут, — так же, как это сделал бы `itgraph mark`. Сид, размеченный в боте, после этого обходит `watch` (см. «[Обход новых сидов](#обход-новых-сидов)»), а рёбра он получает от ближайшего `derive`. Если канал успели разметить по-другому раньше, чем решение применилось, разметка остаётся как есть, а решение записывается как не применённое. Каждое решение применяется один раз.
-
-```bash
-uv run itgraph apply-reviews   # применить вручную, не дожидаясь джоба; печатает только числа
-```
-
-**Проверка на копии.** Восстановление закрывает неотправленные карточки как отправленные, а решения, нажатые в проде и не успевшие примениться, помечает неприменёнными — они применятся в проде, а не в копии; read-back это проверяет. Дальше тестовое окружение отбирает и шлёт свои карточки из своей копии в свой чат, как и список недели.
-
-## Аффилированные каналы
-
-Авторы держат по несколько своих каналов и активно репостят себя же. Каждый такой репост — реальное наблюдение и настоящее ребро, но это не связь между двумя людьми: по числу рёбер такой канал ложно выходит в топ «кто репостит разных». Чтобы метрики ролей могли эти рёбра вычесть, каналы одного автора нужно связать.
+**When the decision reaches the inventory.** The bot writes the decision only on the offer row itself: its database role has no write access to `tg_channels`. `itgraph apply-reviews` — the third container of the `itgraph-detect` job, running within 15 minutes — applies it just as `itgraph mark` would. A seed approved in the bot is then walked by `watch` (see [Walking new seeds](#walking-new-seeds)) and gets edges from the next `derive`. If the channel was reviewed another way before the decision applied, the existing curation stands and the bot decision is recorded as unapplied. Each decision is applied once.
 
 ```bash
-uv run itgraph affiliates                          # предложить пары, ранжировать
-uv run itgraph family @main @podcast               # подтвердить пару
-uv run itgraph family @a @b @c @d                  # подтвердить сразу группу
-uv run itgraph family @main @other --reject        # отклонить
-uv run itgraph channels --family @podcast          # посмотреть семью
+uv run itgraph apply-reviews   # apply manually without waiting for the job; prints counts only
 ```
 
-`affiliates` **не ходит в сеть**: всё, что ему нужно, уже собрано — инвентарь, рёбра и описания каналов из `itgraph metadata`. Поэтому пороги можно перебирать сколько угодно, повторный запуск ничего не стоит.
+**Verification on backup.** Restore marks unsent cards as sent and flags decisions clicked in production before application as unapplied — they belong in production, not in the copy; read-back verifies this. From there, the test environment selects and sends its own cards from its copy into its own chat, just like the weekly list.
 
-Показываются только пары, где **хотя бы один канал в статусе `seed`**. Остальные считаются и сохраняются как обычно — их показывает `--any-status`, — просто ревьюить пару из двух каналов, ни один из которых ещё не в скоупе, значит отвечать на вопрос, которого пока никто не задал. Как только один из них принят, пара появляется в списке сама, ничего пересчитывать не надо.
+## Affiliated channels
 
-Фильтр не стоит четырём сигналам из пяти ничего, и это структурно: рёбра есть только у каналов, которые обошёл `backfill`, а он ходит по сидам; описания — только у тех, что забрал `metadata`, и он тоже по сидам. Так что у концентрации, взаимной плотности, ссылок в описании и подписанного хендла сид с одной стороны есть всегда. На реальной базе все 72 скрытые пары пришли от одного токенного сигнала, причём 24 из них называют уже отклонённый канал.
+Authors often run several channels of their own and cross-repost heavily. Every such repost is a real observation and a real edge, yet it is not a connection between two people: raw edge counts falsely push such a channel to the top of "who reposts the most distinct channels." So role metrics can subtract those edges, channels belonging to one author must be linked together.
 
-### Команда предлагает, решаете вы
+```bash
+uv run itgraph affiliates                          # propose and rank candidate pairs
+uv run itgraph family @main @podcast               # confirm a pair
+uv run itgraph family @a @b @c @d                  # confirm a whole group at once
+uv run itgraph family @main @other --reject        # reject
+uv run itgraph channels --family @podcast          # inspect a family
+```
 
-`affiliates` никогда не пишет связь. Он считает сигналы, складывает их в ранжированный список и сохраняет вместе с каждой парой то, на чём предложение основано. Записывает семью только `itgraph family` — вручную.
+`affiliates` **never hits the network**: everything it needs is already collected — inventory, edges, and channel descriptions from `itgraph metadata`. You can therefore sweep thresholds as much as you like; reruns cost nothing.
 
-Порядок подтверждения не важен, и не важно, какие именно пары нашёл детект: пара, соединяющая две семьи, их сливает. Если группа известна целиком, её можно назвать одной командой — записываются все пары между перечисленными каналами.
+Only pairs where **at least one channel is `seed`** are displayed. The rest are computed and saved as usual — `--any-status` displays them — because reviewing a pair of two out-of-scope channels answers a question nobody has asked yet. As soon as either enters scope, the pair surfaces automatically with no recomputation needed.
 
-Это не осторожность ради осторожности: на этих данных **нет порога, который отделяет второй канал автора от близкого коллеги**. Ошибочно подтверждённая семья вычтет из метрик настоящие межавторские рёбра, то есть испортит ровно то, что чинит.
+The filter costs four of the five signals nothing, structurally: edges exist only for channels walked by `backfill`, which walks seeds; descriptions exist only for channels fetched by `metadata`, which also targets seeds. So outgoing concentration, mutual density, description links, and signed handles always have a seed on at least one side. On the real database, all 72 hidden pairs came from the token signal alone, and 24 of those named an already-rejected channel.
 
-Отклонение тоже сохраняется — именно затем, чтобы пара не предлагалась на каждом следующем запуске. Оно берёт ровно два канала: это утверждение про пару. И означает оно «эта пара не свидетельство», а не «эти двое не родня» — если каналы связаны другими подтверждениями, они остаются одной семьёй.
+### The command proposes, you decide
 
-`--withdraw` отменяет любое решение и тоже берёт два канала. Отозванная пара разрывает семью, только если больше ничто не связывало две её части; если связывало — семья не меняется.
+`affiliates` never writes a family link. It computes signals, builds a ranked list, and records the evidence behind each proposed pair. Only `itgraph family` writes a family — manually.
 
-### Пять сигналов
+Confirmation order does not matter, and which specific pairs detection found does not matter: confirming a pair bridging two families merges them. If an entire group is known, name them all in one command — every pairwise link between the listed channels is recorded.
 
-| Сигнал | Что значит | Порог |
+This is not caution for caution's sake: on this data there is **no threshold separating an author's second channel from a close peer**. A falsely confirmed family subtracts real cross-author edges from metrics, corrupting the exact signal it exists to fix.
+
+Rejections are stored too — specifically so the same pair is not suggested on every future run. Rejection takes exactly two channels: it is a statement about that pair. It means "this pair is not evidence," not "these two are unrelated" — if other confirmed links connect them, they stay in the same family.
+
+`--withdraw` retracts any decision and also takes two channels. Withdrawing a pair splits a family only if nothing else connects its two halves; if anything else connects them, the family is unchanged.
+
+### Five signals
+
+| Signal | Meaning | Threshold |
 |---|---|---|
-| ссылка в описании | описание одного канала называет другой | — |
-| подписанный хендл | канал называет в своём описании `@хендл`, который несут его же и соседние username | `--min-token-length`, `--max-handle-token-channels` |
-| общий токен в username | `gonzo_reviews` ↔ `gonzo_podcast` | `--min-token-length`, `--max-token-channels` |
-| концентрация исходящих | доля рёбер канала, уходящая в одного адресата | `--min-out-edges`, `--max-share` |
-| взаимная плотность | A и B репостят друг друга помногу | `--min-mutual-edges` |
+| link in description | one channel's description names the other | — |
+| signed handle | a channel's description names an `@handle` carried by its own and sibling usernames | `--min-token-length`, `--max-handle-token-channels` |
+| shared token in username | `gonzo_reviews` ↔ `gonzo_podcast` | `--min-token-length`, `--max-token-channels` |
+| outgoing concentration | fraction of a channel's edges going to one target | `--min-out-edges`, `--max-share` |
+| mutual density | A and B repost each other heavily | `--min-mutual-edges` |
 
-Два замера по реальной базе (504 сида, 15 651 ребро, 195 описаний) определили дизайн больше, чем исходная интуиция:
+Two measurements on the real database (504 seeds, 15,651 edges, 195 descriptions) shaped the design more than initial intuition:
 
-**Взаимность в описаниях требовать нельзя.** Взаимных ссылок ровно одна пара. Из 37 односторонних 31 ведёт в канал, у которого описания нет вообще, — обратную ссылку негде искать. Требование взаимности мерило бы покрытие метаданных, а не аффилированность, поэтому односторонняя ссылка идёт как самостоятельное свидетельство и за непроверяемую обратную не штрафуется. Кстати, в описаниях доминируют `@упоминания`, а не `t.me`-ссылки: 155 против 34.
+**Description links cannot require mutuality.** Exactly one pair has mutual links. Of 37 one-way links, 31 point to channels with no description at all — there is nowhere for a back-link to exist. Requiring mutuality would measure metadata coverage rather than affiliation, so a one-way link stands as independent evidence without being penalized for an unverifiable return link. Incidentally, `@mentions` dominate descriptions over `t.me` links: 155 vs 34.
 
-**У токена важна редкость, а не длина.** Без ограничения на частоту сигнал даёт 216 пар, и почти все — от слов вроде `channel`, `tech`, `news`, `jobs`, `data`, каждое на 5–11 несвязанных каналах. Это тема, а не автор. `--max-token-channels 3` оставляет 44 пары.
+**For tokens, rarity matters, not length.** Without a frequency cap, the token signal emits 216 pairs, almost all from words like `channel`, `tech`, `news`, `jobs`, `data`, each shared by 5–11 unrelated channels. That is a topic, not an author. `--max-token-channels 3` leaves 44 pairs.
 
-**Сигналы друг друга не подтверждают.** Взаимное описание и общий токен пересекаются в 0 парах, взаимное описание и взаимные рёбра — в 0, концентрация и токен — в 6 из 19. Поэтому это объединение, а не пересечение: одного сигнала достаточно, чтобы предложить пару, а веса (`--weight-about` и прочие) задают в основном порядок слияния почти непересекающихся списков, а не калибровку одной меры.
+**Signals do not corroborate one another.** Mutual descriptions and shared tokens overlap in 0 pairs, mutual descriptions and mutual edges in 0, concentration and tokens in 6 of 19. So the signals combine as a union rather than an intersection: one signal is enough to propose a pair, and weights (`--weight-about` etc.) mainly govern merge order across near-disjoint lists rather than calibrating one unified score.
 
-Оба вида рёбер несут сигнал — концентрация находит 10 кандидатов только по форвардам, 13 только по упоминаниям, 19 по обоим, — поэтому по умолчанию считаются оба; `--edge-kind` сужает.
+Both edge kinds carry signal — concentration finds 10 candidates from forwards alone, 13 from mentions alone, and 19 from both — so both count by default; `--edge-kind` narrows to one.
 
-**Хендл автора — не то же самое, что редкий токен, и добавлен он был именно поэтому.** Целая форма семьи оказалась невидимой сразу для всех четырёх сигналов: главный канал плюс спутники с общим суффиксом. Токенный сигнал молчит, потому что чем больше каналов автор держит под одним хендлом, тем больше этот хендл похож на тему: `1red2black` несут пять username при `--max-token-channels 3`. Поднять порог не помогает — в полосе «4–7 каналов на токен» вперемешку темы (`code`, `math`, `python`, `career`) и настоящие семьи (`nazarov`, `neurogen`, `ozon`), а формула `(M + 1 − d) / M` в точке `d = M` даёт минимум, так что искомая группа приходит в конец списка. Остальные три сигнала молчат по своим причинам: описание есть только у главного канала, у спутников слишком мало исходящих для знаменателя, а звезда «хаб → спутники» односторонняя по построению.
+**An author's signed handle is not the same as a rare token, which is why it was added.** An entire family shape was invisible to all four earlier signals at once: a main channel plus satellites sharing a suffix. The token signal stays silent because the more channels an author runs under one handle, the more that handle looks like a topic: `1red2black` appears in five usernames under `--max-token-channels 3`. Raising the cap does not help — the "4–7 channels per token" band mixes topics (`code`, `math`, `python`, `career`) with real families (`nazarov`, `neurogen`, `ozon`), and the formula `(M + 1 − d) / M` hits its minimum at `d = M`, pushing the target group to the bottom of the list. The other three signals fail for their own reasons: only the main channel has a description, satellites have too few outgoing edges for the denominator, and a hub → satellite star is one-way by construction.
 
-Различает их то, **подписан ли токен как хендл в описании самого носителя**. У `tg_1red2black` в описании стоит «Блоггер @1red2black», и это ровно тот токен, что несут пять username. По реальной базе (2057 username, 528 описаний) правило срабатывает на 9 группах и больше ни на чём — ни одно тематическое слово под него не попадает. Семь из девяти воспроизводят семьи, которые уже подтверждены руками; две добавляют новое.
+What separates them is **whether the token appears signed as a handle in a carrier channel's own description**. `tg_1red2black` has `"Блоггер @1red2black"` in its bio, and that is the exact token shared across five usernames. Across the real database (2,057 usernames, 528 descriptions), that rule fires on 9 groups and nothing else — not a single topic word passes it. Seven of the nine match manually confirmed families; two add new discoveries.
 
-Требование «называет носитель» — вся точность сигнала. Без него в группу попадает `@yandex`, названный чужим описанием и несомый 13 username, и 27 пар превращаются в 105.
+Requiring "named by a carrier" provides the signal's entire precision. Without it, `@yandex` — mentioned in someone else's description and appearing in 13 usernames — enters the group, turning 27 pairs into 105.
 
-Сила сигнала **не убывает** с размером группы: пять каналов, подписанных одним хендлом, не слабее двух. `--max-handle-token-channels` — предохранитель на число пар `d(d−1)/2`, а не порог редкости; на текущей базе он ничего не отсекает.
+Signal strength **does not decay** with group size: five channels signed with one handle are no weaker than two. `--max-handle-token-channels` is a safety fuse on the `d(d−1)/2` pair count rather than a rarity threshold; on the current database it cuts nothing.
 
-Хендл читается по более широкому шаблону, чем username: первым символом разрешена цифра, потому что `1red2black` — не username Telegram и всё равно подпись автора. Это безопасно ровно потому, что совпадение сверяется с замкнутым множеством токенов инвентаря: то, что не является ничьим токеном, не образует пары и никуда не попадает. В `derive/references.py` такое послабление стоило бы строки в `tg_pending_mentions` и попытки резолва, поэтому там его нет и быть не должно.
+Handles use a broader pattern than Telegram usernames: a leading digit is allowed because `1red2black` is not a valid Telegram username yet still serves as an author's signature. That is safe precisely because matches are checked against the closed set of inventory tokens: anything matching no channel's token creates no pair and goes nowhere. In `derive/references.py`, loosening that rule would create rows in `tg_pending_mentions` and spend resolution attempts, so it is deliberately absent there.
 
-**Подписанный токен читается один раз.** Если токен одновременно подписан и достаточно редок, вклад даёт только хендловый сигнал: оба читают одно и то же наблюдение, и складывать их значило бы посчитать один факт дважды.
+**A signed token counts once.** If a token is both signed and sufficiently rare, only the handle signal contributes: both observe the same fact, and adding them would double-count it.
 
-Пары одного хендла печатаются блоком, а не вразброс по списку, и вместе с готовой строкой `itgraph family`: семья из пяти каналов — это девять пар и **одно** решение. `--limit` по-прежнему ограничивает пары, поэтому обрезанный блок сообщает, сколько его пар не показано.
+Pairs from one handle print as a grouped block rather than scattered down the list, along with a ready-to-run `itgraph family` line: a five-channel family is nine pairs and **one** decision. `--limit` still bounds pairs, so a truncated block reports how many of its pairs were omitted.
 
-### Как хранится семья
+### How a family is stored
 
-**Семья — множество без главного канала.** Никакой колонки: семья это связная компонента графа подтверждённых пар, и читается она через view `tg_channel_families`. Каналов в семье может быть сколько угодно, а связи между ними — любые: `affiliates` находит среди группы одного автора произвольный граф пар, а не звезду.
+**A family is a set with no primary channel.** No column on `tg_channels`: a family is a connected component in the graph of confirmed pairs, exposed via the `tg_channel_families` view. A family can hold any number of channels in any topology: `affiliates` discovers an arbitrary graph of pairs within one author's channels rather than forcing a star.
 
 ```sql
 SELECT channel_id, family_key FROM tg_channel_families
 ```
 
-Одна строка на канал, у которого есть хотя бы одна подтверждённая пара. Канала там нет — значит, он сам себе семья из одного, поэтому семья любого канала это `COALESCE(f.family_key, c.tg_id)`. Ребро внутри семьи — равенство двух таких ключей:
+One row per channel with at least one confirmed pair. If a channel is absent, it is a family of one by itself, so any channel's family is `COALESCE(f.family_key, c.tg_id)`. An intra-family edge is equality of those two keys:
 
 ```sql
 SELECT e.*
@@ -1113,70 +1116,70 @@ SELECT e.*
  WHERE COALESCE(fs.family_key, s.tg_id) <> COALESCE(fd.family_key, d.tg_id)
 ```
 
-Это и есть вычитание саморепостов: рёбра, у которых оба конца в одной семье, отбрасываются, а для неаффилированного большинства ключи разные и особого случая не нужно.
+That is self-repost subtraction: edges with both ends in the same family are dropped, while for the unaffiliated majority the keys differ and need no special case.
 
-`family_key` — наименьший id в множестве. Это **метка компоненты, а не главный канал**: никакой код не выделяет этот канал, и наружу он не печатается. Прежняя модель с каноническим каналом убрана намеренно — она заставляла звезду там, где данные дают произвольный граф, и порядок подтверждения решал, что получится.
+`family_key` is the smallest ID in the set. It is a **component label, not a canonical channel**: no code gives that channel special treatment and it is never printed externally. The earlier canonical-channel model was removed deliberately — it forced a star topology where data gives an arbitrary graph, making confirmation order dictate the shape.
 
-Ничего не хранится отдельно, поэтому ничто не может разойтись с парами. Слияние семей — это одна подтверждённая строка, распад — удаление строки; ни то, ни другое не реализовано отдельно, оба выпадают из вычисления.
+Nothing is stored redundantly, so nothing can drift out of sync with pairs. Merging two families is confirming one row; splitting is deleting a row; neither needs dedicated logic and both fall straight out of the view.
 
-**Рёбра внутри семьи не удаляются.** Репост действительно был; исключение — задача аналитики, а не деривации.
+**Intra-family edges are never deleted.** The repost genuinely occurred; excluding them belongs to analytics, not derivation.
 
 ## YouTube
 
-Англоязычный (и попутно русскоязычный) IT-YouTube, тем же порядком, что и Telegram: сначала инвентарь каналов, потом опрос, потом алерты. Что из этого уже есть, а что нет, — в `docs/PLAN.md`, раздел «YouTube».
+English-language (and incidentally Russian-language) IT YouTube, following the same order as Telegram: first channel inventory, then polling, then alerts. What is already built and what is still pending lives in `docs/PLAN.md`, section "YouTube".
 
-Все команды YouTube собраны под `itgraph yt`:
+All YouTube commands live under `itgraph yt`:
 
 ```bash
 uv run itgraph yt --help
 ```
 
-Сессии, её блокировки и прокси здесь нет: YouTube Data API читается по ключу, и раздел про безопасность Telegram-аккаунта на YouTube не распространяется.
+There is no session, no session lease, and no proxy here: the YouTube Data API is accessed with an API key, so the Telegram account-safety section does not apply to YouTube.
 
-### Ключ
+### API key
 
-`YOUTUBE_API_KEY` в `.env`, а на хосте — вход роли `itgraph_youtube_api_key`. Секрет на тех же правах, что api hash: кто владеет ключом, тот тратит суточную квоту проекта. Ключ уходит в заголовке запроса и никогда в URL: httpx пишет в лог каждый URL.
+`YOUTUBE_API_KEY` in `.env`, and on the collection host the role input `itgraph_youtube_api_key`. This secret is on the same footing as the API hash: whoever holds the key spends the project's daily quota. The key is sent in a request header and never in the URL: httpx logs every URL.
 
-Без ключа Telegram-команды и бот работают как прежде. YouTube-команды, которым нужна сеть, сразу отказываются и называют настройку. Офлайновые (`quota`, `channels`, `mark`, разметка файлом) работают и без ключа.
+Without a key, Telegram commands and the bot continue working as before. Networked YouTube commands refuse immediately and name the setting. Offline commands (`quota`, `channels`, `mark`, file review) work without a key.
 
-### Квота
+### Quota
 
-10 000 единиц в сутки на проект; `channels.list`, `playlistItems.list` и `videos.list` стоят единицу за вызов, в том числе за невалидный. Сутки — гугловые: сброс в полночь по тихоокеанскому времени, это 10:00 по Москве летом и 11:00 зимой. Дважды в год сутки длятся 23 или 25 часов.
+10,000 units per day per project; `channels.list`, `playlistItems.list`, and `videos.list` each cost 1 unit per call, including invalid calls. A day is a Google quota day: resets at midnight Pacific time, which is 10:00 Moscow time in summer and 11:00 in winter. Twice a year a day lasts 23 or 25 hours.
 
-Каждый запрос сначала бронирует единицы в общей книге учёта в базе и только потом уходит. Поэтому две команды, запущенные одновременно, вместе не перерасходуют квоту. Единицы не возвращаются, даже если запрос упал: YouTube списывает и за ошибки.
+Every request reserves its units in the shared database ledger first and hits the wire second. Two commands running concurrently therefore cannot together overspend quota. Units are never refunded even if the request fails: YouTube bills errors too.
 
-| доля | сколько | кто тратит |
+| slice | size | who spends it |
 |---|---|---|
-| запас | 10% | никто: страховка от расхождения нашего счёта с консолью Google |
-| резерв опроса | 3 000 | только цикл опроса `yt watch` |
-| общий пул | остальное, 6 000 | `yt add`, `yt refresh`, `yt backfill`, `yt tg-lookup`, `yt mention-lookup`, `yt rising-lookups` |
-| пул поиска | 90 вызовов (100 минус те же 10%) | только `yt search` |
+| safety buffer | 10% | nobody: cushion against drift between our ledger and Google Console |
+| watch reserve | 3,000 | only the `yt watch` poll loop |
+| general pool | remainder, 6,000 | `yt add`, `yt refresh`, `yt backfill`, `yt tg-lookup`, `yt mention-lookup`, `yt rising-lookups` |
+| search pool | 90 calls (100 minus the same 10%) | only `yt search` |
 
-Поиск (`search.list`) с 1 июня 2026 года считается в отдельном бакете Google: 100 вызовов в сутки по единице, вне 10 000. Поэтому у него свой пул и своя настройка, `YOUTUBE_SEARCH_DAILY_QUOTA`. `channelSections.list` стоит единицу из основного бакета, как остальные.
+Search (`search.list`) has sat in its own Google quota bucket since June 1, 2026: 100 calls per day at 1 unit each, outside the 10,000 quota. It therefore has its own pool and setting, `YOUTUBE_SEARCH_DAILY_QUOTA`. `channelSections.list` costs 1 unit from the main bucket like the rest.
 
-Пул определяется командой, а не выбором вызывающего кода: `yt watch` тратит только свой резерв, `yt search` — только пул поиска, остальные команды — только общий пул. Занимать друг у друга они не могут даже тогда, когда у соседа остаток есть.
+The pool is determined by the command rather than chosen by caller code: `yt watch` spends only its watch reserve, `yt search` only the search pool, and the rest only the general pool. They cannot borrow from each other even when a neighbor still has budget left.
 
-Если YouTube ответил `quotaExceeded`, сутки кончились для всего бакета, к которому относится запрос, что бы ни показывал наш счёт. Основной бакет — это общий пул и резерв опроса вместе: до сброса ни одна YouTube-команда, кроме поиска, запрос не отправит. Бакет поиска — только поиск: исчерпанный поиск не останавливает цикл опроса, и наоборот. Ждать и повторять бесполезно. Как именно Google сообщает об исчерпании бакета поиска, не документировано. Если ответ окажется не `quotaExceeded`, команда просто остановится с ошибкой и ничего не пометит.
+If YouTube replies `quotaExceeded`, the day is over for the entire bucket that request belongs to, regardless of what our ledger says. The main bucket covers both the general pool and the watch reserve: until reset, no YouTube command other than search will send a request. The search bucket covers search alone: exhausted search does not stop polling, and vice versa. Waiting and retrying is pointless. How Google signals exhaustion of the search bucket is undocumented; if the error is not `quotaExceeded`, the command simply stops with an error without marking the bucket.
 
 ```bash
 uv run itgraph yt quota
 ```
 
-показывает траты за текущие сутки: по пулу, по команде и методу, и для каждого бакета — исчерпан ли он. Там же время сброса в UTC и по местным часам. `unknown` — запросы, которые забронированы, но ответа на них никто не дождался (процесс убили, связь оборвалась). Их единицы считаются потраченными.
+prints spending for the current quota day — by pool, by command, and by method, plus whether each bucket is exhausted. It also prints the reset time in UTC and local time. `unknown` covers requests that were reserved but never got a response (killed process, dropped connection). Their units count as spent.
 
-### Обновление
+### Refresh
 
-Всё, что YouTube говорит о канале (название, handle, описание, подписчики), лежит отдельно от разметки. В YouTube-части базы две таблицы:
+Everything YouTube says about a channel (title, handle, description, subscribers) lives apart from curation. On the YouTube side of the database there are two tables:
 
-- `yt_channels` — наше: id канала и разметка. Хранится бессрочно и входит в ежедневный бэкап.
-- `yt_raw_channels` — их: последний ответ API по каналу. Каждое обновление заменяет его.
+- `yt_channels` — ours: channel ID and curation. Kept indefinitely and included in the daily backup.
+- `yt_raw_channels` — theirs: the latest API response for the channel. Each refresh overwrites it in place.
 
-Названия в `yt_channels` нет специально: в двух местах его пришлось бы держать свежим дважды.
+There is deliberately no title column on `yt_channels`: storing it in two places would require keeping both fresh.
 
-- **Обновление.** `itgraph yt refresh` запрашивает заново всё, что старше 25 дней (`YOUTUBE_REFRESH_AFTER_DAYS`), по 50 каналов за единицу квоты. Обновляются все статусы, включая отклонённые: 500 каналов — это 10 единиц за цикл.
-- **Списки избранных.** Свежесть у них своя: `YOUTUBE_SECTIONS_AFTER_DAYS` (7 дней), а не 25. Каждое чтение дописывается отдельной записью в `yt_raw_channel_sections` — раньше таблица хранила одно последнее чтение на сида, теперь хранит историю, и «канал появился в списке» выводится из двух соседних чтений. Доказательством список служит, как и прежде, 30 дней (`youtube_answers_fresh_days`).
-- **Пропавшие.** Если YouTube больше не возвращает канал, его ответ удаляется сразу, а канал помечается `gone` с датой. Разметка остаётся. Вернётся канал — пометка снимается при следующем обновлении.
-- **Прошлые загрузки.** Пока включён проход истории (`YOUTUBE_BACKFILL_ENABLED`, см. «История загрузок: `yt backfill`»), `refresh` так же, по 50 за единицу, запрашивает заново каждое видео сида старше горизонта опроса и моложе глубины прохода (года), если его данные старше 25 дней. Это и найденное проходом, и то, что опрос дочитал до горизонта. Каждое такое обновление — ещё и снимок счётчиков. Видео старше года больше не запрашиваются и остаются такими, какими были прочитаны в последний раз. По замеру октября это 6–12 единиц в сутки на 100 каналов и 30–60 на 500. Выключен проход — прошлые загрузки не обновляются.
+- **Channel refresh.** `itgraph yt refresh` re-fetches anything older than 25 days (`YOUTUBE_REFRESH_AFTER_DAYS`), at 50 channels per quota unit. All statuses refresh, including rejected channels: 500 channels cost 10 units per cycle.
+- **Featured channel lists.** Their freshness window is separate: `YOUTUBE_SECTIONS_AFTER_DAYS` (7 days) rather than 25. Each read appends a new row to `yt_raw_channel_sections` — previously the table stored only one latest read per seed; now it keeps history so "channel appeared in a featured list" derives from two adjacent reads. A list remains valid evidence for 30 days (`youtube_answers_fresh_days`), as before.
+- **Gone channels.** If YouTube stops returning a channel, its raw response is deleted immediately and the channel is marked `gone` with a timestamp. Curation stays intact. If the channel comes back, the next refresh clears the flag.
+- **Past uploads.** While upload history backfill is enabled (`YOUTUBE_BACKFILL_ENABLED`, see [Upload history: `yt backfill`](#upload-history-yt-backfill)), `refresh` also re-fetches — 50 per unit — every seed video older than the watch horizon and younger than the backfill depth (one year) whose stored payload is older than 25 days. That includes both backfilled videos and videos `yt watch` read up to the horizon. Each refresh also writes a counter snapshot. Videos older than one year stop being refreshed and stay as last read. Measured in October, that is 6–12 units/day per 100 channels and 30–60 per 500. When backfill is off, past uploads do not refresh.
 
 ```bash
 uv run itgraph yt refresh
@@ -1184,234 +1187,234 @@ uv run itgraph yt refresh
 #   gone: UC...
 ```
 
-На хосте `refresh` раз в сутки запускает CronJob `itgraph-yt-refresh` (05:00 по Москве), если в vault задан ключ. Пропущенный из-за простоя запуск стартует при включении, пока с момента расписания прошло меньше суток.
+On the host, CronJob `itgraph-yt-refresh` runs `refresh` once a day (05:00 Moscow time) whenever the vault supplies a key. A run missed during downtime fires on recovery as long as less than 24 hours have passed since schedule.
 
-Если квота кончилась посреди обновления, всё обновлённое до этого уже записано, а следующий запуск продолжит с оставшегося. Команда при этом завершается с кодом 1, чтобы запуск по расписанию считался неудавшимся.
+If quota runs out mid-refresh, everything refreshed up to that point is committed and the next run picks up the remainder. The command exits with code 1 so a scheduled run registers as failed.
 
-#### Поздние чтения прошлых загрузок
+#### Late readings of past uploads
 
-Последний шаг `refresh` — поздние чтения: только счётчики каждой прошлой загрузки, которую он держит свежей, — каждый день, пока видео не старше `youtube_late_daily_until_days` (120 дней), и раз в `youtube_late_weekly_interval_days` (7 дней) после, до глубины прохода. Срок наступает на три часа раньше полного интервала, чтобы ежедневный запуск, стартующий на минуту позже вчерашнего, не превращал «каждый день» в «через день». Видео, данные которого этот же запуск уже обновил, второй раз не читается: обновление данных и так дало снимок.
+The final step of `refresh` is late readings: counters alone for every past upload it keeps fresh — daily until the video is `youtube_late_daily_until_days` (120 days) old, and every `youtube_late_weekly_interval_days` (7 days) afterward up to the backfill depth. Due time triggers three hours early so a daily job starting a minute later than yesterday never turns "daily" into "every other day." Videos whose full data was already refreshed in the same run are not read twice: refreshing full data already wrote a snapshot.
 
-Запрос — `videos.list` с `part=statistics`: та же единица квоты на 50 видео, но без описаний, и сохранённые данные видео не трогаются — их обновляет шаг выше раз в 25 дней. Поэтому счётчики внутри самих данных видео отстают от последнего снимка, и читать их оттуда нельзя: оценка, оповещения и недельный список берут счётчики только из снимков. Видео, которого нет в ответе, удаляется вместе со снимками, как при любом запросе видео. Shorts и прошедшие трансляции читаются так же, как всё остальное. Зачем это всё: видео, которое выстрелило через недели или месяцы после публикации, теперь видно через день-неделю, а не на следующем 25-дневном обновлении.
+The call is `videos.list` with `part=statistics`: the same 1 unit per 50 videos, without descriptions, leaving `yt_raw_videos` payloads untouched — those refresh every 25 days in the step above. Counters embedded inside video payloads therefore lag behind the latest snapshot and must not be read there: scoring, alerts, and the weekly list read counters strictly from snapshots. A video absent from the response is deleted along with its snapshots, like on any video fetch. Shorts and past broadcasts are read like any other video. The point: a video that takes off weeks or months after publication now shows up within a day to a week instead of waiting for the next 25-day refresh.
 
-По запасу ноября 2026 это около 20 тысяч снимков и ~400 единиц общего пула в сутки; первый запуск после включения читает всё сразу — около 1 050 единиц, один раз.
+At November 2026 volume, that is around 20k snapshots and ~400 general-pool units per day; the very first run after enabling reads everything at once — around 1,050 units, once.
 
 ```bash
 uv run itgraph yt refresh
 # due 0, refreshed 0, gone 0, back 0; featured lists due 0, read 0; past uploads due 3, refreshed 3, removed 0, readings 3; late readings due 412, read 412
 ```
 
-Каждый запуск `refresh` записывается в `yt_refresh_runs`: когда начался и кончился, чем кончился (`complete`, `exhausted`, `pool_spent`, `failed`) и сколько поздних чтений было к сроку и сколько взято. Запуск без ключа API записывается как `failed`, а в день, который YouTube уже объявил исчерпанным, — как `exhausted`; ни тот, ни другой не делает ни одного запроса. Запуск, убитый на полпути, строки не оставляет — значит, завершённым не считается. Отсюда серия `itgraph_youtube_last_complete_refresh_timestamp_seconds`.
+Every `refresh` run is logged in `yt_refresh_runs`: start and end timestamps, outcome (`complete`, `exhausted`, `pool_spent`, `failed`), and how many late readings were due vs fetched. A run without an API key records `failed`, and one on a day YouTube already declared exhausted records `exhausted`; neither makes a single request. A run killed mid-flight leaves no row and therefore does not count as complete — backing `itgraph_youtube_last_complete_refresh_timestamp_seconds`.
 
-В лог `refresh` пишет только id каналов: журнал (`kubectl logs` на хосте) хранит записи сколько сочтёт нужным, и названиям там не место.
+In logs, `refresh` writes channel IDs only: cluster job logs (`kubectl logs`) persist on their own schedule, and channel titles do not belong there.
 
-### Добавить каналы: `yt add`
+### Adding channels: `yt add`
 
-Стартовый список собран руками из чужих подсказок, в том числе нейросетевых. Значит, в нём есть переименованные, мёртвые и выдуманные handle, а выдуманный handle может оказаться чужим настоящим каналом. Поэтому каждая запись сначала превращается в id канала через API, и только потом появляется запись в инвентаре. То, что не разрешилось, ничего не создаёт.
+The starter list was assembled manually from outside suggestions, including LLM outputs. That means it contains renamed, dead, and hallucinated handles — and a hallucinated handle can turn out to be someone else's real channel. Every entry is therefore resolved to a channel ID via the API before anything is written to the inventory. Entries that fail to resolve create nothing.
 
 ```bash
 uv run itgraph yt add @fakehandle https://www.youtube.com/channel/UC...
 uv run itgraph yt add --from-file seeds.txt --limit 50 --failures failed.txt
 ```
 
-Формат файла — одна запись в строке. Пустые строки и `#`-комментарии пропускаются, комментарий можно ставить и после записи через пробел. Принимается:
+File format is one entry per line. Blank lines and `#` comments are skipped, and inline `#` comments after a space are allowed. Accepted inputs:
 
-- `@handle` и просто `handle`;
-- `youtube.com/@handle` со схемой или без, с `www.`/`m.`, с хвостом вроде `/videos` или `?si=...`;
-- `youtube.com/channel/UC...` и голый `UC...`;
-- старые `youtube.com/user/NAME`.
+- `@handle` and bare `handle`;
+- `youtube.com/@handle` with or without scheme, with `www.`/`m.`, with tails like `/videos` or `?si=...`;
+- `youtube.com/channel/UC...` and bare `UC...`;
+- legacy `youtube.com/user/NAME`.
 
-Отбивается, причём сразу всё с номерами строк и **до** первого запроса:
+Rejected all at once with line numbers **before** the first network call:
 
-- `youtube.com/c/NAME` и голый `youtube.com/NAME`: у API нет метода, который их разрешает, а угадать handle по имени значит рискнуть попасть в чужой канал;
-- ссылки на видео, Shorts, стримы и плейлисты.
+- `youtube.com/c/NAME` and bare `youtube.com/NAME`: the API has no lookup method for custom URLs, and guessing a handle from a name risks landing on the wrong channel;
+- links to videos, Shorts, streams, and playlists.
 
-На всё это ответ один: открыть ссылку и скопировать `@handle` со страницы канала.
+For all of those, the answer is the same: open the link and copy `@handle` from the channel page.
 
-Что стоит квоты, а что нет:
+What costs quota and what is free:
 
-- запись, на которую инвентарь отвечает сам (id уже есть, handle лежит в сохранённых данных канала), не стоит ничего, поэтому тот же файл после остановки продолжает с того же места;
-- id идут по 50 за единицу, handle — по одному;
-- `--limit` считает запросы, а не строки.
+- an entry the inventory already answers itself (ID present, or handle stored in a channel's raw data) costs nothing, so rerunning the same file after a halt picks up from where it left off;
+- channel IDs batch at 50 per unit, handles cost 1 unit each;
+- `--limit` counts requests, not lines.
 
-Записи создаются неразмеченными (`candidate`), и разметки `yt add` не ставит никогда: что handle теперь принадлежит кому-то другому, видит человек, глядя на результат, а не список, который этот handle назвал. Канал, который уже есть в инвентаре, `add` не трогает, только обновляет его данные.
+New entries start unreviewed (`candidate`), and `yt add` never sets curation: whether a handle now belongs to someone else is judged by a human looking at the fetched channel, not by the text file that named the handle. Channels already in the inventory have only their API data refreshed; curation is untouched.
 
-`--failures PATH` записывает ненайденное тем же форматом с причиной в комментарии, так что этот файл годится как вход следующего запуска. `--failures -` пишет ненайденное в stdout, а отчёт в stderr, чтобы их можно было разделить через SSH (см. «Работа с хоста»).
+`--failures PATH` writes unresolved entries in the same format with the reason as a comment, ready as input for the next run. `--failures -` writes failures to stdout and the report to stderr so they stay separate over SSH (see [Running from the host](#running-from-the-host)).
 
-### Работа с хоста
+### Running from the host
 
-Рабочая база, бот и сбор живут на хосте, а разметка — работа объёмная и рутинная, её удобно делать на своей машине. Поэтому команда запускается на хосте, а её stdin и stdout приходят сюда:
+The working database, bot, and collection live on the host, while curation is bulky, routine work best done on your own machine. Commands therefore run on the host with stdin and stdout wired back here:
 
 ```bash
 scripts/on-host.sh yt channels
 scripts/on-host.sh yt add --from-file - --failures - < seeds.txt > failed.txt
 ```
 
-Хост берётся из `ITGRAPH_SSH`: ваша учётная запись на хосте, `вы@хост`, с sudo. Аргументы доезжают ровно такими, какими были набраны, вместе с пробелами и кавычками, а код выхода — код команды на хосте.
+The host comes from `ITGRAPH_SSH`: your account on the host, `you@host`, with sudo. Arguments arrive exactly as typed, preserving spaces and quotes, and the exit code matches the command on the host.
 
-Это не туннель к Postgres. С туннелем здешний код мог бы обогнать схему на хосте, а `DATABASE_URL` переключался бы между рабочей базой и локальной: это та самая опасность «одна клавиша — две разные базы», от которой стоит `db/guard.py`.
+This is not a tunnel to Postgres. With a tunnel, local code could outpace the host's schema and `DATABASE_URL` would alternate between the working database and local Postgres — the exact "one keystroke, two databases" hazard `db/guard.py` guards against.
 
-Команда выполняется в отдельном Job, созданном из того, что оставила роль, поэтому исполняет развёрнутый образ, а не местный код. Job удаляется, когда команда заканчивается. Живёт он не дольше четырёх часов: команда, которая не уложилась, обрывается, а `backfill` при повторном запуске продолжит с того же места.
+Each command runs in a dedicated Job built from what the role deployed, so it executes the deployed image rather than local code. The Job is deleted once the command exits. Maximum lifetime is four hours: a command running longer is terminated, and `backfill` resumes from where it left off on rerun.
 
-Командам, которым нужна сессия Telegram — `resolve`, `backfill`, `metadata`, — мешает коллектор: [сессию держит один процесс](#сессию-держит-один-процесс). Забытая остановка не авария — команда откажется сама и назовёт держателя, — но порядок такой:
+Commands needing the Telegram session — `resolve`, `backfill`, `metadata` — conflict with the collector: [one process holds the session](#one-process-holds-the-session). Forgetting to stop it is not a disaster — the command refuses and names the holder — and the normal sequence is:
 
 ```bash
-scripts/on-host.sh --loop stop     # возвращается, когда пода коллектора уже нет: сессия свободна
-scripts/on-host.sh --session resolve   # с сессией; ходит только через прокси неймспейса, как и сам коллектор
-scripts/on-host.sh --loop start    # возвращается, когда коллектор снова готов, — тот же развёрнутый образ
+scripts/on-host.sh --loop stop     # returns once the collector pod is gone: session is free
+scripts/on-host.sh --session resolve   # with session; routes strictly via the namespace proxy like the collector
+scripts/on-host.sh --loop start    # returns once the collector is ready again — same deployed image
 ```
 
-Ожидание исчезновения пода — половина команды `stop`: без него следующая за ней команда соревнуется с выключением коллектора за сессию, которую первой и берёт.
+Waiting for the pod to terminate is half of what `stop` does: without it, the next command races the shutting-down collector for the session and loses.
 
-### YouTube: разметка
+### YouTube: review
 
-Разметка идёт файлом, который выгружается с хоста, правится здесь в редакторе и отправляется обратно:
+Curation runs via a TSV file exported from the host, edited locally in an editor, and applied back:
 
 ```bash
 mkdir -p ~/itgraph-review
 scripts/on-host.sh yt review-export > ~/itgraph-review/batch.review.tsv
-# правим в VS Code / Sublime; каждый канал открываем по ссылке из последней колонки
+# edit in VS Code / Sublime; open each channel via the link in the last column
 scripts/on-host.sh yt review-apply - < ~/itgraph-review/batch.review.tsv
 rm ~/itgraph-review/batch.review.tsv
 ```
 
-По умолчанию выгружаются неразмеченные каналы. `--status maybe` выгружает отложенные вместе с тем, что про них уже решено.
+By default, unreviewed channels are exported. `--status maybe` exports deferred channels along with whatever was already recorded on them.
 
-Файл — TSV. Слева колонки, которые заполняются: `decision`, `kind`, `lang`, `reason`, `note`. Справа то, что помогает узнать канал: handle, название, подписчики, заявленные каналом язык и страна, ссылка и `source` — откуда канал взялся (`manual`, `telegram`, `mention`, `featured`, `search`; у найденного поиском — ещё и запрос самого раннего запуска за 30 дней, который его вернул). Счётов там нет: ни сидов, ни семей, ни результатов. Правые колонки при применении игнорируются. Файл, выгруженный до появления колонки `source`, `review-apply` отвергает как файл с изменённой строкой колонок: его надо выгрузить заново. В шапке — момент выгрузки и допустимые значения. Колонки разделены табами. Если редактор при сохранении заменяет табы пробелами, `review-apply` скажет об этом прямо: такую замену для `.tsv` надо отключить.
+The file is TSV. Left columns are editable: `decision`, `kind`, `lang`, `reason`, `note`. Right columns help recognize the channel: handle, title, subscriber count, declared language and country, channel link, and `source` — how the channel entered (`manual`, `telegram`, `mention`, `featured`, `search`; search discoveries also show the query from the earliest run within 30 days that returned it). Counts are omitted: no seed counts, family counts, or result counts. Right columns are ignored on apply. A file exported before the `source` column existed is rejected by `review-apply` as having altered headers: re-export it. The header notes the export timestamp and valid values. Columns are tab-separated; if your editor converts tabs to spaces on save, `review-apply` detects and rejects it — disable tab-to-space expansion for `.tsv`.
 
-| колонка | значения | когда обязательна |
+| column | values | when required |
 |---|---|---|
-| `decision` | `seed`, `maybe`, `reject`, пусто | пусто — строка пропускается |
-| `kind` | `personal`, `company`, `media`, `event`, `education` | для `seed` |
-| `lang` | `en`, `ru`, `other` | для `seed` |
-| `reason` | `not_it`, `adjacent`, `crypto`, `infobiz`, `ads`, `content_farm`, `consumer_tech` | для `reject`, и только для него |
-| `note` | свободный текст | — |
+| `decision` | `seed`, `maybe`, `reject`, empty | empty — row skipped |
+| `kind` | `personal`, `company`, `media`, `event`, `education` | for `seed` |
+| `lang` | `en`, `ru`, `other` | for `seed` |
+| `reason` | `not_it`, `adjacent`, `crypto`, `infobiz`, `ads`, `content_farm`, `consumer_tech` | for `reject`, and only for `reject` |
+| `note` | free text | — |
 
-`note` при отказе ложится в заметку к причине, иначе — в заметку к kind. Регистр значений не важен.
+On rejection, `note` stores into the rejection note; otherwise into the kind note. Values are case-insensitive.
 
-**Применение — всё или ничего.** Сначала проверяется весь файл. Seed без kind или языка, отказ без причины, опечатка в значении, неизвестный id, канал, указанный дважды, заполненные kind/lang/reason без решения — всё это выводится сразу с номерами строк, и пока ошибки остаются, не пишется ничего, в том числе правильные строки.
+**Apply is all-or-nothing.** The entire file is validated first. A seed missing kind or language, a rejection missing a reason, a typo in a value, an unknown channel ID, a duplicate channel row, or kind/lang/reason filled without a decision — all are reported together with line numbers, and while any error exists, nothing is written, not even valid rows.
 
-Если канал размечен (например, через `mark`) уже после выгрузки, его строка — **конфликт**: она не пишется, остальные применяются. Повторное применение того же файла ничего не меняет, даже время разметки.
+If a channel was reviewed (e.g., via `mark`) after export, that row is a **conflict**: it is skipped while all non-conflicting rows apply. Re-applying the same file changes nothing, not even curation timestamps.
 
-Файл содержит собранные данные о каналах. Удалять его после применения — твоя часть работы. В репозиторий он не коммитится, и `.gitignore` ловит `*.review.tsv`, если файл всё-таки сохранили сюда.
+The file holds collected channel data. Deleting it after applying is your part of the workflow. Never commit it; `.gitignore` catches `*.review.tsv` if saved in the repo by mistake.
 
-Поштучно и чтобы поменять уже принятое решение — `mark`. Файл чужое решение не перезаписывает никогда. Чего не передали во флагах, `mark` не трогает: `--maybe` без `--kind` оставит прежний kind, язык и заметку, `--reject` — прежние kind и язык. Отличие от файла намеренное: файл показывает текущие значения, и пустая ячейка там значит «очистить», а `mark` ничего не показывает, поэтому пропущенный флаг значит «не трогать». Заметка к отказу идёт вместе с причиной: новый `--reject` без `--note` оставляет её пустой.
+To review one channel at a time or change an existing decision, use `mark`. Review files never overwrite an existing decision. Flags omitted from `mark` are left untouched: `--maybe` without `--kind` keeps the existing kind, language, and note; `--reject` keeps the existing kind and language. The difference from TSV is deliberate: the TSV shows current values so an empty cell means "clear", whereas `mark` shows nothing so an omitted flag means "leave alone." Rejection notes travel with the reason: a new `--reject` without `--note` clears the rejection note.
 
 ```bash
 scripts/on-host.sh yt mark @fakehandle --seed --kind personal --lang en
-scripts/on-host.sh yt mark UC... --reject --reason consumer_tech --note "обзоры телефонов"
+scripts/on-host.sh yt mark UC... --reject --reason consumer_tech --note "phone reviews"
 scripts/on-host.sh yt mark UC... --maybe
-scripts/on-host.sh yt channels                  # прогресс: статусы, языки сидов, свежесть данных
+scripts/on-host.sh yt channels                  # progress: statuses, seed languages, payload freshness
 scripts/on-host.sh yt channels --status seed
 ```
 
-Канал можно назвать по `UC...` id или по handle (с `@` или без, регистр не важен). Handle ищется в сохранённых данных канала, так что у канала без сохранённых данных работает только id.
+Channels can be addressed by `UC...` ID or by handle (with or without `@`, case-insensitive). Handles are looked up in stored channel payloads, so channels without a fetched payload can only be addressed by ID.
 
-#### Что такое kind
+#### What kind means
 
-То, чем канал **является**, а не то, о чём он рассказывает. Правило то же, что в Telegram:
+What the channel **is**, not what it covers. Same rule as Telegram:
 
-- `personal` — канал человека, в том числе того, кто учит;
-- `company` — канал компании, в том числе devrel;
-- `media` — редакция, издание;
-- `event` — конференции, митапы, сообщества: на YouTube это архивы докладов;
-- `education` — институция или издатель курсов (университет, freeCodeCamp-подобные).
+- `personal` — an individual creator's channel, including educators;
+- `company` — a company channel, including devrel;
+- `media` — editorial outlet, publication;
+- `event` — conferences, meetups, communities: on YouTube, talk archives;
+- `education` — an institution or course publisher (universities, freeCodeCamp-style orgs).
 
-Подкаст — формат, а не kind: подкаст человека — `personal`, подкаст компании — `company`.
+Podcast is a format, not a kind: an individual's podcast is `personal`, a company's podcast is `company`.
 
-#### Граница «айти»
+#### The "IT" boundary
 
-| канал | решение |
+| channel | decision |
 |---|---|
-| обзоры гаджетов, потребительская техника, сборка ПК, железо | `reject consumer_tech` |
-| геймдев: девлоги, движки | `seed` |
-| игры, обзоры игр | `reject not_it` |
-| научпоп по CS и математике | `seed` |
-| общий научпоп | `reject adjacent` |
-| «заработай на нейросетях» | `reject infobiz` |
-| безликие AI-каналы, перезаливы чужих докладов | `reject content_farm` |
-| IT на третьем языке | `seed`, `lang other` — важна тематика, а не язык |
-| канал, который давно ничего не выкладывает | не причина для отказа: активность увидим по видео |
+| gadget reviews, consumer tech, PC builds, consumer hardware | `reject consumer_tech` |
+| gamedev: devlogs, engines | `seed` |
+| gaming, game reviews | `reject not_it` |
+| CS and math pop-science | `seed` |
+| general pop-science | `reject adjacent` |
+| "make money with AI" | `reject infobiz` |
+| faceless AI channels, stolen talk reuploads | `reject content_farm` |
+| IT in a third language | `seed`, `lang other` — topic decides, not language |
+| channel inactive for a long time | not a reason to reject: activity shows up in videos |
 
-Ферма контента, по ошибке пропущенная в сиды, не авария. Так в Telegram-боте нашлась слабость детектора разлетевшихся постов.
+A content farm accidentally accepted as a seed is not a disaster. That was how a weakness in the Telegram cascade detector got discovered in production.
 
-### Цикл опроса: `yt watch`
+### Poll loop: `yt watch`
 
-Один проход цикла: найти новые загрузки сидов и снять счётчики видео, у которых подошёл срок. На хосте проход запускает CronJob `itgraph-yt-watch` каждые 15 минут, если в vault задан ключ; частоту меняет переменная `itgraph_yt_watch_schedule` (формат cron), расписание — московское. Демона нет: каждый запуск — отдельный под, который делает свою работу и выходит; `Forbid` не даёт двум проходам идти одновременно. Зависший проход срубается по `activeDeadlineSeconds` — 10 минут, как было в `TimeoutStartSec` юнита systemd, — иначе он молча заблокировал бы все следующие.
+One pass of the loop: discover newly uploaded seed videos and take due counter snapshots. On the host, CronJob `itgraph-yt-watch` runs every 15 minutes when a key is set in the vault; cadence is controlled by `itgraph_yt_watch_schedule` (cron syntax), in Moscow time. There is no daemon: each run is a separate pod that does its job and exits; `Forbid` concurrency prevents overlapping runs. A hung pass is killed by `activeDeadlineSeconds` after 10 minutes — matching the old systemd `TimeoutStartSec` — so it cannot silently block future passes.
 
 ```bash
 uv run itgraph yt watch
 # complete: 100 channels, listed 3, new 2, readings 14, removed 0
 ```
 
-Что делает проход:
+What each pass does:
 
-1. **Спрашивает про все сиды**, по 50 каналов за единицу квоты, и сразу обновляет их сохранённые данные. В ответе есть число публичных видео канала.
-2. **Перечисляет загрузки** (`playlistItems.list`, единица за канал) только у тех каналов, у кого это число изменилось в любую сторону. Кроме того, раз в сутки — у каждого канала, что бы ни показывал счётчик: он лишь дешёвый сигнал. Загрузка и удаление в одном интервале его не сдвинут, а как быстро он обновляется, YouTube не документирует. Новое видео — неизвестное и опубликованное в пределах горизонта, 29 дней. Первый листинг канала поэтому забирает и недавние видео: их снимки начнутся с произвольного возраста, но это та самая поздняя часть кривой, которой иначе ждать четыре недели.
-3. **Читает видео** (`videos.list`, 50 видео любых каналов за единицу): сначала только что найденные, потом все, у кого подошёл срок, от молодых к старым. Ответ обновляет сохранённое видео и даёт снимок счётчиков — просмотры, лайки, комментарии.
+1. **Queries all seeds**, 50 channels per unit, refreshing their stored API data at the same time. The response includes each channel's public video count.
+2. **Lists uploads** (`playlistItems.list`, 1 unit per channel) only for channels whose video count changed in either direction — plus once every 24 hours for every channel regardless of count: the video count is just a cheap hint. An upload and a deletion in the same interval leave it unchanged, and YouTube does not document how fast the counter updates. A "new" video is one unseen so far and published within the 29-day watch horizon. A channel's very first listing therefore picks up recent videos too: their snapshots begin at an arbitrary age, giving us the late part of the curve immediately instead of waiting four weeks.
+3. **Reads videos** (`videos.list`, 50 videos across any channels per unit): newly discovered ones first, then all due snapshots from youngest to oldest. Each response refreshes stored video data and records a counter snapshot — views, likes, comments.
 
-Сроки снимков: при обнаружении, затем в 1, 2, 4, 8, 12, 18, 24 и 36 часов и в 2, 3, 4, 5, 7, 10, 14, 21 и 28 дней. Возраст стрима считается от фактического начала эфира, остальных видео — от публикации. Пропущенный снимок не догоняется, как и в Telegram: возраст — факт каждой строки, а не номер в расписании. Запланированные эфиры не снимаются, пока не начались. Их проверяют в назначенное время и дальше раз в час, а через неделю после несостоявшегося старта бросают.
+Snapshot schedule: on discovery, then at 1, 2, 4, 8, 12, 18, 24, and 36 hours, and 2, 3, 4, 5, 7, 10, 14, 21, and 28 days. Stream age counts from actual stream start; all other videos count from publication. Missed snapshots are not backfilled, just like Telegram: age is a fact stored on each row, not a slot index. Scheduled premieres/livestreams are not sampled until live; they are checked at their scheduled start and hourly afterward, and dropped a week after a no-show.
 
-Опрашиваются все форматы — обычные видео, Shorts, стримы, премьеры. Формат нигде не записывается: его определяет скоринг. Недокументированные плейлисты вроде `UUSH` и запросы к сайту мимо API не используются.
+All formats are polled — standard videos, Shorts, livestreams, premieres. Format is not recorded anywhere; scoring infers it. Undocumented playlists like `UUSH` and scraping outside the API are never used.
 
-**Почему счётчик, а не листинг всех каналов.** Листинг стоит единицу за канал и не батчится: 500 каналов раз в 15 минут — это 48 000 единиц в сутки при квоте 10 000. Через счётчик и суточную проверку выходит примерно 440–540 единиц в сутки на 100 каналов и 1 830–2 500 на 500, это внутри резерва 3 000. Оценка, а не замер: две недели `yt quota` покажут, так ли это.
+**Why check video count instead of listing every channel.** Playlist listing costs 1 unit per channel and does not batch: 500 channels every 15 minutes would cost 48,000 units per day on a 10,000-unit quota. Using the video count plus a daily sweep costs roughly 440–540 units/day per 100 channels and 1,830–2,500 per 500, fitting inside the 3,000 watch reserve. That was an estimate before deployment, verified over two weeks of `yt quota`.
 
-**Где что лежит.** Видео — в `yt_raw_videos`, снимки — в `yt_raw_video_stats`, обе таблицы — в полном дампе. Расписание видео и то, как оно было найдено, лежат в той же строке, что и само видео, и уходят вместе с ним. Видео, которое YouTube перестал возвращать (удалено или скрыто), удаляется сразу вместе со всеми снимками. После горизонта опрос видео больше не читает; дальше его, пока ему меньше года, держит свежим `yt refresh` прошлых загрузок. Своё у цикла — `yt_channel_polls` (кому листинг должен, когда был, какие ошибки) и `yt_watch_passes` (что сделал каждый проход). Данных YouTube там нет.
+**Where things live.** Videos sit in `yt_raw_videos` and snapshots in `yt_raw_video_stats`; both are in full dumps. A video's next due time and discovery source sit on the video row itself and go with it. A video YouTube stops returning (deleted or privated) is deleted immediately along with all its snapshots. Past the horizon, `yt watch` stops polling the video; until it turns a year old, `yt refresh` keeps it fresh via past-upload refreshes. Operational tables — `yt_channel_polls` (whose listing is due, last run, errors) and `yt_watch_passes` (what each pass did) — store no YouTube payloads.
 
-**Темп и пустой пул.** Проход сравнивает потраченное за тихоокеанские сутки с равномерной долей резерва плюс 10%. Если цикл обгоняет график, суточные проверки и снимки видео старше недели откладываются, остальное идёт как обычно. Если пул кончился или YouTube объявил `quotaExceeded`, проход останавливается, сохраняет сделанное и выходит **с кодом 0**, называя время сброса. Это штатная ситуация, и запуску по расписанию незачем краснеть 30 раз до сброса. С кодом 0 выходит и проход, запущенный, пока идёт другой: два прохода дублировали бы снимки и тратили бы пул дважды, поэтому второй отказывается. Код 1 означает настоящую ошибку: YouTube ответил так, что работать нельзя, или нет ключа.
+**Pacing and exhausted pool.** The pass compares spending over the Pacific day against an even share of the reserve plus 10%. If running ahead of pace, daily checks and snapshots for videos older than a week defer while everything else proceeds normally. If the reserve runs out or YouTube returns `quotaExceeded`, the pass stops, commits completed work, and exits **with code 0**, printing the reset time — an expected condition, so scheduled runs need not go red 30 times until reset. Exit code 0 is also returned if a pass starts while another is already running: two concurrent passes would duplicate snapshots and double-spend quota, so the second declines. Exit code 1 means a real error: YouTube rejected calls fatally, or the key is missing.
 
-Блокировка прохода — своя, к сессии Telegram отношения не имеет: `yt watch` и Telegram-команды друг другу не мешают. Тихих часов нет: аккаунта, которому надо выглядеть человеком, здесь нет, а московская ночь — американский вечер, когда загрузок больше всего.
+The pass lock is separate and unrelated to the Telegram session: `yt watch` and Telegram commands never block each other. There are no quiet hours: there is no user account trying to look human, and Moscow night is US evening when uploads peak.
 
 ```bash
-scripts/on-host.sh yt watch          # проход руками, с хоста
-scripts/on-host.sh yt watch-status   # что отслеживается и что сделал последний проход
+scripts/on-host.sh yt watch          # run manually from host
+scripts/on-host.sh yt watch-status   # what is tracked and what the last pass did
 # 214 video(s) tracked, 3 due now
 # watch pool: 1210 of 3000 units today, on pace
 # found in 7 days: 31 by the video count, 2 by the daily check, 0 by first listings
 # last pass 2026-10-27 09:15 UTC, complete: listed 2, new 1, readings 9, removed 0
 ```
 
-Строка `found in 7 days` — главная проверка выбранной схемы: всё, что нашла суточная проверка, счётчик пропустил. Если таких много, схему обнаружения пора пересматривать.
+The `found in 7 days` line is the main check on the design: anything caught by the daily check was missed by the video count. If that number grows large, the discovery scheme needs revisiting.
 
-**Первый запуск.** Первый проход перечисляет загрузки всех сидов сразу: 100–500 единиц разом, внутри пула. Запустите его руками и посмотрите `yt watch-status` и `yt quota`: так подтвердится, что YouTube принимает наши `fields`, как приходят скрытые счётчики и сколько стоит первый листинг. Таймеру стоит доверять после этого.
+**First run.** The first pass lists uploads for every seed at once: 100–500 units in one go, inside the reserve. Run it by hand and inspect `yt watch-status` and `yt quota` to verify YouTube accepts our `fields`, how hidden counters come back, and what initial listing costs; trust the cron timer after that.
 
-В лог проход пишет только id каналов и видео.
+Pass logs contain channel and video IDs only.
 
-**Сколько хранится.** Всё, без срока: и видео, и снимки. Удаляется только то, что YouTube перестал возвращать.
+**Retention.** Everything stays forever: both videos and snapshots. Only videos YouTube stops returning are deleted.
 
-### История загрузок: `yt backfill`
+### Upload history: `yt backfill`
 
-Опрос видит у канала последние 29 дней — около 650 видео на сотню сидов. Граф упоминаний и поиск новых каналов читают, кого канал упоминает и на кого ссылается, а за год загрузок это примерно в двенадцать раз больше. Поэтому плейлист загрузок каждого сида один раз проходится вглубь, на год по умолчанию (`YOUTUBE_BACKFILL_DAYS`), а дальше год сдвигается сам: спереди его пополняет опрос, `yt refresh` держит его свежим, а сзади видео старше года истекают.
+Polling sees only a channel's last 29 days — around 650 videos per hundred seeds. The mention graph and candidate discovery read whom a channel mentions and links to, and a full year of uploads is roughly twelve times larger. Each seed's uploads playlist is therefore walked back once — one year by default (`YOUTUBE_BACKFILL_DAYS`) — and from then on the rolling year maintains itself: `yt watch` feeds the front, `yt refresh` keeps it fresh, and videos older than a year age out at the back.
 
 ```bash
-scripts/on-host.sh yt backfill                         # все сиды, ещё не пройденные
-scripts/on-host.sh yt backfill @fakehandle --whole     # названные каналы, до конца плейлиста
-scripts/on-host.sh yt backfill --limit 100             # не больше ста запросов
+scripts/on-host.sh yt backfill                         # all unwalked seeds
+scripts/on-host.sh yt backfill @fakehandle --whole     # named channels, to end of playlist
+scripts/on-host.sh yt backfill --limit 100             # at most 100 requests
 scripts/on-host.sh yt backfill-status
 ```
 
-**Что делает проход.** Листает загрузки канала страницами по 50 (`playlistItems.list`, единица за страницу) и на каждую страницу спрашивает видео (`videos.list`, ещё единица). Останавливается на странице, где появилось первое видео старше глубины: страница всё равно оплачена целиком. С `--whole` идёт до конца плейлиста, но сохраняет тоже только то, что внутри глубины. Так проверяется порядок, на который опирается остановка. Каждая страница записывается вместе с видео, до которых она довела. На канал — не больше `YOUTUBE_BACKFILL_MAX_VIDEOS` видео (1 000; 0 — без потолка). Сегодня самый плодовитый сид выкладывает около 590 видео в год, так что потолок пока ничего не режет.
+**What the pass does.** Pages through a channel's uploads 50 items at a time (`playlistItems.list`, 1 unit per page) and fetches video details for each page (`videos.list`, 1 more unit). Stops on the page containing the first video older than the depth cutoff (the page was already paid for in full). With `--whole`, walks to the end of the playlist while still saving only videos within the depth cutoff — verifying the ordering assumption that early-stop relies on. Each page commits together with the videos it reached. Per channel, at most `YOUTUBE_BACKFILL_MAX_VIDEOS` videos (1,000; `0` for unlimited). The most prolific current seed uploads ~590 videos per year, so the ceiling cuts nothing today.
 
-**Порядок проверяется, а не принимается на веру.** Что плейлист загрузок идёт от новых к старым, YouTube нигде не пишет. Первая страница действительно самая новая: это видно по данным опроса. Про следующие страницы известно только то, что посчитает сам проход: каждое видео новее уже пройденного, каждый элемент без даты, каждое видео, которое `videos.list` не вернул. Это три числа в `backfill-status`. Элемент без даты проход не пропускает, а спрашивает: это может быть ещё не начавшийся эфир.
+**Ordering is verified, not assumed.** YouTube nowhere documents that uploads playlists strictly run newest-to-oldest. The first page truly is newest, confirmed from polling. Later pages are tracked by the walk itself: every video newer than an already-seen video, every undated item, and every video omitted by `videos.list` — those are the three counters in `backfill-status`. Undated items are queried rather than skipped: they can be unstarted scheduled streams.
 
-**Что проход оставляет опросу.** Видео моложе горизонта опроса (29 дней) проход не трогает: их находит и читает `yt watch`. Видео, уже лежащее в базе, он не спрашивает заново и никогда не перезаписывает. Запланированный эфир, который листинг датирует старше горизонта, опрос сам никогда бы не увидел. Проход кладёт его с `due_at` на время старта, и дальше это видео опроса: тот проверит его в начале эфира, будет читать по своему расписанию и бросит через неделю, если эфир так и не начался. Путь находки у такого видео остаётся `backfill`.
+**What the walk leaves to polling.** Videos younger than the poll horizon (29 days) are left untouched for `yt watch` to discover and poll. Videos already in the database are never re-fetched or overwritten. A scheduled stream whose listing timestamp falls outside the horizon would never be spotted by polling; the walk stores it with `due_at` at its scheduled start so `yt watch` picks it up at stream start, polls it on schedule, and drops it a week after a no-show. Its discovery path stays `backfill`.
 
-**Каждое видео — ещё и снимок.** Проход спрашивает видео со `statistics`, и каждое видео, которое сохранил проход или обновил `refresh`, становится и снимком (`yt_raw_video_stats`) из того же ответа: это зрелый уровень канала, нужный скорингу.
+**Every video also writes a snapshot.** The walk requests videos with `statistics`, so every video saved by `backfill` or refreshed by `refresh` writes a snapshot (`yt_raw_video_stats`) from the same response — providing the settled channel level that scoring needs.
 
-**Где что лежит.** Видео — в `yt_raw_videos`, с путём `backfill` и `due_at` NULL. Своё у прохода — `yt_backfill_walks`, по строке на канал: когда пройден, до какого момента, сколько страниц и видео, три счётчика выше, упёрся ли в потолок, последняя ошибка. Данных YouTube там нет, ни одной даты видео. Обе таблицы — в полном дампе. Запись о проходе забывается, когда канал перестаёт быть сидом (через `mark` или файл разметки) и когда YouTube перестаёт его возвращать. Канал, снова ставший сидом, проходится заново.
+**Where things live.** Videos sit in `yt_raw_videos` with source `backfill` and `due_at` NULL. Walk state lives in `yt_backfill_walks`, one row per channel: when walked, back to when, pages and videos count, the three anomaly counters above, whether capped, and last error. No YouTube payloads or video dates live there. Both tables are in full dumps. A channel's walk record clears if it stops being a seed (via `mark` or review file) or if YouTube stops returning it; a channel later re-promoted to seed gets walked again.
 
-**Включатель.** `YOUTUBE_BACKFILL_ENABLED`, на хосте — `itgraph_youtube_backfill_enabled` в настройках роли (`deploy/ansible/itgraph/defaults/main.yml`). В коде по умолчанию `false`, на хосте включён с графом упоминаний (change 4). Если его выключить:
+**Switch.** `YOUTUBE_BACKFILL_ENABLED`, and on the host `itgraph_youtube_backfill_enabled` in role defaults (`deploy/ansible/itgraph/defaults/main.yml`). Off (`false`) by default in code, enabled on the host alongside the mention graph (change 4). When off:
 
-- CronJob'а `itgraph-yt-backfill` нет, ничего не проходится само;
-- `yt refresh` не обновляет прошлые загрузки: они остаются такими, какими были прочитаны.
+- CronJob `itgraph-yt-backfill` does not exist; nothing walks automatically;
+- `yt refresh` skips past uploads, leaving them as initially read.
 
-Проход руками работает и при выключенном включателе — так делается проверочный прогон. Включён он вместе с графом упоминаний (`yt mentions`, ниже), его первым читателем. Включённый, он ставит CronJob `itgraph-yt-backfill` (каждый час в :30 по Москве), который проходит сиды, ещё не пройденные, а `yt refresh` держит пройденное свежим. Раз в час — чтобы новый сид получил свой год в течение часа после разметки; прогон, которому проходить некого, не делает ни одного запроса и не тратит ни единицы. Раньше проход шёл раз в сутки, в 11:30, сразу после сброса квоты, пока он проходил целые раунды сидов; теперь это один-два канала примерно по девять единиц, и запас общего пула стережёт его в любой час.
+Manual walks still work when the switch is off — that is how verification runs are done. Turned on together with the mention graph (`yt mentions`, below), its first consumer. When on, the role installs CronJob `itgraph-yt-backfill` (hourly at :30 Moscow time) to walk any unwalked seeds while `yt refresh` keeps walked history fresh. Hourly ensures a newly promoted seed gets its year of history within an hour of review; a run with nothing to walk makes zero requests and spends zero units. It used to run once a day at 11:30 right after quota reset when walking entire batches of seeds; now it handles one or two channels at ~9 units each, guarded by the general pool floor at any hour.
 
-**Квота.** Проход тратит общий пул и оставляет в нём `YOUTUBE_BACKFILL_GENERAL_FLOOR` единиц (2 000) для `yt add`, `yt refresh` и будущего поиска каналов. Порог проверяется при бронировании, тем же условным `UPDATE`, что и потолок пула. По замеру октября (105 сидов, 0,22 загрузки на канал в сутки) год стоит около 430 единиц на 100 каналов и 2 140 на 500, при вдвое большем темпе — 740 и 3 680. Это один запуск на сотню каналов и сутки на пятьсот. Блокировка у прохода своя: ни опрос, ни Telegram-команды он не задерживает и сам от них не ждёт.
+**Quota.** The walk spends from the general pool while leaving `YOUTUBE_BACKFILL_GENERAL_FLOOR` units (2,000) reserved for `yt add`, `yt refresh`, and future channel discovery. The floor is enforced at reservation time by the same conditional `UPDATE` as the pool ceiling. Measured in October (105 seeds, 0.22 uploads/channel/day), a full year costs ~430 units per 100 channels and ~2,140 per 500 — or 740 and 3,680 at twice the upload rate. One run for 100 channels, one day for 500. The walk has its own lock: it neither blocks nor waits on `yt watch` or Telegram commands.
 
-**Выходы.** Порог, исчерпанный пул, `--limit` или `quotaExceeded` останавливают проход **с кодом 0**: сделанное сохранено, следующий запуск продолжит. С кодом 0 выходит и проход, запущенный, пока идёт другой. Код 1 означает настоящую ошибку: запрос не удался после всех попыток, YouTube ответил так, что работать нельзя, или нет ключа. Канал, на котором проход остановился, остаётся непройденным, и следующий запуск пройдёт его снова с первой страницы. Токен страницы между запусками не хранится — сколько он живёт, YouTube не пишет. Уже сохранённые видео при этом не перезапрашиваются, так что повтор стоит только страниц листинга. Канал, чей плейлист не нашёлся (404) или закрыт (403), записывается как ошибка этого канала, и проход идёт дальше.
+**Exits.** Reaching the floor, exhausting the pool, `--limit`, or `quotaExceeded` halts the pass **with exit code 0**: committed progress is saved and the next run picks up. Exit code 0 is also returned if another walk is already running. Exit code 1 means a real error: a request failed after all retries, YouTube failed fatally, or the API key is missing. The channel interrupted mid-walk stays marked unwalked and restarts from page 1 next time (page tokens are not persisted across runs because YouTube does not document their lifetime); already-saved videos are not re-fetched, so restarting only replays listing pages. A channel whose uploads playlist is missing (404) or forbidden (403) records an error on that channel and moves on.
 
-**Первый запуск.** Выбрать пять сидов, у которых меньше 300 видео, и пройти их целиком:
+**First run.** Pick five seeds with fewer than 300 videos and walk them completely:
 
 ```bash
 scripts/on-host.sh yt backfill UC... UC... UC... UC... UC... --whole
@@ -1419,186 +1422,186 @@ scripts/on-host.sh yt backfill-status
 scripts/on-host.sh yt quota
 ```
 
-Это около 25 единиц. Ноль в «out of order» подтверждает порядок, на который опирается остановка. «undated» и «not returned» показывают, как API отдаёт удалённые, скрытые и запланированные видео. Если порядок нарушен — сначала разбираться, потом включать проход по расписанию.
+That costs around 25 units. Zero in "out of order" confirms the ordering assumption behind early stopping; "undated" and "not returned" show how the API surfaces deleted, private, and scheduled videos. If order fails, investigate before enabling the scheduled CronJob.
 
-В лог проход пишет только id каналов и видео.
+Logs record channel and video IDs only.
 
-### Виральность YouTube: `yt baselines` и `yt score`
+### YouTube virality: `yt baselines` and `yt score`
 
-То, что делают `baselines` и `score` для Telegram, но для видео: видео оценивается против своего канала, своего формата и своего возраста.
+The equivalent of `baselines` and `score` for Telegram, adapted for videos: each video is judged against its own channel, its own format, and its own age.
 
 ```bash
-uv run itgraph yt baselines   # пересчитать, что для канала нормально
-uv run itgraph yt score       # найти всплески, записать оповещения
+uv run itgraph yt baselines   # recompute what is normal per channel
+uv run itgraph yt score       # detect spikes, record alerts
 ```
 
-Ключ YouTube не нужен ни одной из команд: обе читают только сохранённые видео и показания, в YouTube не ходят и квоту не тратят. На хосте `yt baselines` запускает CronJob `itgraph-yt-baselines` в 05:30, после `yt refresh`, а `yt score` — `itgraph-yt-score` каждые 15 минут, через шесть минут после прохода `yt watch`. Оба работают в любом окружении, тестовом тоже.
+Neither command needs a YouTube API key: both read only stored videos and snapshots, make no YouTube calls, and spend zero quota. On the host, CronJob `itgraph-yt-baselines` runs `yt baselines` at 05:30 after `yt refresh`, and `itgraph-yt-score` runs `yt score` every 15 minutes, six minutes after `yt watch`. Both run in every environment, including test.
 
-**Что оценивается.** Видео сидов с языком `en` или `ru`: канал с языком `other` оповещений не получает, поэтому и не оценивается. Канал — тот, которому YouTube приписывает видео сейчас. Три сигнала — просмотры, лайки, комментарии, каждый против своей кривой. Счётчик, который YouTube не показал (скрытые лайки, закрытые комментарии), не оценивается и нулём не считается.
+**What is scored.** Videos of `seed` channels with language `en` or `ru`: `other`-language channels receive no alerts and are skipped from scoring. Ownership is whichever channel YouTube attributes the video to right now. Three signals — views, likes, comments — each against its own curve. A counter hidden by YouTube (hidden likes, disabled comments) is skipped rather than treated as zero.
 
-**Два формата.** Короткие — без данных эфира и не длиннее 180 секунд (`youtube_scoring_short_max_seconds`, предел Shorts), длинные — все остальные без данных эфира. Флага «это Shorts» в API нет. По замеру видео на 61–180 секунд ведут себя как минутные, а не как длинные, а `#shorts` стоит лишь у каждого восьмого короткого видео. У канала две опоры — для коротких и для длинных: просмотры Shorts и докладов несравнимы. Стримы и премьеры (у них есть `liveStreamingDetails`) не оцениваются. Видео без читаемой длительности тоже. Проход считает и те, и другие.
+**Two formats.** Short-form — no broadcast metadata and duration ≤ 180 seconds (`youtube_scoring_short_max_seconds`, the Shorts limit); long-form — everything else without broadcast metadata. There is no "is a Short" flag in the API. Measured on our corpus, 61–180s videos behave like one-minute clips rather than long videos, while `#shorts` appears on only one in eight short videos. Each channel gets two references — short-form and long-form — because Shorts and conference talks do not share view scales. Livestreams and premieres (carrying `liveStreamingDetails`) are not scored. Videos lacking a readable duration are skipped too. Both counts appear in the pass summary.
 
-**Возраст — от трёх часов до восьми с половиной дней.** Полосы сплошные, в каждой одно плановое чтение цикла опроса: 4, 8, 12, 18, 24, 36 часов, 2, 3, 4, 5 и 7 дней. Раньше трёх часов не оцениваем: счётчик просмотров в первые часы отстаёт — на первом часу у каждого десятого видео ноль, между чтениями на втором часу он стоит на месте у четверти. Позже восьми с половиной дней оповещений нет.
+**Age — from 3 hours to 8.5 days.** Contiguous bands, each covering one scheduled `yt watch` reading: 4, 8, 12, 18, 24, 36 hours, and 2, 3, 4, 5, 7 days. Nothing scores below 3 hours: view counts lag early on — at hour 1 one in ten videos reads zero, and at hour 2 a quarter stay unchanged between reads. Past 8.5 days, no alerts are raised.
 
-**Опора канала.** Медиана значения в возрасте суток (полоса 21–30 часов) у его 20 последних видео этого формата не старше 180 дней, если их не меньше 10 (`youtube_baseline_recent_*`). Для комментариев — среднее вместе с нулями. Каналам, у которых столько своих видео нет, — запасная опора: медиана их зрелых видео, по одному чтению на видео — самому раннему в возрасте 29–120 дней (`youtube_baseline_mature_*`), не меньше 10 видео, умноженная на фактор вида канала. Самому раннему, а не последнему: поздние чтения читают прошлую загрузку каждый день до 120 дней, и «последнее» означало бы чтение в текущем возрасте видео — опора росла бы три месяца подряд, а z падали без всякого решения. Зрелые чтения дают `yt refresh` (раз в 25 дней с данными видео и [поздними чтениями](#поздние-чтения-прошлых-загрузок)) и обход истории. У комментариев запасной опоры нет, как и в Telegram.
+**Channel reference.** Median at 1 day old (the 21–30h band) across the channel's 20 latest videos of that format no older than 180 days, requiring at least 10 (`youtube_baseline_recent_*`). For comments, the mean including zeros. Channels with too few recent videos use a fallback reference: the median across their settled videos, one reading per video — the earliest reading in the 29–120 day window (`youtube_baseline_mature_*`), requiring at least 10 videos, multiplied by the channel-kind factor. Earliest rather than latest: late readings sample past uploads daily up to 120 days, so "latest" would use readings at the video's current age — causing the reference to climb for three months straight and z-scores to sink artificially. Settled readings come from `yt refresh` (every 25 days with full data plus [late readings](#late-readings-of-past-uploads)) and `yt backfill`. Comments have no settled-history fallback, just like Telegram.
 
-**Кривые и разброс** — по виду канала и формату. Вид, которому не хватает данных, берёт общую кривую своего формата, и пересчёт это отмечает (`borrowed`). Разброс — по возрастным полосам, собственный только у полосы, где не меньше 100 разных видео.
+**Curves and spread** are per channel kind and format. A kind lacking enough data borrows the overall curve for its format, noted in baseline output (`borrowed`). Spread is per age band, using a band's own spread only from 100+ distinct videos.
 
-**Одно видео — одно оповещение на сигнал**, по самой сильной оценке. Оповещение указывает на то чтение, с которого эта оценка, и сообщение берёт оттуда число комментариев. **Всплески одного канала за сутки** (`youtube_alert_spike_fold_hours`, 24 ч) — одно событие. Первый уходит сообщением, остальные сворачиваются в него. Так конференция, выложившая пачку докладов, присылает одно сообщение, а не десять. Сутки, а не шесть часов, как в Telegram: чтения видео разнесены на часы и дни, и видео одного события переходят порог на разных плановых возрастах.
+**One video — one alert per signal**, on its strongest reading. The alert links the snapshot that produced that score and takes the displayed comment count from that same snapshot. **A channel's spikes over 24 hours** (`youtube_alert_spike_fold_hours`, 24 h) fold into one event: the first becomes the lead message and later ones fold into it, so a conference uploading a batch of talks produces one alert rather than ten. Twenty-four hours rather than Telegram's six: video readings are spaced across hours and days, so videos from one upload batch cross threshold at different scheduled ages.
 
-**Порог свой** — `youtube_alert_spike_z`, один для обоих языков, вместе с минимумом комментариев `youtube_alert_spike_comments_min`: 3.0 и 10. Порог подобран повтором 2–12 ноября 2026, таблица — в `docs/PLAN.md` («YouTube», «Scoring»): при нём около трёх английских сообщений в сутки, внутри задуманных 2–5, и почти все пересечения держатся. Минимум комментариев пока телеграмный: в том повторе комментарии не перешли порог ни при каком минимуме.
+**Dedicated threshold** — `youtube_alert_spike_z` shared across both languages, along with comment floor `youtube_alert_spike_comments_min`: `3.0` and `10`. Calibrated via replay of November 2–12, 2026 (`docs/PLAN.md`, "YouTube" → "Scoring"): yields roughly three English alerts per day, inside the target 2–5, with nearly all crossings holding. The comment floor stays at Telegram's 10 for now: in that replay, comments never crossed threshold at any tried floor.
 
-**Повтор.**
+**Replay.**
 
 ```bash
-uv run itgraph yt score --replay                                   # что бы сработало за две недели
-uv run itgraph yt score --replay --threshold 3.7 --threshold 4.5   # два порога за один прогон
-uv run itgraph yt score --replay --comments-min 5                  # другой минимум комментариев
-uv run itgraph yt score --replay --since 7 --list                  # за неделю, с каждым видео
+uv run itgraph yt score --replay                                   # what would have fired over two weeks
+uv run itgraph yt score --replay --threshold 3.7 --threshold 4.5   # two thresholds in one pass
+uv run itgraph yt score --replay --comments-min 5                  # different comment floor
+uv run itgraph yt score --replay --since 7 --list                  # one week, listing every video
 ```
 
-В отличие от повтора Telegram, базовые линии здесь пересчитываются в памяти на начало каждого дня (по Москве), и день оценивается против своих. Иначе при паре недель данных кривые подгонялись бы на тех же днях, которые оцениваются. Повтор ничего не пишет. Он печатает, сколько сообщений, пересечений и свёрнутых вышло бы по языкам и по дням, сколько пересечений у каждого сигнала и формата, разрывы между пересечениями одного канала (на них меряется окно свёртки). С `--list` — каждое видео по id, его z, фактическое и ожидаемое значение, а у свёрнутого — во что он свёрнут.
+Unlike Telegram's replay, baselines here refit in memory at the start of each day (Moscow time) so each day is judged against its own prior baseline — otherwise over two weeks of data, curves would fit on the very days being scored. Replay writes nothing. It prints alerts, crossings, and folded alerts per language and per day, crossings per signal and format, and gaps between crossings on the same channel (which size the fold window). With `--list`, every video prints by ID with z, actual, and expected values, plus what folded alerts folded into.
 
-**«Выстрелило» повтор проверяет сам, а не на глаз.** Каждое пересечение он доводит до последнего показания видео:
-- **держится** (held) — показанию не меньше трёх дней, а видео всё ещё минимум вдвое выше того, что видео канала этого формата набирают к этому возрасту;
-- **откатилось** (faded) — показание такое же старое, но видео вернулось ближе к норме. Обычно это догнавший счётчик, угасший всплеск или полоса со слишком узким разбросом;
-- **рано судить** (too early) — показания старше трёх дней ещё нет.
+**Replay verifies whether a hit "held" automatically instead of by eye.** Each crossing is followed to the video's latest snapshot:
+- **held** — the latest snapshot is at least 3 days newer, and the video still stands at least 2x above what that channel's format normally reaches at that age;
+- **faded** — equally old snapshot, yet the video settled back toward norm (typically an early view counter catching up, a brief flash, or an overly narrow band spread);
+- **too early** — no snapshot 3+ days later yet.
 
-Доли видны по каждому языку рядом с объёмом. Порог выбирается так: самый низкий, при котором объём укладывается в задуманный и пересечения в основном держатся. Три дня и «вдвое» — только мерило для выбора, живой проход их не читает. Без флага дни раньше 12 ноября 2026 в счёт не идут: зрелые показания прошлых загрузок появились 11-го, а день видит только то, что снято до его начала. `--late-settled` разрешает каждому дню брать зрелые показания, снятые позже, до конца окна повтора, — и только их. Зрелые видео — месячные и старше, это не те видео, что оцениваются, так что подсказки «из будущего» о них нет. Цена — зрелое видео прочитано на несколько дней старше, чем было бы; видео такого возраста этого почти не замечает, а фактор подгоняется по тем же медианам и сдвиг поглощает. Отчёт пишет, что флаг был. Первый подбор порога идёт по 2–11 ноября с ним, калибровка позже — без него.
+Those shares appear alongside volume per language. Pick the lowest threshold whose volume fits the target and whose crossings mostly hold. Three days and 2x are replay evaluation criteria only; the live pass ignores them. Without flags, days before November 12, 2026 are excluded: settled readings from past uploads arrived on the 11th, and each day only sees snapshots taken before that day started. `--late-settled` lets each day use settled readings taken later up to the end of the replay window — and only those. Settled videos are a month or more old, not the ones being scored, so there is no future-leakage hint about the scored videos. The tradeoff is reading settled videos a few days older than they would have been; at that age it barely shifts counts and the kind factor absorbs it. The output notes when the flag is active. Initial threshold tuning used November 2–11 with it; later calibration omits it.
 
-Итоговая строка прохода, как в Telegram, различает «ничего не случилось», «канал не оценивается» и «канал оценивается по зрелым видео». Отдельно она называет эфиры и видео без длительности, которые пропустила.
+The pass summary line, like Telegram's, distinguishes "nothing happened," "channel not scored," and "channel scored against settled videos," and separately counts skipped broadcasts and videos without duration.
 
-### Список недели: `yt weekly`
+### Weekly list: `yt weekly`
 
-Раз в неделю, по каждому языку, — каналы, чьи видео за неделю лучше всего превзошли их обычный уровень.
+Once a week, per language — the channels whose videos over the week outperformed their usual level the most.
 
 ```bash
-uv run itgraph yt weekly                          # списки последней закончившейся недели
-uv run itgraph yt weekly --preview                # то же по id, ничего не пишет
-uv run itgraph yt weekly --week 2026-11-16        # другая закончившаяся неделя, по её понедельнику
+uv run itgraph yt weekly                          # lists for the latest completed week
+uv run itgraph yt weekly --preview                # same by ID, writes nothing
+uv run itgraph yt weekly --week 2026-11-16        # another completed week, by its Monday
 ```
 
-Ключ YouTube не нужен: команда читает только сохранённые видео, показания и пересчёты баз. На хосте её запускает CronJob `itgraph-yt-weekly` по понедельникам в 10:00; пропущенный запуск догоняется в течение шести дней и считает всё ту же закончившуюся неделю. Работает в любом окружении, тестовом тоже, и шлёт там в свой чат.
+No YouTube key needed: the command reads only stored videos, snapshots, and baseline runs. On the host, CronJob `itgraph-yt-weekly` runs Mondays at 10:00; missed runs catch up for six days and still compute that same completed week. Runs in every environment including test, sending to its own chat there.
 
-**Неделя** — с понедельника 00:00 до следующего понедельника 00:00 по Москве, по дате публикации видео. Каждое видео попадает не больше чем в один список. Показания берутся до момента расчёта: у видео воскресного вечера к понедельнику есть часы чтений, у видео прошлого понедельника — семь дней. Оценка учитывает возраст, так что молодое видео не проигрывает за молодость, но разброс у него шире.
+**Week** is Monday 00:00 to next Monday 00:00 Moscow time, by video publication time. Every video appears in at most one weekly list. Snapshots are read up to computation time: a Sunday evening video has hours of snapshots by Monday morning, while last Monday's video has seven days. Scoring accounts for age, so a young video is not penalized for youth, though its spread is wider.
 
-**Оценка — как у живого прохода.** Каждое показание сравнивается с пересчётом баз, который был самым новым в момент показания: именно против него его оценил проход `yt score`. Поэтому пересчёты не удаляются. Показание, снятое раньше первого пересчёта, не оценивается и считается в итоге. Сигналы и минимум комментариев — те же, что у оповещений. Эфиры и видео без длительности не оцениваются.
+**Scoring matches the live pass.** Each snapshot is scored against the baseline run that was newest when the snapshot was taken — the exact baseline `yt score` used, which is why baseline runs are never deleted. Snapshots taken before the first baseline run are skipped and counted in the summary. Signals and comment floor match live alerts. Broadcasts and durationless videos are skipped.
 
-**Одна запись на канал.** Видео выше порога, если его лучшая оценка не ниже `youtube_weekly_list_z` (2.0). Канал попадает в список своим лучшим таким видео, остальные его видео выше порога считаются («ещё 2 видео канала выше нормы»). Каналы — по убыванию оценки; при равенстве раньше тот, кто раньше перешёл порог, затем по id видео. В списке не больше `youtube_weekly_list_size` (10) каналов. Если выше порога меньше — список короче; ниже порога ничего не добирается. Shorts и длинные видео идут вместе, Shorts помечены. Язык — метка канала в момент расчёта: посчитанный список уже не переезжает между топиками.
+**One entry per channel.** A video qualifies if its best score reaches at least `youtube_weekly_list_z` (2.0). A channel enters via its best qualifying video; its other qualifying videos are counted ("+N more channel videos above norm"). Channels sort by descending score; ties break by whichever crossed first, then by video ID. Lists hold at most `youtube_weekly_list_size` (10) channels; if fewer qualify, the list stays shorter rather than padding below threshold. Shorts and long-form videos compete together, with Shorts tagged. Language is the channel's label at computation time: a computed list never migrates between topics.
 
-**Что хранится.** `yt_weekly_lists` — неделя, язык, момент расчёта, параметры, сколько видео оценено и сколько каналов выше порога, доставка. `yt_weekly_entries` — ранг, канал, видео, показание, сигнал, оценка, ожидание, сколько ещё видео канала выше порога. Ни названий, ни счётчиков YouTube: их бот читает при отправке, как у оповещений. Запись уходит вместе со своим показанием. Повторный расчёт той же недели ничего не пишет и говорит об этом.
+**What is stored.** `yt_weekly_lists` — week, language, computation timestamp, parameters, videos scored, channels above threshold, delivery state. `yt_weekly_entries` — rank, channel, video, snapshot, signal, score, expected value, count of other qualifying videos. No titles and no YouTube counts are stored: the bot reads them at send time like alerts. An entry cascades on deletion with its snapshot. Rerunning the same week writes nothing and says so.
 
-**Сообщение.** Бот шлёт список в топик его языка: не в счёт дневного лимита, не в дайджест, после тихих часов, без превью ссылки, частями, если не помещается в одно сообщение. Отправленную часть он отмечает, поэтому упавшая часть уходит снова, а уже отправленные — нет; заголовок продолжения так и говорит. В каждой записи — то же, что обещает сайт для оповещения: ссылка на видео на YouTube, название, канал, возраст, счётчики YouTube со временем их чтения и оценка itgraph, подписанная как оценка itgraph. Для просмотров и лайков — во сколько раз выше обычного: список хранит ожидание, против которого считалась оценка. Для комментариев — число и обычное. Неделя, где выше порога ничего, тоже отправляется: «Выше нормы — ничего», с числом оценённых видео. Так «ничего не выстрелило» отличается от «ничего не оценено».
+**Message.** The bot sends each list to its language topic: exempt from the daily cap, outside the digest, after quiet hours, link previews disabled, split into parts if longer than one message. Sent parts are tracked so a failed part retries without duplicating already-sent parts; continuation headers say so. Each entry shows everything the site specifies for alerts: YouTube video link, title, channel, age, YouTube counts with observation timestamp, and the itgraph score attributed to itgraph. For views and likes, the score reads as fold-increase above normal (lists store the expected value scored against); for comments, count and norm. A week with nothing above threshold still sends: `"Выше нормы — ничего"` ("Nothing above norm") with the scored video count, distinguishing "nothing spiked" from "nothing was scored."
 
-**Проверка на копии.** Восстановление закрывает неотправленные списки как отправленные и проверяет это; потом гоняет `yt weekly --preview` на восстановленных данных. Превью ничего не пишет, так что плановый расчёт на копии не вытесняется.
+**Verification on backup.** Restore marks unsent lists as sent and checks this; it then runs `yt weekly --preview` on the restored data. Preview writes nothing, so scheduled computation on the copy is unaffected.
 
-#### Второе дыхание
+#### Second wind
 
-То же, что у списка Telegram (`weekly`, «Второе дыхание»), в каждом списке языка и со своими настройками: `youtube_weekly_second_wind_enabled` (выключено), `youtube_weekly_second_wind_acceleration` (3), `youtube_weekly_second_wind_norm_share` (0,5), `youtube_weekly_second_wind_size` (5). Тоже в тени до калибровки и релиза. Отличия:
+Same as Telegram's weekly list (`weekly`, "Second wind"), inside each language list and with its own settings: `youtube_weekly_second_wind_enabled` (off), `youtube_weekly_second_wind_acceleration` (3), `youtube_weekly_second_wind_norm_share` (0.5), `youtube_weekly_second_wind_size` (5). Also shadowed until calibrated and enabled by a release. Differences:
 
-- **Какие видео.** Длинные (дольше `youtube_scoring_short_max_seconds`, 180 секунд) видео каналов в охвате, опубликованные раньше прошлой недели, но не раньше глубины обхода истории (`youtube_backfill_days`, год). Shorts и эфиры не судятся. Язык — метка канала в момент расчёта.
-- **Норма** — просмотры нового длинного видео канала в сутки, по самому новому пересчёту.
-- **Что хранится.** `yt_weekly_revivals` — моменты трёх показаний и два множителя itgraph: ускорение (пустое, если видео на прошлой неделе не росло) и долю нормы. Ни одного числа YouTube: просмотры бот читает при отправке из показаний начала и конца недели, и запись уходит вместе с любым из них.
-- **Сообщение.** Под заголовком «🔁 Второе дыхание — старые видео, которые разогнались за неделю»: название, канал, возраст, ссылка, строка «YouTube: 12 345 просмотров на 16.11 05:02 MSK → 15 145 на 23.11 05:01 MSK (+2 800)» (дата опускается у момента сегодняшнего дня) и отдельно оценка itgraph — во сколько раз быстрее прошлой недели и сколько это от нормы канала.
-- **Превью** печатает раздел после каждого языка: ранг, ускорение (`x8.0` или `new growth`), доля нормы, id видео и канала, `+N`.
+- **Eligible videos.** Long-form videos (longer than `youtube_scoring_short_max_seconds`, 180 seconds) of in-scope channels published before last week and no older than backfill depth (`youtube_backfill_days`, one year). Shorts and broadcasts are excluded. Language is the channel's label at computation time.
+- **Norm** — views a new long-form video on that channel gets in 1 day, from the newest baseline run.
+- **What is stored.** `yt_weekly_revivals` — timestamps of the three snapshots and two itgraph multipliers: acceleration (null if not growing the prior week) and norm share. Zero YouTube numbers: the bot reads view counts at send time from the week-start and week-end snapshots, and an entry cascades with either snapshot.
+- **Message.** Under `"🔁 Второе дыхание — старые видео, которые разогнались за неделю"` ("Second wind — older videos that picked up steam this week"): title, channel, age, link, `"YouTube: 12 345 просмотров на 16.11 05:02 MSK → 15 145 на 23.11 05:01 MSK (+2 800)"` (omitting today's date), and separately the itgraph score — how many times faster than last week and what share of the channel's norm.
+- **Preview** prints the section after each language: rank, acceleration (`x8.0` or `new growth`), norm share, video ID and channel ID, `+N`.
 
-### Упоминания: `yt mentions`
+### Mentions: `yt mentions`
 
-На кого сиды ссылаются и кого упоминают в названиях и описаниях своих видео — и прошлых, и новых. Без сети и без ключа.
+Who seeds link to and mention in their video titles and descriptions — past uploads and new alike. Offline and keyless.
 
 ```bash
-scripts/on-host.sh yt mentions                 # всё, по 50 строк в списке
-scripts/on-host.sh yt mentions --min-seeds 2   # только то, что называют хотя бы два сида
-scripts/on-host.sh yt mentions --limit 0       # без ограничения строк
+scripts/on-host.sh yt mentions                 # all, 50 lines per list
+scripts/on-host.sh yt mentions --min-seeds 2   # only targets named by at least two seeds
+scripts/on-host.sh yt mentions --limit 0       # no line limit
 ```
 
-**Ничего не хранится.** Граф не хранится нигде: команда каждый раз разбирает те payload'ы, что лежат в базе сейчас. Описание поменялось и обновилось — ссылка пропала. Видео удалено — вместе с ним пропало всё, что из него следовало. Команда ничего не пишет в базу.
+**Nothing is stored.** No graph lives in the database: the command re-parses whichever payloads are currently stored on every run. A description edited and refreshed drops an old link; a deleted video drops everything derived from it. The command writes nothing to the database.
 
-**Что читается.** Названия и описания видео сидов — найденных и опросом, и проходом истории, — и списки избранных каналов (featured) сидов, которые читает `yt refresh`. Канал из такого списка — ссылка самого сида, формы `featured`, без видео. Видео каналов в других статусах и описания каналов не читаются. Описания каналов дали две новые цели на 101 описание, а их чтение потребовало бы менять сайт.
+**What is read.** Titles and descriptions of seed videos — both polled and backfilled — plus seed featured channel lists fetched by `yt refresh`. A channel in a featured list creates a `featured` link from the seed with no video. Non-seed videos and channel descriptions are ignored. Channel descriptions yielded only two new targets across 101 descriptions while requiring site copy changes to justify reading them.
 
-**Что считается ссылкой.**
+**What counts as a link.**
 
-- На канал: `youtube.com/@хендл`, `youtube.com/channel/UC…`, `youtube.com/user/имя` — с `www.`, `m.`, `music.`, со схемой или без, с любым хвостом.
-- На видео: `watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, `/v/`, `youtube-nocookie.com`. `list=`, `t=` и `si=` отбрасываются.
-- Голое `@хендл` — только если такой хендл есть у канала в инвентаре. Голые `@` в этих описаниях — в основном аккаунты людей в X и других местах: с хендлами инвентаря они совпадают в 5–47 раз реже, чем ссылки. Поэтому незнакомое голое `@` в очередь не идёт, а только считается. Каждый новый канал в инвентаре сам превращает упоминания себя в рёбра.
+- Channel links: `youtube.com/@handle`, `youtube.com/channel/UC…`, `youtube.com/user/name` — with `www.`, `m.`, `music.`, with or without scheme, with any path/query tail.
+- Video links: `watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, `/v/`, `youtube-nocookie.com`. `list=`, `t=`, and `si=` are stripped.
+- Bare `@handle` — only if that handle matches a channel already in the inventory. Bare `@` in video descriptions are mostly X/Twitter user accounts: they match inventory handles 5–47x less often than URLs. Unknown bare `@` therefore go unqueued and are only counted; each new channel added to the inventory turns existing mentions of it into edges automatically.
 
-Хендл читается по правилам YouTube: буквы и цифры любой письменности, `_ - . ·` внутри, от 3 до 30 символов, регистр не важен. `@scope/package`, адреса почты и ссылки самого канала на себя ссылками не считаются.
+Handles follow YouTube's syntax: letters and digits of any script, `_ - . ·` internally, 3–30 characters, case-insensitive. `@scope/package`, email addresses, and a channel's links to itself are ignored.
 
-**Что получается.** Известная цель — канал из инвентаря или сохранённое видео — даёт ребро. Неизвестная становится целью для change 5, вместе с сидами, которые её называют: хендл, старое имя (`/user/`), id канала или id видео. Записей в инвентаре команда не создаёт. Оба списка идут по числу разных сидов: это единственное число, которое считается по графу. Весов, рангов и кластеров для YouTube пока нет.
+**Output.** A known target — an inventory channel or stored video — produces an edge. An unknown target becomes a target for change 5 alongside the seeds referring to it: handle, legacy `/user/` name, channel ID, or video ID. The command creates no inventory rows. Both lists sort by distinct referring seeds — the only number computed over the graph. Weights, ranks, and clusters do not exist for YouTube yet.
 
-**«not followed».** Что посчитано, но не прочитано:
+**"not followed."** Counted but not resolved:
 
-- `custom URLs` — `/c/имя` и `youtube.com/имя`: API их не находит, а угадывать хендл по имени — значит попасть в чужой канал;
-- `playlist pages` — владельца плейлиста знает только `playlists.list`, которого нет среди методов на сайте;
-- `shortened links` — раскрыть короткую ссылку значит сходить не к YouTube;
-- `Telegram links` — только число: искать телеграмные каналы по данным YouTube — цель, которой сайт не заявляет, поэтому имена не выводятся;
-- `mentions outside the inventory` — голые `@`, о которых выше.
+- `custom URLs` — `/c/name` and `youtube.com/name`: the API cannot resolve them, and guessing a handle risks hitting someone else's channel;
+- `playlist pages` — playlist ownership requires `playlists.list`, which is not among the methods listed on the site;
+- `shortened links` — expanding a short URL means hitting servers outside YouTube;
+- `Telegram links` — count only: discovering Telegram channels from YouTube data is outside the stated goal, so names are not printed;
+- `mentions outside the inventory` — bare `@` handles noted above.
 
-**Никогда по расписанию.** Команда печатает хендлы — данные YouTube. Вывод CronJob'а кластер хранит в логах, так что её запускают только руками, через `scripts/on-host.sh`. Вывод не сохраняйте в репозиторий. Тест манифестов проверяет, что ни один CronJob её не запускает. В лог команда пишет только id и счётчики.
+**Never scheduled.** The command prints handles — YouTube API data. Cluster job logs persist, so run it only interactively via `scripts/on-host.sh`. Never save output into the repository. Manifest tests verify no CronJob runs it. Logs write only IDs and counts.
 
-### Каналы из Телеграма: `yt tg-lookup` и `yt tg-candidates`
+### Channels from Telegram: `yt tg-lookup` and `yt tg-candidates`
 
-На какие YouTube-каналы ссылаются телеграм-сиды — по числу разных семей, — и топ из тех, которых ещё нет в инвентаре, кандидатами на разметку. Посты уже лежат в `tg_raw_messages`: сессия Телеграма не нужна, цикл сбора останавливать не надо.
+Which YouTube channels Telegram seeds link to — ranked by distinct families — and the top channels not yet in the inventory as curation candidates. Posts already sit in `tg_raw_messages`: no Telegram session is needed and collection need not stop.
 
 ```bash
-scripts/on-host.sh yt tg-lookup --limit 5      # первый прогон: пять запросов
-scripts/on-host.sh yt quota                     # чем они кончились
-scripts/on-host.sh yt tg-lookup                 # всё, что ждёт lookup; повторять, пока не останется 0
-scripts/on-host.sh yt tg-candidates             # рейтинг: топ-100 и одна строка про остальных
+scripts/on-host.sh yt tg-lookup --limit 5      # first pass: five requests
+scripts/on-host.sh yt quota                     # inspect what they spent
+scripts/on-host.sh yt tg-lookup                 # all pending lookups; repeat until 0 left
+scripts/on-host.sh yt tg-candidates             # ranking: top 100 and one line for the rest
 scripts/on-host.sh yt tg-candidates --top 30 --min-families 3
-scripts/on-host.sh yt tg-candidates --add       # топ-100 → кандидаты с источником telegram
-scripts/on-host.sh yt refresh                   # их данные; иначе придут с ночным refresh
+scripts/on-host.sh yt tg-candidates --add       # top 100 → candidates with source telegram
+scripts/on-host.sh yt refresh                   # fetch their API data; otherwise overnight refresh gets them
 scripts/on-host.sh yt review-export > ~/itgraph-review/telegram.review.tsv
 ```
 
-**Что читается.** Собственные посты каналов со статусом `seed`, кроме чатов, за всю собранную историю. Ссылки — только из трёх мест: размеченные Телеграмом ссылки в тексте, ссылки под текстом и URL превью. Ссылки разбираются по грамматике `yt mentions`, по одной.
+**What is read.** Own posts of non-chat `seed` channels across all collected history. Links come strictly from three places: Telegram link entities in text, links under text, and preview URLs. Parsed with `yt mentions` grammar, one link at a time.
 
-Не читается:
+Ignored:
 
-- текст, который Телеграм ссылкой не разметил;
-- заголовок, описание, автор и сайт превью: по ним канал не опознать надёжно;
-- `@имя` — в Телеграме это юзернейм, а не хендл YouTube;
-- пересланные посты, от кого бы ни были. Ссылку в посте выбирает автор, а переславший одобрил пост, не ссылку. Подпись «мой YouTube» под разошедшимся постом иначе собрала бы все семьи, которые его переслали. Если автор — сид, его собственный пост и так читается.
+- plain text that Telegram did not mark as a link;
+- preview title, description, author, and site name: unreliable for identifying a channel;
+- `@name` — in Telegram that is a Telegram username, not a YouTube handle;
+- forwarded posts, regardless of source. Links inside a post were chosen by the original author, whereas the forwarder endorsed the post rather than the link — a "my YouTube" signature under a viral post would otherwise credit every family that forwarded it. If the author is a seed, their own post is read anyway.
 
-`/c/имя` и `youtube.com/имя` API не разрешает: имена печатаются в отчёте с числом семей — хендл можно найти руками и добавить через `yt add`, уже как `manual`. Плейлисты и короткие ссылки только считаются.
+`/c/name` and `youtube.com/name` cannot be resolved by the API: they print in the report with family counts so handles can be found manually and added via `yt add` as `manual`. Playlists and shortened links are only counted.
 
-**Единица — семья.** Аффилированные каналы одного автора — одна семья, канал вне семей — семья сам по себе. Сколько бы постов, ссылок и каналов одной семьи ни ссылались на YouTube-канал, это одна семья. Ссылка на видео засчитывается его каналу.
+**Unit is a family.** Affiliated channels of one author are one family; an unaffiliated channel is a family of one. No matter how many posts, links, and channels of one family point to a YouTube channel, that is one family. A link to a video credits its channel.
 
-**`yt tg-lookup` — единственная сетевая часть.** Чей канал — видео, хендл, старое имя (`/user/`) — спрашивается только то, на что не отвечает ничего сохранённого: id канала отвечает сам за себя, сохранённое видео — своим payload'ом, хендл — payload'ом канала из инвентаря (если его несёт ровно одна запись), остальное — lookup моложе `YOUTUBE_ANSWERS_FRESH_DAYS`. Запрос — только id: у видео `items(id,snippet/channelId)`, у хендла и имени `items(id)`. Видео по 50 за единицу, хендл и имя по единице. Первыми идут имена, на которые ссылается больше семей, так что `--limit` (он считает запросы) тратит на самое важное. Каждый ответ, «не найдено» тоже, сохраняется до следующего запроса, поэтому остановка по `--limit`, по квоте или по ошибке ничего не теряет, а следующий запуск продолжает. Общий пул, без пола: пол оставляет backfill как раз для таких команд.
+**`yt tg-lookup` is the only networked step.** Resolving who owns a video, handle, or legacy `/user/` name queries only targets not already answered by stored data: a channel ID answers itself, a stored video answers from its payload, a handle answers from an inventory channel payload if unique, and everything else checks lookups newer than `YOUTUBE_ANSWERS_FRESH_DAYS`. Queries request IDs only: `items(id,snippet/channelId)` for videos, `items(id)` for handles and legacy names. Videos batch 50 per unit; handles and legacy names cost 1 unit each. Targets referenced by the most families go first, so `--limit` (counting requests) spends quota on the strongest candidates. Every response — including "not found" — commits before the next request, so stopping via `--limit`, quota, or error loses nothing and resumes cleanly. Uses the general pool with no floor: backfill leaves the floor specifically for commands like this.
 
-Ответы лежат в `yt_raw_lookups`. Ответ старше `YOUTUBE_ANSWERS_FRESH_DAYS` (30 дней по умолчанию) больше не читается, и следующий `tg-lookup` спросит его заново. Кто на какой канал ссылается, не хранится нигде: это соединение постов Телеграма с ответами API, и оно считается при каждом чтении.
+Responses sit in `yt_raw_lookups`. An answer older than `YOUTUBE_ANSWERS_FRESH_DAYS` (30 days by default) expires and the next `tg-lookup` re-queries it. Who links to which channel is never stored: it is a join of Telegram posts with API answers, recomputed on read.
 
-**`yt tg-candidates` — без сети и без ключа.** Каналы вне инвентаря — в любом статусе, `gone` тоже — по числу семей, при равенстве по самому свежему посту со ссылкой, потом по id. По умолчанию — от двух семей и топ-100. В строке: id канала, хендл или имя, как его написал Телеграм, число семей и дата самого свежего поста. Ни названий, ни подписчиков: их показывает файл разметки. Ниже — сколько ссылок ждёт lookup, сколько не нашлось, имена `/c/`, плейлисты и короткие ссылки.
+**`yt tg-candidates` is offline and keyless.** Channels outside the inventory (existing rows in any status, including `gone`, are excluded) sort by family count, breaking ties by newest post with a link, then channel ID. Defaults to 2+ families and top 100. Each line shows channel ID, handle or name as written in Telegram, family count, and date of newest post — no titles or subscriber counts, which appear in the review file. Below it prints pending lookups, not-found counts, `/c/` names, playlists, and short links.
 
-`--add` создаёт показанный топ кандидатами (`candidate`, источник `telegram`) без разметки и без данных. Отказывается, пока хоть одна ссылка ждёт lookup: иначе отсечка шла бы по половине доказательств. Данные новых записей приносит `yt refresh` — две единицы на сотню. Кто уже в инвентаре, не предлагается никогда, а записи не удаляются, поэтому отклонённые не вернутся, а следующий `--add` даст следующую сотню. Так добираются англоязычные: топ в основном русскоязычный, а язык виден только при разметке.
+`--add` creates the displayed top as `candidate` rows (`source = telegram`) without curation or API data. It refuses if any link still awaits lookup, preventing cutoffs based on half the evidence. `yt refresh` fetches payloads for the new rows at 2 units per hundred. Anything already in the inventory is never proposed again, and rows are never deleted, so rejected channels stay rejected and the next `--add` yields the next hundred — which is how English channels get reached once the Russian-heavy top has been reviewed (language becomes visible during review).
 
-**Первый прогон.** `--limit 5` и `yt quota`: справка не говорит, как `videos.list` отвечает на батч с удалённым видео. Если батчи падают целиком в 404, код переспрашивает каждое видео отдельно — до 50 единиц вместо одной. На старых постах таких видео много, и тогда прогон упрётся в потолок пула. Вторая неизвестная — кириллический хендл в `forHandle`: если не найдётся, это будет видно в счётчике «not found».
+**First run.** `--limit 5` and `yt quota`: YouTube's docs do not specify how `videos.list` responds to a batch containing a deleted video. If batches fail 404 as a whole, the code falls back to querying each video individually — up to 50 units instead of 1. Old posts contain many deleted videos, which would hit the pool ceiling. A second unknown was Cyrillic handles in `forHandle`: if rejected, that shows up in the "not found" count.
 
-**Отчёты — никогда по расписанию.** Отчёт показывает, на что ссылаются собственные подписки оператора, а вывод CronJob'а кластер хранит в логах, поэтому `yt tg-candidates` запускают только руками, и тест манифестов это проверяет. Сам lookup ходит и по расписанию — `yt rising-lookups`, ниже, — но печатает счётчики и ни одного хендла. Вывод отчётов не сохраняйте. В лог пишутся только id и счётчики, а строки httpx с URL — в них хендл — на время lookup-проходов отключены.
+**Reports are never scheduled.** The report reveals what the operator's own subscriptions link to, and cluster CronJob logs persist, so `yt tg-candidates` runs manually only — enforced by manifest tests. Lookups themselves do run on schedule (`yt rising-lookups`, below), printing counts only and zero handles. Never save report outputs. Logs print IDs and counts only, and httpx URL logging (which contains handles) is suppressed during lookup passes.
 
-Первый прогон 1 ноября ответил на вопрос про батчи: ни один батч видео не упал целиком в 404, удалённые видео просто отсутствовали в ответе, а число вызовов равнялось числу видео, делённому на 50.
+The first run on November 1 settled the batch question: no video batch failed 404 as a whole — deleted videos were simply omitted from the response, so calls equaled video count divided by 50.
 
-### Lookup по расписанию: `yt rising-lookups`
+### Scheduled lookup: `yt rising-lookups`
 
-Оба lookup-прохода — имена, на которые ссылаются посты телеграм-сидов, и имена из описаний видео сидов — прогоняются одним запуском раз в сутки: сначала телеграмский проход, затем проход описаний, каждый кодом своей команды, каждый останавливается после своего числа запросов — `YOUTUBE_TG_LOOKUP_DAILY_REQUESTS` и `YOUTUBE_MENTION_LOOKUP_DAILY_REQUESTS` (по 10, это около 0,3% дневной квоты на проход). Внутри прохода порядок прежний — сначала то, на что больше всего доказательств, — и каждый ответ сохраняется до следующего запроса, поэтому граница ничего не теряет: следующий запуск продолжает с оставшегося. Общий пул, без пола. Ноль у настройки отключает проход; пустой прогон — спрашивать нечего — записывается как любой другой, и именно это отличает «нечего спросить» от «не смог спросить».
+Both lookup passes — names referenced in Telegram seed posts and names from seed video descriptions — run in a single daily pass: Telegram first, then video descriptions, each using its own command's code and stopping at its own request budget — `YOUTUBE_TG_LOOKUP_DAILY_REQUESTS` and `YOUTUBE_MENTION_LOOKUP_DAILY_REQUESTS` (10 each, ~0.3% of daily quota per pass). Within each pass, ordering stays strongest-evidence-first and every answer commits before the next call, so hitting the cap loses nothing and the next run continues from the remainder. Uses the general pool with no floor. Setting a cap to 0 disables that pass; an empty pass with nothing to ask still records a run, distinguishing "nothing to ask" from "failed to ask."
 
-Каждый прогон записывается в `yt_lookup_runs`: моменты, сколько запросов сделал каждый проход и сколько имён оставил ждущими, чем кончился. Если общий пул исчерпан, прогон не делает ни одного запроса и записывается остановленным — и ничего не отмечает в квоте: команда оператора после него упрётся только в потолок пула, как и сам прогон. День, который YouTube объявил исчерпанным, и отсутствие ключа записываются как `exhausted` и `failed`, тоже без единого запроса.
+Every run records into `yt_lookup_runs`: timestamps, requests made and names remaining per pass, and outcome. If the general pool is exhausted, the pass makes zero requests and records halted — spending zero quota so an operator command afterward hits the pool cap cleanly just like the job. Days YouTube declared exhausted or missing API keys record `exhausted` and `failed`, also with zero requests.
 
-На хосте запуск ежедневно делает CronJob `itgraph-yt-lookup` (06:00 по Москве, после `refresh`), там где задан ключ; прогон, пропущенный за простоем, стартует при включении. Печатает счётчики и ничего больше: отчёты с хендлами остаются ручными. Ручные `tg-lookup` и `mention-lookup` не меняются — их `--limit` операторский, дневные настройки их не ограничивают.
+On the host, CronJob `itgraph-yt-lookup` runs daily at 06:00 Moscow time (after `refresh`) wherever a key is set; a run missed during downtime starts on recovery. Prints counts only: reports containing handles remain manual. Manual `tg-lookup` and `mention-lookup` are unchanged — their `--limit` is operator-controlled and unaffected by the daily caps.
 
-### Растущие каналы: `yt rising`
+### Rising channels: `yt rising`
 
-Кто начал ссылаться и попадать в избранные — одним рейтингом. Он считается из сохранённого при каждом запуске, ничего не пишет и ключа не просит: что соединено, не хранится нигде. До 21.11.2026 был и второй рейтинг — каналы региональных `mostPopular`-чтений категории «Наука и техника»; чтения приносили в основном мусор, и поиск удалён целиком.
+Who started getting referenced and added to featured lists, in one unified ranking. Computed from stored data on each run, writes nothing, requires no key: links are never materialized. Until 21.11.2026 there was a second ranking — channels from regional Science & Tech `mostPopular` feeds — which yielded mostly noise and was removed completely.
 
-**Рейтинг ссылок.** Канал, у которого нет записи в инвентаре (какой бы статус ни был у записи — есть, значит не ранжируется), растёт, если на него в последние `RISING_WINDOW_DAYS` (14) суток сослались минимум `RISING_MIN_FAMILIES` (2) разные семьи — те же настройки, что у Телеграма. Семья платформ prefixed: семья Телеграма и семья YouTube — это две, сколько бы ссылок ни было. Доказательства трёх видов, каждое датировано содержанием, а не разбором:
+**Reference ranking.** Any channel absent from the inventory (any inventory status — present means not ranked) rises if referred to within the last `RISING_WINDOW_DAYS` (14) days by at least `RISING_MIN_FAMILIES` (2) distinct families — the same settings as Telegram. Families are platform-prefixed: a Telegram family and a YouTube family count as two regardless of link count. Three kinds of evidence, each dated by content rather than parse time:
 
-- пост телеграм-сида со ссылкой (семья сида Телеграма) — имя разрешается через сохранённые payload и lookup, как в `yt tg-candidates`;
-- видео сида YouTube со ссылкой, хендлом или видео в названии или описании (семья сида YouTube) — разрешение то же, что у очереди упоминаний; стоящее в избранном имя здесь не считается;
-- появление в списке избранных: канал есть в новейшем чтении сида и не было в предыдущем — любого возраста, — датировано чтением. Первое чтение сида задаёт список: ничего в нём не появление.
+- a Telegram seed post with a link (Telegram seed's family) — resolved via stored payloads and lookups, like `yt tg-candidates`;
+- a YouTube seed video with a channel link, handle, or video link in title or description (YouTube seed's family) — resolved like the mentions queue; names inside featured lists do not count here;
+- appearing in a featured list: channel present in a seed's newest read and absent in the previous read — at any age — dated by the read timestamp. A seed's very first featured read establishes the baseline list; nothing in it counts as a new appearance.
 
-Порядок: больше семей в окне, при равенстве — меньше семей до окна (новее), потом по id. Канал с записью не ранжируется и в счёт оставленных не попадает.
+Sort order: more families in the window, ties broken by fewer families before the window (newer), then channel ID. Any channel already in the inventory is omitted from both the ranking and the omitted counts.
 
-Отчёт печатает id, числа и даты — и ничего из API кроме id: что канал собой представляет, читают в раунде разметки, из его же данных.
+The report prints IDs, counts, and dates — nothing from API data except the ID: what a channel looks like is inspected during review from its fetched data.
 
 ```bash
 uv run itgraph yt rising
@@ -1609,81 +1612,81 @@ uv run itgraph yt rising
 # seeds with a featured list out of date: 0
 ```
 
-Ссылки, ждущие lookup, считаются и не называют канала; нашедшие пустоту — считаются пустотой. Списки избранных старше `YOUTUBE_ANSWERS_FRESH_DAYS` доказательством не служат и попадают в счёт устаревших. `--top` ограничивает показанный верх рейтинга ссылок, весь рейтинг всё равно считается.
+Links awaiting lookup are counted without naming channels; lookups yielding no channel are counted as empty. Featured lists older than `YOUTUBE_ANSWERS_FRESH_DAYS` do not count as evidence and appear in the out-of-date count. `--top` limits how many ranked lines print while still computing the full ranking.
 
-### Отбор растущих в бот: `yt offer`
+### Offering rising channels to the bot: `yt offer`
 
-Каждый день в 11:00 по Москве джоб `itgraph-yt-offer` отбирает из рейтинга тех, кто ещё ни разу не предлагался: до `YOUTUBE_RISING_LINK_OFFERS_PER_DAY` (3) каналов. Бот присылает по карточке на каждый — в топики YouTube чата оповещений, как списки недели.
+Every day at 11:00 Moscow time, job `itgraph-yt-offer` picks never-offered channels from the ranking — up to `YOUTUBE_RISING_LINK_OFFERS_PER_DAY` (3) channels. The bot sends one card per channel to the YouTube topics of the alerts chat, just like the weekly list.
 
 ```bash
-uv run itgraph yt offer                  # отобрать сегодняшние; печатает только числа
-uv run itgraph yt offer --preview        # показать id отобранных, ничего не записывая
-scripts/on-host.sh yt offer --preview    # то же на хосте
+uv run itgraph yt offer                  # select today's offers; prints counts only
+uv run itgraph yt offer --preview        # show selected IDs without writing anything
+scripts/on-host.sh yt offer --preview    # same on the host
 ```
 
-- **Один раз в день и один раз на канал.** Как у Telegram: день — московская дата отбора, второй запуск ничего не пишет; предложенный канал не предлагается никогда, напоминаний нет, не размеченный остаётся кандидатом.
-- **Запись и payload одним днём.** Отбор создаёт каждому предложенному каналу запись `candidate` сам — как `--add` очередей, с источником сильнейшего свидетельства (больше семей от него; при равенстве `telegram`, потом `mention`, потом `featured`). Там, где задан ключ, тем же запуском докупается payload всех предложенных — один `channels.list`, единица квоты, записывается той же транзакцией, что и день, до того как бот заберёт оффер: карточка первого дня выходит с названием. Нет ключа или вызов не прошёл — как раньше: payload принесёт ближайший ночной `yt refresh`, до него карточка ссылается по id и показывает язык как неопределённый.
-- **Ранжирование — только по сохранённому.** Рейтинг считает из собранного, без запросов и ключа, поэтому отбор работает в каждом окружении, включая тестовое с его копией.
-- **Что печатает.** Без `--preview` — только числа; `--preview` называет каналы по id (вывод джоба хранится, а заголовка может ещё не быть), для человека за терминалом.
+- **Once per day and once per channel.** Same as Telegram: the day is the Moscow date of selection, a second run writes nothing, offered channels are never offered again, no reminders, and unreviewed channels remain `candidate`.
+- **Inventory row and payload on day one.** Selection creates each offered channel as `candidate` automatically — like `--add` on the queues, recording the strongest evidence as source (most families; ties break `telegram`, then `mention`, then `featured`). Where a key is set, the same run fetches payloads for all offered channels in one `channels.list` call (1 unit), committed in the same transaction as the offer day before the bot picks it up — so the day-one card carries the channel title. Without a key or if the call fails, it falls back to the old behavior: the next overnight `yt refresh` fetches the payload, and until then the card links by ID and shows language as unknown.
+- **Ranking uses stored data only.** Computing the ranking makes no API calls and needs no key, so selection runs in every environment including test with its restored backup.
+- **Output.** Without `--preview`, counts only; `--preview` prints channel IDs (job logs persist and a title may not exist yet) for a human at the terminal.
 
-**Карточка.** «📈 Растёт», ссылка на канал по хендлу из payload, а без него по id, заголовок, сколько семей сослались за окно и до него, первая ссылка в окне. Язык пишется на карточке, только когда он не один из двух: «Язык: не определён» или «Язык: de». Превью принудительно ведёт на канал — Telegram покажет его страницу, которых проект не хранит. Всё, что пришло от канала, экранируется. Карточка уходит в тему языка: язык payload, когда тот уже-fetch-нулся и он `en` или `ru`, иначе английская. Вне тихих часов темы, не в лимит и не в дайджест; отказавшая тема валит попытку и ничего не отправляет больше никуда.
+**Card.** `"📈 Растёт"` ("Rising"), link by handle from payload or by ID without it, title, families in-window and before-window, and first reference in the window. Language appears on the card only when not one of the two alert languages: `"Язык: не определён"` ("Language: unknown") or `"Язык: de"`. Preview is forced to the channel URL — Telegram renders the channel page, which the project does not store. Everything coming from the channel is HTML-escaped. The card routes to the language's topic (`en` or `ru` from fetched payload; otherwise English). Bypasses topic quiet hours, alert cap, and digest; an unreachable topic fails the attempt without sending elsewhere.
 
-**Кнопки** — как `itgraph yt mark`. «🌱 В сиды» показывает пять видов; язык спрашивается только когда он не определён или не `en`/`ru` — кнопками «🇬🇧 EN», «🇷🇺 RU», «🌐 Другой»; «🚫 Отклонить» показывает семь причин, среди них «📱 Гаджеты»; «🤔 Может быть» — одно нажатие; «↩️ Назад» есть на каждом втором шаге. Решение в боте окончательное, записывается тем же кодом, что `itgraph yt mark`, кнопки работают только в чате YouTube, кто нажал — нигде не хранится.
+**Buttons** match `itgraph yt mark`. `"🌱 В сиды"` ("Seed") presents the five kinds; language is asked only when unknown or not `en`/`ru` via `"🇬🇧 EN"`, `"🇷🇺 RU"`, `"🌐 Другой"` ("Other"); `"🚫 Отклонить"` ("Reject") presents the seven reasons including `"📱 Гаджеты"` ("Gadgets"); `"🤔 Может быть"` ("Maybe") applies immediately; `"↩️ Назад"` ("Back") appears on every second step. Bot decisions are final, executed by the same code as `itgraph yt mark`; buttons work only in the YouTube alerts chat, and who clicked is never stored.
 
-**Когда решение доходит до инвентаря.** `itgraph apply-reviews` применяет решения обеих платформ — третий контейнер `itgraph-detect`, в пределах 15 минут, — как сделал бы `itgraph yt mark`: сид получает `reviewed_at` и обходится `yt backfill` в течение часа. Успели разметить по-другому — разметка остаётся, решение записывается как не применённое; каждое применяется один раз. Восстановление закрывает неотправленные карточки YouTube как отправленные и неприменённые решения — как неприменённые; read-back это проверяет.
+**When the decision reaches the inventory.** `itgraph apply-reviews` applies decisions for both platforms — the third container of `itgraph-detect`, within 15 minutes — identically to `itgraph yt mark`: a seed receives `reviewed_at` and is walked by `yt backfill` within an hour. If already reviewed another way, that curation stands and the decision records as unapplied; each decision applies once. Restore rehearsal marks unsent YouTube cards as sent and unapplied decisions as unapplied; read-back verifies this.
 
-### Раунд до 500: четыре очереди кандидатов
+### Round to 500: four candidate queues
 
-Цель — 500 англоязычных сидов (решено 1 ноября; русскоязычные идут попутно и в счёт не входят). Каналы приходят из четырёх очередей. У каждой свой отчёт, своё `--add` и свой источник в `discovered_via`, поэтому выход каждого источника видно прямо в инвентаре. Общего рейтинга нет: складывать семьи Телеграма с сидами YouTube значило бы строить новую метрику частично из данных API.
+Target: 500 English-language seeds (decided November 1; Russian channels come along incidentally and do not count toward the goal). Channels enter from four queues. Each has its own report, `--add`, and `discovered_via` value, making each source's yield directly visible in the inventory. There is no unified ranking: adding Telegram families to YouTube seeds would build a new metric partially out of API data.
 
-| очередь | что считается | порог по умолчанию | сеть | источник |
+| queue | what it counts | default floor | network | source |
 |---|---|---|---|---|
-| `yt tg-candidates` | разные семьи телеграм-сидов, ссылающиеся на канал | 2 семьи | `yt tg-lookup` | `telegram` |
-| `yt mention-candidates` | разные сиды, чьи видео ссылаются на канал (после lookup) | 2 сида, потом 1 | `yt mention-lookup` | `mention` |
-| `yt featured-candidates` | разные сиды, у которых канал в избранных | 1 сид | `yt refresh` | `featured` |
-| `yt search-candidates` | ничего: порядок выдачи YouTube, запрос за запросом по очереди | результаты в пределах `YOUTUBE_ANSWERS_FRESH_DAYS` | `yt search` | `search` |
+| `yt tg-candidates` | distinct Telegram seed families linking to the channel | 2 families | `yt tg-lookup` | `telegram` |
+| `yt mention-candidates` | distinct seeds whose videos link to the channel (after lookup) | 2 seeds, then 1 | `yt mention-lookup` | `mention` |
+| `yt featured-candidates` | distinct seeds featuring the channel | 1 seed | `yt refresh` | `featured` |
+| `yt search-candidates` | nothing: YouTube search ranking order, query by query | results within `YOUTUBE_ANSWERS_FRESH_DAYS` | `yt search` | `search` |
 
-Канал, у которого уже есть запись, — в любом статусе, `gone` тоже — не предлагает ни одна очередь. Отклонённые не возвращаются. Канал из нескольких очередей попадает в инвентарь один раз — через первое `--add`, которое до него дошло.
+Any channel already in the inventory — in any status, including `gone` — is never proposed by any queue. Rejected channels never return. A channel appearing in multiple queues enters the inventory once via whichever `--add` reaches it first.
 
-**Раунд по шагам.**
+**A round step by step.**
 
 ```bash
-# 1. Featured-списки: их читает ночной refresh, одна единица на сид.
+# 1. Featured lists: read by overnight refresh, 1 unit per seed.
 scripts/on-host.sh yt refresh
 scripts/on-host.sh yt featured-candidates
 
-# 2. Упоминания: сначала lookup, потом отчёт.
+# 2. Mentions: lookup first, then report.
 scripts/on-host.sh yt mention-lookup --limit 5
 scripts/on-host.sh yt quota
-scripts/on-host.sh yt mention-lookup               # пока не останется 0
-scripts/on-host.sh yt mention-candidates           # от двух сидов
+scripts/on-host.sh yt mention-lookup               # until 0 left
+scripts/on-host.sh yt mention-candidates           # from 2+ seeds
 scripts/on-host.sh yt mention-candidates --min-seeds 1
 
-# 3. Поиск: запросы — по одному на строку, из файла на этой машине.
+# 3. Search: queries one per line from a file on this machine.
 scripts/on-host.sh yt search --from-file - --limit 5 < ~/itgraph-review/queries.txt
-scripts/on-host.sh yt quota                         # строка search
+scripts/on-host.sh yt quota                         # check search line
 scripts/on-host.sh yt search --from-file - < ~/itgraph-review/queries.txt
 scripts/on-host.sh yt search --type channel --from-file - < ~/itgraph-review/queries.txt
 scripts/on-host.sh yt search-candidates
 
-# 4. Кандидаты — примерно сотня на весь раунд, из нескольких очередей.
+# 4. Candidates — around a hundred per round across queues.
 scripts/on-host.sh yt featured-candidates --add --top 30
 scripts/on-host.sh yt mention-candidates --add --top 30
 scripts/on-host.sh yt search-candidates --add --top 40
-scripts/on-host.sh yt refresh                       # их данные
+scripts/on-host.sh yt refresh                       # fetch their API data
 scripts/on-host.sh yt review-export > ~/itgraph-review/round.review.tsv
-# разметка; потом
+# review; then
 scripts/on-host.sh yt review-apply - < ~/itgraph-review/round.review.tsv
 rm ~/itgraph-review/round.review.tsv
 ```
 
-Новые сиды на следующую ночь проходит `yt backfill`: их описания и featured-списки дают кандидатов следующего раунда.
+New seeds are walked the next night by `yt backfill`: their descriptions and featured lists yield candidates for the next round.
 
-**Что сколько стоит.** Featured — единица на сид раз в 25 дней, из общего пула, внутри ночного refresh. `mention-lookup` — единица на хендл или старое имя и единица на 50 видео; первый прогон около 170 единиц, потом только то, что устарело и всё ещё нужно. Поиск — единица на страницу из 50 результатов, из своего пула в 90 вызовов в сутки, вне 10 000. Проход истории для новых сидов — 4,5–9 единиц на сид, за ночь.
+**What each costs.** Featured costs 1 unit per seed every 25 days, from the general pool inside overnight refresh. `mention-lookup` costs 1 unit per handle or legacy name and 1 unit per 50 videos; the first pass was ~170 units, and afterward only expired targets still referenced. Search costs 1 unit per page of 50 results from its dedicated 90-call/day pool outside the 10,000 quota. Upload backfill for new seeds costs 4.5–9 units per seed overnight.
 
-**Поиск.** Запросы — твои слова. Файл лежит у тебя, в репозиторий не обязателен, личных данных в нём нет. Пустые строки и строки, начинающиеся с `#`, пропускаются; больше комментариев нет, так что «C# tutorial» — это запрос. По умолчанию `--type video`: загрузки за последние `YOUTUBE_ANSWERS_FRESH_DAYS` (30 дней), значит, каждый найденный канал публикует сейчас, а оповещениям нужны свежие видео. `--type channel` находит каналы по их собственным данным, включая заброшенные. Язык — английский (`relevanceLanguage=en`). Читается только id канала каждого результата. Запрос того же типа, уже заданный в этом окне, пропускается бесплатно; `--force` задаёт его снова — для видео только с момента прошлого запуска. В первом раунде задай одни и те же запросы обоими типами и сравни выход: какой тип чаще даёт англоязычных сидов, тот и становится основным.
+**Search.** Queries are your own words. Keep the file locally; committing it is unnecessary, and it holds no personal data. Blank lines and `#`-prefixed lines are skipped; inline `#` comments are not parsed so `"C# tutorial"` stays a valid query. Default is `--type video`: uploads from the last `YOUTUBE_ANSWERS_FRESH_DAYS` (30 days), ensuring every discovered channel is currently active since alerts need fresh videos. `--type channel` matches channels by their own metadata, including abandoned ones. Language is English (`relevanceLanguage=en`). Only each result's channel ID is read. A query of the same type already run inside the window skips for free; `--force` re-runs it — for videos, only since the previous run. In round one, run the same queries with both types and compare yield: whichever type finds more English seeds becomes the primary mode.
 
-**Выход раунда.** После разметки запиши в `docs/PLAN.md`, «Rounds to 500», агрегаты: сколько каналов каждого источника в каждом статусе и с каким языком. Только числа — read-only SQL по `yt_channels`:
+**Round outcome.** After review, record the aggregates in `docs/PLAN.md`, "Rounds to 500": channel counts by source, status, and language. Numbers only — read-only SQL over `yt_channels`:
 
 ```sql
 BEGIN TRANSACTION READ ONLY;
@@ -1692,4 +1695,4 @@ FROM yt_channels GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
 ROLLBACK;
 ```
 
-**Никогда по расписанию.** Отчёты, их `--add`, lookup упоминаний и поиск — шаги раунда, которые человек читает. Поиск к тому же читает твой файл и тратит свой бакет. Тест манифестов проверяет, что ни один CronJob их не запускает. Единственная автоматическая часть — featured-списки внутри ночного `yt refresh`. В логах только id и счётчики: запросы поиска и хендлы туда не попадают.
+**Never scheduled.** The reports, their `--add` flags, mention lookups, and search are human-reviewed round steps; search also reads your query file and spends its own bucket. Manifest tests verify no CronJob runs them. The sole automatic part is featured lists inside overnight `yt refresh`. Logs record IDs and counts only: search queries and handles never enter logs.
