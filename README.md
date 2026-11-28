@@ -1,159 +1,162 @@
 # IT-media graph
-Аналитика айтишных телеграм-каналов: кто кого репостит, упоминает и комментирует.
 
-Проект собирает историю публичных IT-каналов в одну базу и строит по ней граф связей: ребро — это репост или упоминание одного канала другим. По графу считается то, ради чего всё затевалось: кто связывает разные сообщества, а кто варится в своём; кого репостят чаще всего; какие посты расходятся дальше остальных; на какие тусовки сцена делится и чем они друг от друга отличаются. Telegram и YouTube; остальные площадки — позже.
+*[Читать на русском](README.ru.md)*
 
-Сбор, разметка и реалтайм-оповещения доведены до команд и описаны; офлайн-аналитика — кластеризация, роли каналов, стиль письма — живёт отдельными скриптами в [`notebooks/`](notebooks/), которые считают по базе и складывают результат в xlsx, в интерактивную карту и в markdown-отчёты по отдельным каналам.
+Analytics over IT Telegram channels: who reposts, mentions, and comments on whom.
 
-**Что уже собрано** (на 21 ноября 2026): 597 телеграм-каналов и 892 канала YouTube в скоупе, 295 тысяч сообщений в сыром слое Telegram и 66 тысяч видео, 3,3 миллиона снимков счётчиков с 3 августа 2026.
+The project collects the history of public IT channels into a single database and builds a graph of connections from it: an edge is a repost or mention of one channel by another. From that graph come the metrics the project was built for: who bridges different communities and who stays within their own; who gets reposted the most; which posts travel the furthest; what clusters the scene splits into and how they differ from each other. Telegram and YouTube today; other platforms later.
 
-## Как устроено
+Collection, curation, and real-time alerts are wired up as CLI commands and documented; offline analytics — clustering, channel roles, writing style — live as standalone scripts in [`notebooks/`](notebooks/) that query the database and output xlsx workbooks, an interactive map, and per-channel markdown reports.
 
-- **Сбор идёт через MTProto (Telethon) от лица обычного аккаунта.** Bot API не умеет читать историю каналов, поэтому собирать ботом нечего — aiogram здесь есть, но только чтобы присылать оповещения оператору. Каналы читаются по username, вступать в них не нужно и вредно: массовые вступления — самый сильный сигнал бана.
-- **Сырой слой неизменяем.** Коллектор сохраняет payload как пришёл и ничего в нём не разбирает. Исключение одно: то, что называет человека — аккаунты пользователей, упоминания по id, подписи под постами, — убирается до записи, а записанное раньше один раз очистила миграция. Каналы остаются везде, где встречаются. Рёбра, метрики и всё остальное производное пересчитывается из него и переживает любую смену правил разбора — а перекачивать историю дорого и рискованно для аккаунта.
-- **Хранилище — Postgres**, схема меняется только миграцией Alembic. Графовой базы нет: рёбер немного, граф загружается в память (`networkx` для экспорта, `igraph` с `leidenalg` для кластеризации).
-- **Каналы размечает человек.** Что попадает в скоуп, а что нет, решается вручную и хранится в инвентаре; это единственные данные в проекте, которые нельзя восстановить пересчётом, поэтому они регулярно уезжают в проверяемые резервные копии.
-- **Личные данные в граф не попадают.** Инвентарь — только публично адресуемые каналы, id пользователей отбрасываются на границе разбора, дампы базы лежат вне репозитория.
+**Collected so far** (as of November 21, 2026): 597 Telegram channels and 892 YouTube channels in scope, 295k messages in the Telegram raw layer and 66k videos, and 3.3M metric snapshots since August 3, 2026.
 
-## Что где лежит
+## How it works
 
-| путь | что |
+- **Collection runs over MTProto (Telethon) from a regular user account.** The Bot API cannot read channel history, so there is nothing a bot can collect — aiogram is only here to send alerts to the operator. Channels are read by username without joining them: mass joining is the single strongest ban signal.
+- **The raw layer is immutable.** The collector stores each payload as received and parses nothing out of it. There is one exception: anything that names a person — user accounts, mentions by user ID, author signatures under posts — is stripped before writing, and earlier rows were scrubbed once by a migration. Channels stay wherever they appear. Edges, metrics, and everything else derived are recomputed from the raw layer and survive any change to parsing rules — re-fetching history is expensive and puts the account at risk.
+- **Storage is Postgres**, with schema changes managed solely through Alembic migrations. There is no graph database: the edge count is small, and the graph is loaded into memory (`networkx` for export, `igraph` with `leidenalg` for clustering).
+- **Channels are reviewed by a human.** What enters scope and what stays out is decided manually and stored in the inventory; this is the only data in the project that cannot be rebuilt by recomputing, so it is backed up regularly with read-back verification.
+- **Personal data never enters the graph.** The inventory holds only publicly addressable channels, user IDs are dropped at the parsing boundary, and database dumps live outside the repository.
+
+## Repository layout
+
+| path | contents |
 |---|---|
-| [`src/itgraph/`](src/itgraph/) | CLI-утилита `itgraph` — сбор и разметка базы каналов. Инструкции: [src/itgraph/README.md](src/itgraph/README.md), карта модулей: [src/itgraph/CLAUDE.md](src/itgraph/CLAUDE.md) |
-| [`docs/`](docs/) | документация: [`docs/PLAN.md`](docs/PLAN.md) — дорожная карта и разбор по фазам, [`docs/INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) — требования к инфраструктуре, общие для проектов |
-| [`notebooks/`](notebooks/) | аналитика: скрипты, строящие граф репостов, кластеризующие каналы и считающие, кого и что репостят больше всего |
-| `data/` | результаты аналитики. Таблицы, GEXF и отчёты по каналам в git не идут — в первых есть колонки разметки, а отчёт отправляется один раз и копия в репозитории только напрашивается уйти второй; карта кластеров идёт, в ней только seed-каналы и граф между ними |
-| [`deploy/`](deploy/) | Роль Ansible: поднимает сбор, бота и аналитику в неймспейсе k3s. [deploy/runbook.md](deploy/runbook.md) |
-| [`openspec/`](openspec/) | предложения изменений: инфраструктура сначала описывается, потом пишется |
-| [`tests/`](tests/) | тесты; сеть замокана, фикстуры анонимизированы |
+| [`src/itgraph/`](src/itgraph/) | the `itgraph` CLI — channel collection and curation. Instructions: [src/itgraph/README.md](src/itgraph/README.md), module map: [src/itgraph/CLAUDE.md](src/itgraph/CLAUDE.md) |
+| [`docs/`](docs/) | documentation: [`docs/PLAN.md`](docs/PLAN.md) — roadmap and phase breakdown, [`docs/INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) — shared infrastructure requirements |
+| [`notebooks/`](notebooks/) | analytics: scripts that build the repost graph, cluster channels, and compute who and what gets reposted the most |
+| `data/` | analytics outputs. Spreadsheets, GEXF files, and channel reports stay out of git — the spreadsheets include curation columns, and a report is sent once (keeping a copy in the repo would only invite sending it a second time); the cluster map is tracked, as it contains only seed channels and the graph between them |
+| [`deploy/`](deploy/) | Ansible role: runs the collector, bot, and analytics in a k3s namespace. [deploy/runbook.md](deploy/runbook.md) |
+| [`openspec/`](openspec/) | change proposals: infrastructure is specified before it is written |
+| [`tests/`](tests/) | tests; network calls are mocked, fixtures are anonymized |
 
-## Быстрый старт
+## Quick start
 
 ```bash
 uv sync
-cp .env.example .env          # заполнить TELEGRAM_API_ID и TELEGRAM_API_HASH
-docker compose up -d          # Postgres на порту 5433
-uv run alembic upgrade head   # накатить схему
-uv run itgraph login          # разовая авторизация в Telegram
+cp .env.example .env          # fill in TELEGRAM_API_ID and TELEGRAM_API_HASH
+docker compose up -d          # Postgres on port 5433
+uv run alembic upgrade head   # apply schema
+uv run itgraph login          # one-time Telegram authorization
 ```
 
-Дальше — [инструкции к CLI](src/itgraph/README.md): инвентарь каналов, разметка, сбор истории, построение графа. Порядок команд такой:
+Next — the [CLI instructions](src/itgraph/README.md): channel inventory, curation, history collection, building the graph. The command order is:
 
 ```bash
-uv run itgraph dump-dialogs   # импорт публичных подписок в инвентарь
+uv run itgraph dump-dialogs   # import public subscriptions into the inventory
 uv run itgraph mark @channel --seed --kind personal
-uv run itgraph backfill --since 2026-01-01   # выкачать историю в сырой слой
-uv run itgraph derive         # построить рёбра графа
+uv run itgraph backfill --since 2026-01-01   # fetch history into the raw layer
+uv run itgraph derive         # build graph edges
 ```
 
-## Оповещения
+## Alerts
 
-Поверх сбора работает бот, который присылает в Telegram то, что происходит прямо сейчас, — на обеих площадках. Два вида событий, и они отвечают на разные вопросы:
+Running on top of collection is a bot that sends what is happening right now to Telegram — across both platforms. There are two kinds of events, answering different questions:
 
-- **каскад репостов** — пост подхватили несколько независимых семей каналов;
-- **всплеск метрики** — просмотров, реакций, пересылок или комментариев у поста заметно больше, чем набирает пост такого же возраста на этом же канале.
+- **repost cascade** — a post was picked up by several independent channel families;
+- **metric spike** — a post has noticeably more views, reactions, forwards, or comments than a post of the same age on the same channel typically gets.
 
-Второе — не «много просмотров», а z-оценка: возраст поста и размер канала учтены отдельно, поэтому пост в 15 минут на канале в 3 тысячи подписчиков и пост в 8 часов на канале в 500 тысяч сравниваются честно. Порог по умолчанию — z 3.7 у Telegram и 3.0 у YouTube, один для всех метрик и всех каналов.
+The second is not "lots of views", it is a z-score: post age and channel size are accounted for separately, so a 15-minute-old post on a 3,000-subscriber channel and an 8-hour-old post on a 500,000-subscriber channel are compared fairly. The default threshold is z 3.7 for Telegram and 3.0 for YouTube, shared across all metrics and all channels.
 
-![Сообщение бота первого выпуска: пересылки поста заметно выше обычного для этого канала — метрика, оценка z, возраст поста, ссылка](images/bot_screenshot.png)
+![First-release bot message: post forwards noticeably above normal for this channel — metric, z-score, post age, link](images/bot_screenshot.png)
 
-Кнопок под оповещениями больше нет: оценку 👍/👎 убрали в ноябре 2026 — за три месяца ею воспользовались один раз, а порог и так обсуждают, перечитывая оповещения.
+There are no buttons under alerts anymore: the 👍/👎 rating was removed in November 2026 — over three months it was used once, and the threshold gets discussed by re-reading the alerts anyway.
 
 ```bash
-uv run itgraph watch        # копить снимки счётчиков, бесконечно
-uv run itgraph derive       # рёбра из сырого слоя
-uv run itgraph alerts       # каскады
-uv run itgraph baselines    # что для канала нормально; раз в сутки
-uv run itgraph score        # всплески
-uv run itgraph bot          # доставлять оператору
+uv run itgraph watch        # collect counter snapshots continuously
+uv run itgraph derive       # edges from the raw layer
+uv run itgraph alerts       # cascades
+uv run itgraph baselines    # what is normal for a channel; once a day
+uv run itgraph score        # spikes
+uv run itgraph bot          # deliver to the operator
 ```
 
-Сбор — единственная часть, которой нужен MTProto-сеанс; всё остальное читает базу. Бот ходит через Bot API, живёт отдельным процессом и под отдельной ролью в Postgres, которой даны только таблицы того, что он доставляет и ведёт: оповещения, списки недели, карточки растущих каналов. Токен вполне может оказаться на чужой машине, и роль — это то, что ограничивает ущерб.
+Collection is the only part that needs an MTProto session; everything else reads the database. The bot talks over the Bot API, runs as a separate process, and connects under its own Postgres role granted only the tables for what it delivers and maintains: alerts, weekly lists, and rising-channel cards. A bot token can easily end up on someone else's machine, and the role is what limits the damage.
 
-Подробности — в [инструкциях к CLI](src/itgraph/README.md); развёртывание — в [`deploy/runbook.md`](deploy/runbook.md).
+Details are in the [CLI instructions](src/itgraph/README.md); deployment is in [`deploy/runbook.md`](deploy/runbook.md).
 
-## Аналитика
+## Analytics
 
-Скрипты в `notebooks/` — это не часть пакета: они не покрыты тестами и не описаны спекой. Их запускают, смотрят на результат, правят константы в начале файла и запускают снова. Каждый начинается с подробного docstring о том, что именно он считает и чего сознательно не делает.
+The scripts in `notebooks/` are not part of the package: they have no test coverage and no spec. You run them, look at the output, tweak the constants at the top of the file, and run them again. Each begins with a detailed docstring explaining what it computes and what it deliberately leaves out.
 
 ```bash
 uv sync --group data
 uv run notebooks/export_graph.py
 ```
 
-| скрипт | что делает |
+| script | what it does |
 |---|---|
-| [`export_graph.py`](notebooks/export_graph.py) | подграф seed → seed в GEXF для Gephi |
-| [`channel_scorecard.py`](notebooks/channel_scorecard.py) | одна строка на seed-канал: объём, разнообразие связей, вовлечённость |
-| [`cited_posts.py`](notebooks/cited_posts.py) | посты, которые репостнули больше двух семей каналов |
-| [`anomalous_posts.py`](notebooks/anomalous_posts.py) | посты, обошедшие обычные показатели своего канала |
-| [`channel_style.py`](notebooks/channel_style.py) | как канал пишет: длина, код, ссылки, эмодзи; оценки глубины и занудства |
-| [`clusters.py`](notebooks/clusters.py) | кластеры каналов по связям: три листа — каналы, кластеры, мосты — и GEXF |
-| [`cluster_map.py`](notebooks/cluster_map.py) | те же кластеры интерактивной картой в одном HTML-файле |
-| [`channel_report.py`](notebooks/channel_report.py) | отчёт по одному каналу в markdown — то, что можно отдать его автору |
+| [`export_graph.py`](notebooks/export_graph.py) | seed → seed subgraph in GEXF for Gephi |
+| [`channel_scorecard.py`](notebooks/channel_scorecard.py) | one row per seed channel: volume, link diversity, engagement |
+| [`cited_posts.py`](notebooks/cited_posts.py) | posts reposted by more than two channel families |
+| [`anomalous_posts.py`](notebooks/anomalous_posts.py) | posts that outperformed their own channel's usual numbers |
+| [`channel_style.py`](notebooks/channel_style.py) | how a channel writes: length, code, links, emoji; depth and dryness scores |
+| [`clusters.py`](notebooks/clusters.py) | channel clusters from links: three sheets — channels, clusters, bridges — and GEXF |
+| [`cluster_map.py`](notebooks/cluster_map.py) | the same clusters as an interactive map in a single HTML file |
+| [`channel_report.py`](notebooks/channel_report.py) | a single-channel markdown report — something you can hand back to its author |
 
-Результат — файлы в `data/`. Общее для всех: рёбра внутри одной семьи аффилированных каналов отбрасываются (автор репостит сам себя, и без вычитания он занимает верх любого рейтинга), а метрики поста — это один снимок, снятый в момент сбора, поэтому свежие посты в подсчёты не идут.
+Outputs go to `data/`. Shared across all scripts: edges within a single family of affiliated channels are dropped (an author reposts themselves, and without subtracting those they top every ranking), and post metrics are a single snapshot taken at collection time, so fresh posts are excluded from counts.
 
-### Кластеры
+### Clusters
 
-Сцена делится не по одной оси, и оси спорят между собой — это не помеха, а самый содержательный кусок результата.
+The scene does not split along a single axis, and the axes argue with each other — that is not noise, it is the most informative part of the result.
 
-**Связи.** Leiden по неориентированному графу репостов *и* упоминаний. Одних репостов не хватает: только 279 каналов из 544 репостят хоть один другой seed-канал, то есть половина инвентаря осталась бы без кластера из-за отсутствия ребра, а не тусовки. С упоминаниями в графе 470 связанных каналов и порядка полутора десятков кластеров — точное число плавает от запуска к запуску, потому что коллектор работает непрерывно и граф растёт под ногами.
+**Connections.** Leiden clustering over the undirected graph of reposts *and* mentions. Reposts alone are not enough: only 279 of 544 channels repost even a single other seed channel, so half the inventory would be left without a cluster for lack of an edge rather than lack of a community. With mentions, the graph has 470 connected channels and around fifteen clusters — the exact count shifts from run to run because the collector runs continuously and the graph grows underneath.
 
-**Стиль.** Глубина и занудство — обычные агрегаты по уже собранному тексту, без всякого ML: медианная длина поста расходится в 14 раз между 5-м и 95-м перцентилем, и это разделяет эссеистов и мем-каналы резче, чем что-либо ещё. Обе оценки — среднее робастных z по колонкам, которые лежат в той же таблице, так что любую можно разобрать обратно на числа.
+**Style.** Depth and dryness are plain aggregates over the text already collected, with no ML: median post length varies 14x between the 5th and 95th percentiles, separating essayists from meme channels more sharply than anything else. Both scores are averages of robust z-scores over columns stored in the same sheet, so any score can be broken back down into its numbers.
 
-**Расхождение.** У каждого канала считается, какая доля его репостов и какая доля упоминаний остаётся внутри собственного кластера. Разрыв между ними и есть содержательный результат: например, кластер вакансий держит 0.96 по упоминаниям против 0.37 по репостам — джоб-фиды ссылаются друг на друга постоянно, а репостят со стороны.
+**Divergence.** For each channel, the scripts compute what share of its reposts and what share of its mentions stay inside its own cluster. The gap between the two is the substantive finding: for example, the jobs cluster holds 0.96 on mentions versus 0.37 on reposts — job feeds link to each other constantly while reposting from outside.
 
-Две вещи, которые стоит прочитать до того, как поверить метке. **Разрешение — это выбор, а не измерение**: 12 кластеров при 0.8, 31 при 3.0; по умолчанию 1.6, где стоканальный ком в середине распадается. И у каждого канала есть колонка `stability` — доля из 50 прогонов Leiden с разными сидами, в которых канал попал к тем же соседям. Сейчас у 204 каналов она ниже 0.80; это не брак, а граница между тусовками, но membership по таким каналам цитировать нельзя.
+Two things worth reading before trusting a label. **Resolution is a choice, not a measurement**: 12 clusters at 0.8, 31 at 3.0; the default is 1.6, where the hundred-channel lump in the middle breaks apart. And each channel has a `stability` column — the fraction of 50 Leiden runs with different seeds in which it landed with the same neighbors. Currently 204 channels are below 0.80; that is not a defect, it is the border between communities, though cluster membership for those channels cannot be cited.
 
-![Карта кластеров: граф из 470 каналов, кластеры разнесены в пространстве и подписаны, справа список кластеров с названиями](images/cluster_map.png)
+![Cluster map: graph of 470 channels, clusters spaced apart and labeled, list of named clusters on the right](images/cluster_map.png)
 
-Карта — один самодостаточный HTML-файл: ни CDN, ни шрифтов, ни запросов наружу. Зум, панорама, поиск, изоляция кластера по клику и четыре режима раскраски — по кластеру, глубине, занудству и устойчивости.
+The map is a single self-contained HTML file: no CDN, no fonts, no outbound requests. Zoom, pan, search, click-to-isolate a cluster, and four coloring modes — by cluster, depth, dryness, and stability.
 
-У каждого кластера свой цвет, сколько бы их ни было. Палитра не хранится, а генерируется под конкретный запуск: равномерно разнесённые тона OKLCH по нескольким уровням светлоты, отдельно под светлый и тёмный фон. Хранить список нельзя — число кластеров плавает вместе с графом, и захардкоженный список оказывался коротким уже дважды, причём молча: лишний кластер красился серым, а серый на этой карте означает «кластера нет». Гарантии, которые проверены от 12 до 22 кластеров: каждый цвет внутри своей полосы светлоты и каждый выше порога насыщенности — то есть ни один не уедет в серый.
+Every cluster gets its own color, however many there are. The palette is not stored, it is generated for the specific run: evenly spaced OKLCH hues across several lightness bands, separately for light and dark backgrounds. A stored list cannot work — the cluster count shifts with the graph, and a hardcoded list already ran short twice, failing silently: the extra cluster got painted grey, and grey on this map means "no cluster". Guarantees verified from 12 to 22 clusters: every color stays inside its lightness band and above the chroma floor — meaning none will drift into grey.
 
-Чего гарантировать нельзя — что все цвета различимы попарно. Это арифметика: чем больше тонов делят круг, тем ближе соседние. На пятнадцати кластерах худшая пара даёт ΔE 9.3 на светлом фоне при пороге 15, а под дальтонизмом 0.9 при цели 8. Поэтому цвет делает картинку читаемой с одного взгляда, но ничего не решает в одиночку: кластеры разнесены в пространстве, названы в легенде, названы в подсказке и изолируются кликом.
+What cannot be guaranteed is pairwise distinguishability across all colors. That is arithmetic: the more hues divide the circle, the closer neighbors sit. At fifteen clusters the worst pair yields ΔE 9.3 on a light background against a threshold of 15, and 0.9 under color vision deficiency against a target of 8. So color makes the picture readable at a glance, without carrying anything alone: clusters are separated in space, named in the legend, named in tooltips, and isolated on click.
 
-Названия кластерам даёт отношение частот по леммам из заголовков и описаний каналов: термин, частый здесь и редкий у всех остальных. Именно леммы, а не словоформы, — иначе «вакансия», «вакансии» и «вакансий» делят вес на три и поодиночке выглядят шумом.
+Cluster labels come from the frequency ratio of lemmas in channel titles and descriptions: terms frequent here and rare everywhere else. Lemmas specifically, rather than inflected forms — otherwise "вакансия", "вакансии", and "вакансий" (Russian inflections of "vacancy") split their weight three ways and look like noise individually.
 
-### Отчёт по каналу
+### Channel report
 
 ```bash
 uv run notebooks/channel_report.py opensource_findings
 uv run notebooks/channel_report.py opensource_findings --lang ru
 ```
 
-Единственный скрипт, результат которого уходит наружу: markdown по одному каналу, который можно отдать его автору — аффилированные с ним каналы, охват, стиль письма, положение в графе, кто его репостит, какие посты разошлись дальше остальных и что на нём поймал бот оповещений. Числа берутся из уже посчитанных таблиц, из базы — только то, чего нет ни в одном листе: контрагенты, семья и алерты. Несколько имён в аргументах дают один файл: каналы одного автора и считаются как один голос.
+The only script whose output goes outside: a markdown report on a single channel that you can hand back to its author — their affiliated channels, reach, writing style, position in the graph, who reposts them, which posts traveled the furthest, and what the alert bot caught on it. Numbers come from the already-computed sheets, and from the database only what lives in no sheet: counterparts, family, and alerts. Passing multiple names in arguments produces a single file: channels of one author are treated as one voice.
 
-Секция бота начинается с окна наблюдения, и это не вежливость. Пустая таблица под заголовком про всплески читается как «на этом канале ничего не всплескивает», а при наблюдении, начатом несколько дней назад, это просто неправда — поэтому сначала сообщается, с какой даты и по скольким постам бот вообще смотрел, и только потом идёт таблица или признание, что порог никто не перешёл.
+The bot section opens with the observation window, and that is not politeness. An empty table under a heading about spikes reads as "this channel never spikes", whereas over a window started a few days ago that is simply untrue — so it first states the start date and how many posts the bot has actually watched, and only then shows the table or notes that nothing crossed the threshold.
 
-`--lang` (`en` по умолчанию, ещё `ru`) меняет язык самого отчёта и больше ничего: те же числа в том же порядке, но с русскими разделителями и порядковыми — `12 645`, `1,14%`, `97-й`. Язык входит в имя файла, а не затирает соседний: ответить автору на обоих — нормальное желание, а прогон, молча заменивший предыдущий, обнаружился бы уже после отправки. Переводы лежат по ключам, где оба языка стоят рядом, и скрипт отказывается работать, если хоть одна строка осталась без пары.
+`--lang` (`en` by default, also `ru`) changes the language of the report itself and nothing else: the same numbers in the same order, formatted with Russian separators and ordinals when set (`12 645`, `1,14%`, `97-й`). The language goes into the filename rather than overwriting the sibling file: replying to an author in both languages is natural, and a run that silently replaced the previous one would only be discovered after sending. Translations are keyed side by side, and the script refuses to run if even a single string lacks its pair.
 
-Отсюда и границы, которые скрипт держит сам, а не оставляет тому, кто копирует строки из xlsx. Названы только seed-каналы: то, на что канал ссылается сам, — это в основном ещё не разобранные кандидаты, то есть рабочее состояние пайплайна, поэтому исходящие ссылки идут счётчиком и никогда списком. Состав кластера не печатается: это десятки каналов инвентаря, и вместо ростера в отчёт идут размер, ключевые слова и преобладающий вид. Колонки разметки не читаются вообще, а канал не из seed получает отказ, а не страницу пустых клеток.
+Hence the boundaries the script enforces itself, rather than leaving to whoever copies rows out of xlsx. Only seed channels are named: what a channel points to itself is mostly unreviewed candidates — i.e., the pipeline's working state — so outgoing links appear as a count and never as a list. The cluster roster is not printed: that is dozens of inventory channels, so instead of a roster the report gives the cluster's size, keywords, and dominant kind. Curation columns are never read at all, and a non-seed channel is refused rather than given a page of blank cells.
 
-Исключение ровно одно — собственные каналы автора: подтверждённый член семьи называется независимо от статуса, потому что это канал самого получателя, возвращаемый ему же. При этом с ним не уезжает ничего о том, *как* пара была найдена: ни оценка, ни колонки признаков, ни заметка ревьюера. По той же логике из секции бота выкинуты вердикты оператора: какие оповещения он счёл полезными — это размеченные данные, на которых проект настраивает пороги, и говорят они о нём, а не о канале.
+There is exactly one exception — the author's own channels: a confirmed family member is named regardless of status, because it is the recipient's own channel being handed back to them. Even then, nothing travels with it about *how* the pair was found: no score, no feature columns, no reviewer note. By the same logic, operator verdicts are stripped from the bot section: which alerts the operator found useful is labeled data the project uses to tune thresholds, and it says something about the operator rather than the channel.
 
-Устойчивость кластера при этом вынесена в текст, а не в таблицу с перцентилем: она измеряет не канал, а то, насколько кластеризации можно верить на его счёт. Ниже 0.80 отчёт прямо говорит, что метку нельзя цитировать как принадлежность, — иначе первое, что случится с числом, это цитата в чужом канале.
+Cluster stability is put into the prose rather than the percentile table: it measures not the channel, but how much the clustering can be trusted for it. Below 0.80, the report states explicitly that the label cannot be cited as membership — otherwise the first thing that happens to the number is a quote in someone's channel.
 
-## Разработка
+## Development
 
 ```bash
-make validate      # lint + typecheck + test + ansible-lint — после каждого изменения кода
+make validate      # lint + typecheck + test + ansible-lint — after every code change
 make lint          # ruff check --fix + ruff format
 make typecheck     # mypy src/
 make test          # pytest
-make ansible-lint  # ansible-lint по deploy/
-make test-e2e      # роль на одноразовом кластере k3d, около четверти часа, отдельно от validate
+make ansible-lint  # ansible-lint over deploy/
+make test-e2e      # the role on a throwaway k3d cluster, ~15 min, outside validate
 ```
 
-- Python-окружением управляет **uv**: `uv run <cmd>`, зависимости через `uv add`. Ни `python`, ни `pip` напрямую.
-- Роль в `deploy/ansible/` обходится модулями самого ansible-core: ставить коллекции не нужно ни для развёртывания, ни для `make ansible-lint`.
-- Тесты **не ходят в сеть** — Telethon замокан, фикстуры синтетические. Работают на отдельных базах, чьи имена оканчиваются на `_test`; создаёт и удаляет их фикстура.
-- `make test` гоняет их в восемь процессов (`pytest-xdist`), по своей базе на воркер: `itgraph_gw0_test`, `itgraph_gw1_test` и так далее. Схема в каждой строится один раз за прогон, между тестами таблицы чистятся `TRUNCATE`. Прогон целиком — единицы минут; тесты раздаются воркерам по `--dist worksteal`, и почему так — написано у цели `test` в `Makefile`. Убитый прогон оставляет свои базы, следующий их подберёт: он удаляет перед тем, как создать. Читать упавший тест удобнее в один процесс — `make test WORKERS=0`.
-- Схема меняется только миграцией: `uv run alembic revision --autogenerate -m "..."`. Миграция проверяется на одноразовой базе, чьё имя оканчивается на `_test`, — на рабочей `alembic downgrade` заблокирован, потому что удаляет таблицы вместе с ручной разметкой.
-- В git не попадают `.env`, файлы сессии (`*.session` — это полный доступ к аккаунту) и любые дампы базы.
-- Планы и архитектурные решения — в [`docs/PLAN.md`](docs/PLAN.md) и [`openspec/`](openspec/); правила для агентов — в [`AGENTS.md`](AGENTS.md).
+- Python environment is managed by **uv**: `uv run <cmd>`, dependencies via `uv add`. Never bare `python` or `pip`.
+- The role in `deploy/ansible/` uses only ansible-core built-in modules: no collections need to be installed for deployment or `make ansible-lint`.
+- Tests **never hit the network** — Telethon is mocked, fixtures are synthetic. They run against separate databases whose names end in `_test`, created and dropped by a fixture.
+- `make test` runs across eight workers (`pytest-xdist`), one database per worker: `itgraph_gw0_test`, `itgraph_gw1_test`, and so on. Each builds the schema once per run, and tables are cleared with `TRUNCATE` between tests. A full run takes a few minutes; tests are dispatched with `--dist worksteal`, with the rationale documented at the `test` target in `Makefile`. A killed run leaves its databases behind, and the next run cleans them up by dropping before creating. Reading a failing test is easier in a single process — `make test WORKERS=0`.
+- Schema changes go strictly through migrations: `uv run alembic revision --autogenerate -m "..."`. Migrations are verified on a scratch database whose name ends in `_test` — `alembic downgrade` is blocked on the working database because it drops tables along with manual curation.
+- Never commit `.env`, session files (`*.session` — full account access), or any database dumps.
+- Roadmap and architecture decisions live in [`docs/PLAN.md`](docs/PLAN.md) and [`openspec/`](openspec/); agent rules live in [`AGENTS.md`](AGENTS.md).
 
-## Лицензия
+## License
 
-MIT, см. [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
