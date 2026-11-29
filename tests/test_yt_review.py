@@ -46,7 +46,7 @@ def test_the_header_says_what_may_be_written() -> None:
     assert "personal company media event education" in text
     assert "en ru other" in text
     assert "consumer_tech" in text and "other_scene" not in text
-    assert 'src/itgraph/README.md, "YouTube: разметка"' in text
+    assert 'src/itgraph/README.md, "YouTube: review"' in text
     assert "\t".join(COLUMNS) in text
 
 

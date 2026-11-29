@@ -51,7 +51,7 @@ EDITABLE = ("decision", "kind", "lang", "reason", "note")
 READ_ONLY = ("handle", "title", "subscribers", "declared", "link", "source")
 COLUMNS = ("channel_id", *EDITABLE, *READ_ONLY)
 
-GUIDE = 'src/itgraph/README.md, "YouTube: разметка"'
+GUIDE = 'src/itgraph/README.md, "YouTube: review"'
 
 _EXPORTED = "# exported: "
 _CHANNEL_ID = re.compile(r"^UC[0-9A-Za-z_-]{22}$")

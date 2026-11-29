@@ -148,7 +148,7 @@
       ansible.builtin.fail:
         msg: >-
           The database did not come up in {{ itgraph_rollout_timeout }} seconds, and this run does not put it
-          back. Until it answers, a run stops at reading its state: deploy/runbook.md, «База не поднялась».
+          back. Until it answers, a run stops at reading its state: deploy/runbook.md, "The database did not come up".
       when: __itgraph_database_rolled.rc != 0
 
     - name: Set the owner's password

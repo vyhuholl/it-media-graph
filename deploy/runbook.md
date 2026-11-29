@@ -1,221 +1,221 @@
-# Развёртывание
+# Deployment
 
-Роль Ansible `deploy/ansible/itgraph` поднимает сбор, бота и аналитику в неймспейсе k3s и обновляет их там же. Всё, что зависит от того, где она работает (хост, неймспейс, адреса, секреты), приходит входами из инфраструктурного репозитория, который владеет хостом. Здесь нет ни адресов, ни инвентаря, ни vault.
+The Ansible role `deploy/ansible/itgraph` deploys and updates collection, the bot, and analytics in a k3s namespace. Everything specific to where it runs (host, namespace, addresses, secrets) comes as inputs from the infrastructure repository that owns the host. No addresses, inventory, or vault live here.
 
-Везде ниже `ХОСТ` и `ВЫ` подставляются свои: заходить на хост можно только под своей учётной записью с sudo.
+Everywhere below, substitute your own `HOST` and `YOU`: host access requires your own account with sudo.
 
-## Что где работает
+## What runs where
 
-| Объект | Что это |
+| Object | What it is |
 |---|---|
-| `itgraph-postgres` | Postgres 16 под uid 999, корень только для чтения, данные на томе `itgraph-database` |
-| `itgraph-postgres-access` | второй Service к той же базе, на фиксированном адресе, куда приходит SSH-туннель оператора |
-| `itgraph-console` | ConfigMap с тремя манифестами Job — по одному на каждый вызов `scripts/on-host.sh`, кроме `embed`, который идёт из своего CronJob: команда оператора работает в неймспейсе, в развёрнутом образе; Job удаляется по конце команды |
-| `itgraph-watch` | коллектор, `Recreate`: два опрашивателя на одну сессию недопустимы |
-| `itgraph-bot` | бот, тоже `Recreate`, к прокси не подключён и не может |
-| `itgraph-proxy` | xray: единственный SOCKS-вход и единственный исход. Без `freedom` и без маршрутизации: недоступный выход рвёт соединение, а не уходит с адреса хоста |
-| `itgraph-metrics` | отдаёт серии для общего мониторинга на порту 9090, из того, что уже записано в базе |
-| `itgraph-detect` | каждые 15 минут: `derive`, `alerts`, а рядом `score` и `apply-reviews` — решения, нажатые в боте, обеих платформ |
-| `itgraph-baselines` | раз в сутки |
-| `itgraph-embed` | раз в сутки, в 04:00: тексты обеих платформ становятся векторами для смыслового поиска. Модель едет в образе, поэтому ничего не качает и ходит только в базу — в любом окружении; первый запуск на базе — бэкфилл, прерванный продолжится следующим, пропущенный догоняется в тот же день |
-| `itgraph-backup` | раз в четыре часа: что сдавать, решают интервалы; на прогон без работы уходит четыре секунды, зато неудачная загрузка догоняется за часы |
-| `itgraph-yt-watch`, `itgraph-yt-refresh`, `itgraph-yt-backfill` | только там, где есть ключ YouTube |
-| `itgraph-yt-lookup` | раз в сутки, в 06:00, после `yt refresh`, и тоже только там, где есть ключ: разрешает имена, на которые ссылаются посты телеграм-сидов и описания видео, — обе очереди, каждая в своём дневном пределе запросов. Печатает только счётчики |
-| `itgraph-yt-score` | каждые 15 минут, через шесть минут после прохода `yt watch`: скоринг видео YouTube. Ключ ему не нужен, ходит только в базу, поэтому работает в любом окружении, тестовом тоже |
-| `itgraph-yt-baselines` | раз в сутки, в 05:30, после `yt refresh`: базовые линии YouTube. Как и скоринг, без ключа и в любом окружении |
-| `itgraph-yt-weekly` | по понедельникам в 10:00: список недели по каждому языку для бота. Без ключа и в любом окружении; пропущенный запуск догоняется в течение шести дней |
-| `itgraph-weekly` | по понедельникам в 10:00: список недели Telegram для бота. Без сессии и ключей, ходит только в базу, в любом окружении; пропущенный запуск догоняется в течение шести дней |
-| `itgraph-offer` | каждый день в 11:00: отбор растущих каналов Telegram, которые бот пришлёт карточками на разбор. Без сессии и ключей, ходит только в базу, в любом окружении; пропущенный запуск догоняется в тот же день. Печатает только числа |
-| `itgraph-yt-offer` | каждый день в 11:00, рядом с `itgraph-offer`: отбор растущих каналов YouTube — на них за окно сослались несколько семей, — которые бот пришлёт карточками в темы чата YouTube. Ранжирует по собранному, поэтому работает в любом окружении; там, где задан ключ YouTube, докупает payload предложенных каналов одним вызовом — чтобы карточки первого дня были с названиями, — и ходит в интернет, тестовое окружение без ключа ничего не спрашивает. Без сессии; пропущенный запуск догоняется в тот же день. Печатает только числа |
+| `itgraph-postgres` | Postgres 16 running as uid 999, read-only root filesystem, data on volume `itgraph-database` |
+| `itgraph-postgres-access` | second Service for the same database on a fixed address where the operator's SSH tunnel terminates |
+| `itgraph-console` | ConfigMap holding three Job manifests — one for each `scripts/on-host.sh` invocation mode, except `embed` which runs from its own CronJob: operator commands run inside the namespace in the deployed image; each Job is deleted when done |
+| `itgraph-watch` | collector, `Recreate`: two pollers on one session are forbidden |
+| `itgraph-bot` | bot, also `Recreate`; not connected to the proxy and cannot be |
+| `itgraph-proxy` | xray: single SOCKS input and single outbound. No `freedom` outbound and no routing fallback: an unreachable exit drops the connection rather than leaking the host IP |
+| `itgraph-metrics` | serves series for shared monitoring on port 9090 from what is already in the database |
+| `itgraph-detect` | every 15 minutes: `derive`, `alerts`, plus `score` and `apply-reviews` — bot button decisions for both platforms |
+| `itgraph-baselines` | once a day |
+| `itgraph-embed` | once a day at 04:00: embeds texts from both platforms into vectors for semantic search. The model ships inside the image, so it downloads nothing and touches only the database — in every environment; the first run on a database backfills, an interrupted run resumes on the next run, and a missed run catches up the same day |
+| `itgraph-backup` | every four hours: dump intervals decide what is due; a no-op run takes four seconds while a failed upload retries within hours |
+| `itgraph-yt-watch`, `itgraph-yt-refresh`, `itgraph-yt-backfill` | only where a YouTube API key is configured |
+| `itgraph-yt-lookup` | once a day at 06:00 after `yt refresh`, also only where a key is configured: resolves names referenced in Telegram seed posts and video descriptions — both queues, each within its daily request cap. Prints counts only |
+| `itgraph-yt-score` | every 15 minutes, six minutes after `yt watch`: YouTube video scoring. Needs no API key, reads only the database, so it runs in every environment including test |
+| `itgraph-yt-baselines` | once a day at 05:30 after `yt refresh`: YouTube baselines. Like scoring, keyless and runs in every environment |
+| `itgraph-yt-weekly` | Mondays at 10:00: per-language weekly list for the bot. Keyless and runs in every environment; missed runs catch up for six days |
+| `itgraph-weekly` | Mondays at 10:00: Telegram weekly list for the bot. Sessionless and keyless, database-only, runs in every environment; missed runs catch up for six days |
+| `itgraph-offer` | daily at 11:00: selects rising Telegram channels for the bot to send as review cards. Sessionless and keyless, database-only, runs in every environment; missed runs catch up the same day. Prints counts only |
+| `itgraph-yt-offer` | daily at 11:00 alongside `itgraph-offer`: selects rising YouTube channels referenced by multiple families in the window for the bot to send as cards to YouTube alert topics. Ranks from stored data so it runs in every environment; where a YouTube key is set, fetches payloads for offered channels in one call so day-one cards carry titles (making one external request), while test environments without a key ask nothing. Sessionless; missed runs catch up the same day. Prints counts only |
 
-Каждая нагрузка получает только свои секреты. Исходящий трафик запрещён, кроме того, что нагрузке нужно: у коллектора это DNS, база и прокси и больше ничего.
+Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else.
 
-В неймспейсе действует стандарт `restricted`, все контейнеры с корнем только для чтения.
+The namespace enforces the `restricted` pod security standard; all containers run with a read-only root filesystem.
 
-## Релиз
+## Release
 
-Релиз это тег `vX.Y.Z` на коммите из `master`. `release.yml` гоняет тесты и проверки роли, ждёт образ, который `image.yml` собрал для этого коммита, ставит на него тег версии по дайджесту, без пересборки, и публикует архив роли с `SHA256SUMS`. Ничего при этом не разворачивается.
+A release is a `vX.Y.Z` tag on a commit from `master`. `release.yml` runs tests and role checks, waits for the image `image.yml` built for that commit, tags it with the version by digest without rebuilding, and publishes the role archive with `SHA256SUMS`. Nothing deploys automatically.
 
 ```bash
 git push origin master
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-Опубликованный релиз не меняется, так что неудачный стоит номера версии.
+A published release is immutable, so a bad release costs a version number.
 
-Перед тегом стоит прогнать `make test-e2e`: роль на одноразовом кластере k3d, с полной проверкой восстановления и перехода со старого пути. Нужны Docker и k3d, занимает около четверти часа, в `make validate` не входит.
+Before tagging, run `make test-e2e`: the role on a throwaway k3d cluster with full restore verification and legacy-path migration. Requires Docker and k3d, takes around fifteen minutes, and sits outside `make validate`.
 
-## Развёртывание
+## Deploying
 
-Разворачивает оператор, запуская основной плейбук инфраструктурного репозитория с закреплённым релизом: сначала в тестовом окружении, потом в продакшене, и только то, что уже прошло тест. Роль:
+The operator deploys by running the infrastructure repository's main playbook at a pinned release: test environment first, then production, and only after passing test. The role:
 
-1. проверяет входы, до того как что-либо изменится;
-2. берёт блокировку неймспейса: второй запуск ждёт, а блокировку старше часа считает оставшейся от упавшего запуска;
-3. читает состояние базы. Если каналы есть, а колонки ссылаются на несуществующие типы, или если состояние прочитать не удалось, останавливается, ничего не тронув;
-4. если меняется под базы, схема отстаёт или сменился пароль владельца базы, останавливает тех, кто пишет: приостанавливает CronJob'ы, ждёт конца запущенных заданий, гасит коллектора и бота;
-5. применяет объекты, проверяет выход, поднимает базу, мигрирует, поднимает нагрузки и наблюдает за ними минуту;
-6. последним ставит метку `restricted` и пишет отчёт.
+1. validates inputs before changing anything;
+2. takes a namespace lock: a second run waits, and a lock older than an hour is treated as left behind by a crashed run;
+3. inspects database state. If channels exist while columns reference nonexistent types, or if state cannot be read, it halts without touching anything;
+4. if the database pod changes, the schema lags behind, or the database owner password changed, stops writers: suspends CronJobs, waits for running jobs to finish, scales down the collector and bot;
+5. applies manifests, checks egress, brings up the database, migrates, starts workloads, and watches them settle for a minute;
+6. last, applies the `restricted` label and writes the report.
 
-Роль никогда не восстанавливает данные, не пишет сессию Telegram и не удаляет тома. Что исчезло из шаблонов, удаляется поимённо.
+The role never restores data, never writes a Telegram session, and never deletes volumes. Objects removed from templates are deleted by name.
 
-Проверить, что изменится, ничего не меняя: `--check --diff`.
+Preview what would change without changing anything: `--check --diff`.
 
-## Если запуск не дошёл до конца
+## If a run does not finish
 
-CronJob'ы роль возвращает как были в любом случае. Коллектор и бот остаются остановленными до следующего запуска, и он их поднимает: роль узнаёт свою остановку по аннотации `itgraph/stopped-by-run`.
+The role always restores CronJobs to their previous suspend state. The collector and bot remain stopped until the next run, which brings them back up: the role recognizes its own stop via the `itgraph/stopped-by-run` annotation.
 
-Запуск, убитый целиком, оставляет ещё и блокировку с приостановленными расписаниями:
-
-```bash
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph delete lease itgraph-deploy'
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph get cronjobs'
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph patch cronjob ИМЯ --type=merge -p "{\"spec\": {\"suspend\": false}}"'
-```
-
-Если коллектора остановили руками (`scripts/on-host.sh --loop stop`), роль откажется работать и скажет об этом: сначала закончите команду и запустите его сами.
-
-Нагрузка, которой этот запуск дал новый шаблон и которая не поднялась, откатывается на предыдущий. Нагрузку, которую запуск только остановил и поднял снова, он не откатывает: откат увёл бы её на шаблон старше того, что работал.
-
-### База не поднялась
-
-Базу запуск назад не откатывает: откат StatefulSet не заменяет застрявший под, а причину сначала должен прочитать человек. Запуск упадёт и скажет об этом, коллектор и бот останутся остановленными, а следующий запуск, пока база не отвечает, остановится на чтении её состояния. Руками:
+A run killed outright also leaves behind the lock and suspended schedules:
 
 ```bash
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph logs statefulset/itgraph-postgres --tail=50'
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph rollout undo statefulset/itgraph-postgres'
-ssh ВЫ@ХОСТ 'sudo k3s kubectl -n itgraph delete pod itgraph-postgres-0'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph delete lease itgraph-deploy'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph get cronjobs'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph patch cronjob NAME --type=merge -p "{\"spec\": {\"suspend\": false}}"'
 ```
 
-Если в неймспейсе уже стоит метка `restricted`, а прежний шаблон под неё не подходит, под не будет допущен: тогда сначала снимите метку. Данные на томе при этом не меняются. Когда база ответит, запустите роль снова, с прежним закреплённым релизом или с исправленным.
+If the collector was stopped manually (`scripts/on-host.sh --loop stop`), the role refuses to proceed and says so: finish your command and start it yourself first.
 
-## База через туннель
+A workload given a new template by this run that fails to come up is rolled back to its previous template. A workload that the run merely stopped and restarted is not rolled back: rolling back would send it to a template older than the one that had been running.
+
+### The database did not come up
+
+The run does not roll back the database: a StatefulSet undo leaves a stuck pod in place, and a human needs to read what is wrong first. The run fails and says so, the collector and bot remain stopped, and until the database responds, the next run stops at reading its state. Manually:
 
 ```bash
-ssh -N -L 5433:ФИКСИРОВАННЫЙ_АДРЕС:5432 ВЫ@ХОСТ
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph logs statefulset/itgraph-postgres --tail=50'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph rollout undo statefulset/itgraph-postgres'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph delete pod itgraph-postgres-0'
 ```
 
-Дальше подключаетесь к `localhost:5433` как к обычной базе, например из DBeaver. Порт базы в интернет не открыт.
+If the namespace already carries the `restricted` label and the previous template does not comply, the pod will be rejected: remove the label first. Data on the volume stays untouched. Once the database responds, re-run the role at the previous pinned release or a fixed one.
 
-**Смотреть базу — под ролью `itgraph_reader`.** Её пароль — вход роли `itgraph_reader_postgres_password`, его даёт инфраструктурный репозиторий; если вход пуст, роль войти не может. Она читает все таблицы и ничего не может изменить. Под `itgraph` подключайтесь, только когда нужно что-то поменять: это владелец всей базы, и для него действуют те же правила, что и везде — данные YouTube не покидают `yt_raw_*`, сырой слой неизменен.
+## Database over a tunnel
 
-Сессия читателя начинается с ограничений, и у каждого своя причина:
+```bash
+ssh -N -L 5433:FIXED_ADDRESS:5432 YOU@HOST
+```
 
-| Ограничение | Зачем |
+Then connect to `localhost:5433` like any database, e.g. from DBeaver. The database port is not exposed to the internet.
+
+**Browse the database as `itgraph_reader`.** Its password is the role input `itgraph_reader_postgres_password`, supplied by the infrastructure repository; if empty, the role cannot log in. It reads all tables and can modify nothing. Connect as `itgraph` only when something genuinely needs changing: that is the database owner, and the same rules apply as everywhere — YouTube data never leaves `yt_raw_*`, and the raw layer is immutable.
+
+A reader session starts with guardrails, each for its own reason:
+
+| Guardrail | Why |
 |---|---|
-| транзакции только для чтения | ловит случайную запись и не даёт создать временную таблицу |
-| `work_mem` 16 МБ | 6 ноября 2026 года запрос только на чтение исчерпал память пода, Postgres прошёл восстановление после сбоя, коллектор потерял сессию |
-| запрос не дольше 10 минут | обрывает запрос, забытый на ноутбуке |
-| открытая транзакция без дела не дольше 5 минут | открытая транзакция держит блокировку, и миграция при деплое ждёт её, а за миграцией встают все остальные запросы |
-| не больше 4 подключений | инструмент с пулом соединений не займёт все подключения базы |
+| read-only transactions | catches accidental writes and forbids creating temporary tables |
+| `work_mem` 16 MB | on November 6, 2026 a read-only query exhausted pod memory, Postgres went through crash recovery, and the collector lost its session |
+| 10-minute statement timeout | aborts a query left running on a laptop |
+| 5-minute idle-in-transaction timeout | an open transaction holds a lock that a deploy migration waits on, piling every other query behind the migration |
+| max 4 connections | prevents a pooled client from exhausting all database connections |
 
-Любую из настроек сессия может снять (`SET …`), и права от этого не меняются: запись всё равно отклоняется с `permission denied`. Не снимайте их без причины — они защищают production от случайностей, а не от вас.
+A session can override any setting (`SET …`) without changing permissions: writes still fail with `permission denied`. Do not override them without reason — they protect production from accidents, not from you.
 
-Чего не делать и под читателем:
+What not to do even as the reader:
 
-- Не запускать по всей большой таблице (`tg_raw_messages`, `tg_message_metrics`) рекурсивные CTE, обход `jsonb_each`/`jsonb_array_elements`, большие сортировки и агрегации: даже чтение может уронить базу по памяти. Форму данных смотреть на выборке `TABLESAMPLE BERNOULLI (2)` или меньше, точные числа считать через `count(*) FILTER (…)` и `jsonb_path_exists` — они идут потоком. Что-то тяжелее — в тихие часы коллектора, с 02:00 до 07:00 по Москве.
-- Не брать advisory-блокировки руками: на них держатся аренда сессии Telegram и замки проходов YouTube, и чужая блокировка остановит коллектор.
-- Агент, который смотрит базу вместе с вами, печатает из `yt_raw_*` только агрегаты — без названий, описаний, handle и ссылок.
+- Do not run recursive CTEs, full-table `jsonb_each`/`jsonb_array_elements` expansions, or large sorts and aggregations over large tables (`tg_raw_messages`, `tg_message_metrics`): even reads can OOM the database. Inspect payload shapes on a sample of `TABLESAMPLE BERNOULLI (2)` or smaller, and compute exact counts with `count(*) FILTER (…)` and `jsonb_path_exists` — those stream. Anything heavier belongs in collector quiet hours, 02:00–07:00 Moscow time.
+- Do not take advisory locks by hand: the Telegram session lease and YouTube pass locks rely on them, and a stray lock halts the collector.
+- An agent inspecting the database with you may print only aggregates from `yt_raw_*` — no titles, descriptions, handles, or links.
 
-Когда деплой меняет или убирает пароль читателя, он завершает все открытые сессии читателя, вместе с запросом, который в этот момент выполняется. После смены пароля переподключитесь с новым.
+When a deploy changes or clears the reader password, it terminates all open reader sessions along with any in-flight query. Reconnect with the new password afterward.
 
-## Команды руками
+## Manual commands
 
-`scripts/on-host.sh` запускает команду `itgraph` на хосте, stdin и stdout приходят сюда (`src/itgraph/README.md`, «Работа с хоста»). Адрес берётся из `ITGRAPH_SSH`:
+`scripts/on-host.sh` runs an `itgraph` command on the host with stdin and stdout wired back here (`src/itgraph/README.md`, "Running from the host"). The address comes from `ITGRAPH_SSH`:
 
 ```bash
-export ITGRAPH_SSH=ВЫ@ХОСТ
+export ITGRAPH_SSH=YOU@HOST
 scripts/on-host.sh yt channels
 ```
 
-На каждую команду создаётся свой Job из того, что роль оставила в неймспейсе, поэтому команда выполняет развёрнутый образ, а две команды друг другу не мешают. Job удаляется, когда команда заканчивается. Если связь оборвалась, он доспит своё и исчезнет сам.
+Each command gets its own Job from what the role left in the namespace, so it executes the deployed image and two commands do not collide. The Job is deleted when the command finishes. If the connection drops, it finishes or times out on its own and disappears.
 
-`--session` даёт поду сессию, учётные данные Telegram и путь к прокси; интернета у него при этом нет. `--backups` монтирует дампы.
+`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps.
 
-Job живёт не дольше четырёх часов: команда, которая не уложилась, обрывается. `backfill` при повторном запуске продолжит с того же места.
+Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
-## Сессия Telegram
+## Telegram session
 
-**Сессия это полный доступ к аккаунту.** Других копий быть не должно, и в тестовое окружение она не попадает никогда: один аккаунт с другого адреса — это то, что `docs/PLAN.md` называет поводом для бана, а блокировка сессии живёт в базе и окружения между собой не видит.
+**The session is full account access.** No duplicate copy may exist, and it never enters a test environment: the same account on another address is what `docs/PLAN.md` calls a ban trigger, while the session lease lives in the database and cannot see across environments.
 
-Роль сессию только проверяет: подом с томом только для чтения, не читая содержимого. Если сессии нет, роль остановится и не запустит коллектор.
+The role only checks the session: a pod with a read-only volume mount that does not read the file's contents. If the session is missing, the role stops and refuses to start the collector.
 
-Перенести сессию на другой хост можно только руками и только остановив коллектор там, откуда она уходит:
+Moving the session to another host can only be done manually, and only after stopping the collector where it leaves:
 
-1. `scripts/on-host.sh --loop stop` на старом хосте.
-2. Скопировать файл `itgraph.session` с тома `itgraph-session` на том же месте на новом хосте, владелец 3000:3000, права 0600.
-3. Сверить `sha256sum` с обеих сторон.
-4. Удалить все промежуточные копии.
-5. Запустить роль на новом хосте.
+1. `scripts/on-host.sh --loop stop` on the old host.
+2. Copy `itgraph.session` from the `itgraph-session` volume to the same place on the new host, owner 3000:3000, mode 0600.
+3. Compare `sha256sum` on both sides.
+4. Delete all intermediate copies.
+5. Run the role on the new host.
 
-**Не создавайте новую сессию через `itgraph login`.** У неё пустой кэш сущностей: все сиды будут пропущены за отсутствием кэшированного пира, а восстановление через `resolve` при паре сотен имён в сутки это трое суток остановленного сбора.
+**Do not create a new session with `itgraph login`.** A fresh session has an empty entity cache: every seed would be skipped for lack of a cached peer, and rebuilding the cache through `resolve` at a couple hundred names per day means three days of halted collection.
 
-## Чаты оповещений
+## Alert chats
 
-Бот пишет в один чат-форум, в три его топика: телеграмный — всё, что раньше уходило в отдельный чат Telegram, — и два ютубных, по языку канала: английский и русский. Каналы YouTube с языком `other` оповещений не получают.
+The bot posts into one forum chat across three topics: the Telegram topic — everything that previously went to a separate Telegram chat — and two YouTube topics by channel language: English and Russian. YouTube channels with language `other` receive no alerts.
 
-Завести чат:
+Setting up the chat:
 
-1. Создать супергруппу, включить в ней топики, создать три топика: «Telegram», для английских и для русских каналов. Существующий форум YouTube и становится единственным чатом; отдельный чат Telegram больше не нужен.
-2. Добавить бота обычным участником. Администратором его не делать: создавать, закрывать и удалять топики ему незачем, а утёкшему токену такие права дали бы всё это.
-3. В каждом топике отправить любое сообщение и скопировать на него ссылку: `https://t.me/c/<id>/<топик>/<сообщение>`. Id чата — это `-100<id>`, id топика — второе число.
-4. Передать роли четыре входа: `itgraph_alert_chat_id`, `itgraph_telegram_alert_topic`, `itgraph_youtube_alert_topic_en`, `itgraph_youtube_alert_topic_ru`. Чат и все три топика вместе и не нулевые, иначе роль откажется работать. Значения живут только в инвентаре на контроллере.
+1. Create a supergroup, enable topics in it, and create three topics: "Telegram", one for English channels, and one for Russian channels. The existing YouTube forum becomes the single chat; a separate Telegram chat is no longer needed.
+2. Add the bot as an ordinary member. Do not make it an admin: it has no reason to create, close, or delete topics, and a leaked token would otherwise grant all of those.
+3. Send any message in each topic and copy its link: `https://t.me/c/<id>/<topic>/<message>`. Chat ID is `-100<id>`; topic ID is the second number.
+4. Pass four inputs to the role: `itgraph_alert_chat_id`, `itgraph_telegram_alert_topic`, `itgraph_youtube_alert_topic_en`, `itgraph_youtube_alert_topic_ru`. The chat and all three topics must be set together and non-zero, or the role refuses to run. Values live only in the inventory on the controller.
 
-Каждую ночь, с началом тихих часов (02:00), бот закрывает день каждого топика сводкой: все оповещения, ушедшие в этот топик напрямую за минувший день, по записи на оповещение, по времени публикации. Пустой день проходит молча; сводка не считается в дневной лимит и не ждёт конца тихих часов.
+Every night at the start of quiet hours (02:00), the bot closes each topic's day with a summary: all alerts delivered directly to that topic over the past day, one entry per alert, ordered by publication time. Empty days pass silently; the summary does not count against the daily cap and does not wait for quiet hours to end.
 
-При старте бот спрашивает у Telegram чат. Если чата он не знает или чат — не форум, бот не запускается, и в логе названа настройка. Существование топика так не проверить: оповещение в удалённый или закрытый топик падает при отправке, копит попытки и поднимает `ItgraphAlertsFailing` с `platform="youtube"`. В другой топик или в General оно не уходит. Исправить топик во входе и запустить роль — меняется только бот.
+At startup, the bot queries Telegram for the chat. If it cannot resolve the chat or the chat is not a forum, the bot refuses to start and logs the setting name. Topic existence cannot be checked that way: an alert to a deleted or closed topic fails on send, accumulates attempts, and fires `ItgraphAlertsFailing` with `platform="youtube"`. It never falls back to another topic or General. Fix the topic input and run the role — only the bot updates.
 
-`/status` отвечает в том топике, где его спросили, и один ответ покрывает обе платформы.
+`/status` replies in whichever topic it was asked, and a single answer covers both platforms.
 
-У тестового окружения свои бот и чат с тремя топиками: восстановление проверяет доставку в каждый.
+The test environment has its own bot and three-topic chat: restore verifies delivery to each.
 
-## Тестовое окружение
+## Test environment
 
-`itgraph_telegram_collection: false`. Коллектор на нуле реплик, ключа YouTube и копий вне хоста нет, и роль откажется работать, если их дать; единственный выход прокси `blackhole`, который закрывает любое соединение. Вместо коллектора роль запускает один под с его спецификацией: он должен взять блокировку сессии, написать маршрут через прокси и завершиться с ошибкой, и всё это проверяется. Реальный MTProto, сессия и кэш сущностей здесь не проверяются, для них первая настоящая проверка это продакшен.
+`itgraph_telegram_collection: false`. The collector is at zero replicas, there is no YouTube key and no off-site backups, and the role refuses to run if given any of them; the sole egress is a `blackhole` proxy that closes every connection. In place of the collector, the role runs one pod with the collector's spec: it must acquire the session lease, log its proxy route, and exit non-zero, all of which is verified. Real MTProto, the session, and the entity cache are not exercised here; production is their first real check.
 
-## Восстановление
+## Restore
 
-Одной командой, в тестовом окружении, из инфраструктурного репозитория: последний полный дамп из `weekly/` или его копия из B2. Дампы перед миграцией (`premigration/`) остаются на хосте и в репетицию не входят: она доказывает, что поднимается недельный уровень, тот, что переживает потерю хоста. Точка входа `restore` роли начинается с тех же проверок входов, что и развертывание, и отказывается работать там, где идёт сбор, и без `itgraph_restore_allowed`.
+One command, in the test environment, from the infrastructure repository: the latest full dump from `weekly/` or its copy from B2. Pre-migration dumps (`premigration/`) stay on the host and are excluded from rehearsal: rehearsal proves that the weekly tier — the one surviving host loss — comes up cleanly. The role's `restore` entry point starts with the same input checks as deploy, and refuses to run where collection is active or without `itgraph_restore_allowed`.
 
-Она останавливает бота и расписания, заливает дамп, сверяет строки каждой таблицы с дампом, мигрирует, нейтрализует копию, читает результат обратно по настоящим строкам, поднимает бота и пробует настоящие записи: новый расчёт базовых линий, новый дамп, синтетическое оповещение через тестового бота в телеграмный топик его чата и по синтетическому оповещению о синтетическом видео в каждый ютубный топик. Синтетические видео удаляются в конце вместе со своими оповещениями. В тихие часы оповещение не доказать, и отчёт так и скажет. То же — если тихие часы наступят раньше, чем кончится ожидание доставки (до пяти минут на каждое): в 01:55 проба не начинается и ничего не поднимает, а отчёт называет, во сколько бот замолкает. Так же поступает и проверка опросов коллектора после деплоя. Тихие часы читаются, как их читает код: через полночь, если начало позже конца, и никаких, если границы равны.
+It stops the bot and schedules, loads the dump, verifies every table's row count against the dump, migrates, neutralises the copy, reads the result back across real rows, brings up the bot, and exercises real writes: a fresh baseline run, a fresh dump, a synthetic alert through the test bot to its chat's Telegram topic, and one synthetic alert about a synthetic video to each YouTube topic. Synthetic videos are deleted at the end along with their alerts. During quiet hours alert delivery cannot be proven, and the report says so. The same happens if quiet hours begin before delivery waiting finishes (up to five minutes each): at 01:55 the probe does not start or raise anything, and the report states when the bot goes quiet. Post-deploy collector poll verification behaves the same way. Quiet hours follow the code's logic: spanning midnight if start > end, and disabled if start == end.
 
-Людей из payload убирает миграция схемы, которую восстановление прогоняет до нейтрализации: в дампе, снятом до неё, они есть. Нейтрализация (`files/neutralise.sql`) убирает следы подписок оператора и его заметки и закрывает то, что могло бы действовать. Проверка после неё ищет людей по типу во всех payload. Если в дампе, снятом уже после миграции, кто-то нашёлся, восстановление падает: значит, коллектор пропустил новую форму, и этот человек есть и в продакшене. Если сбой случился раньше, чем нейтрализация закончилась, база очищается, чтобы ничего не осталось. Запуск, убитый целиком, очистку не выполнит: тогда запустите восстановление ещё раз и доведите до конца.
+A schema migration run before neutralisation strips people from payloads: dumps taken before that migration still contain them. Neutralisation (`files/neutralise.sql`) removes traces of the operator's subscriptions and notes and closes anything actionable. Verification afterward scans all payloads for people by type. If a dump taken after that migration still holds someone, restore fails: the collector missed a new shape, meaning that person exists in production too. If failure occurs before neutralisation finishes, the database is wiped so nothing remains. A run killed outright skips cleanup: in that case rerun restore to completion.
 
-**Что остаётся:** старые значения могут оставаться в сегментах WAL тестовой машины, пока те не перезапишутся. Добраться до них могут только те же два оператора, у которых и так есть доступ к продакшену.
+**What remains:** old values can persist in WAL segments on the test VM until overwritten. Only the same two operators who already have production access can reach them.
 
-Данные YouTube в копии есть: полные дампы содержат все таблицы YouTube. Неотправленные оповещения YouTube нейтрализация закрывает, как и телеграмные, и так же — неотправленные списки недели обеих платформ и записи их второго дыхания. Так же закрываются неотправленные карточки растущих каналов обеих платформ, а решения, нажатые в проде и ещё не применённые, помечаются неприменёнными: они применятся в проде, а не в копии. Маркер дневной сводки, пойманный дампом недоставленным, закрывается как отправленный: свой день продакшен закрыл бы сам, а копия молчит. Превью обоих списков на копии обязаны напечатать раздел второго дыхания, иначе восстановление падает.
+YouTube data is included in the copy: full dumps contain every YouTube table. Neutralisation closes unsent YouTube alerts just like Telegram ones, as well as unsent weekly lists on both platforms and their second-wind entries. Unsent rising-channel cards on both platforms are closed too, while decisions clicked in production and not yet applied are marked unapplied so they apply in production rather than in the copy. A daily summary marker caught unsent by the dump is closed as sent: production would have closed its own day while the copy stays quiet. Previews of both weekly lists on the copy must print the second-wind section, or restore fails.
 
-### Поверх продакшена, руками
+### Over production, manually
 
-Только когда уже понятно, что именно потеряно. Команды — в `src/itgraph/README.md`, «На хосте сбора»: остановить всех, кто пишет, потоком залить дамп из тома копий в под базы, снять приостановку, запустить коллектор и затем роль. Дамп — более новый из `weekly/full-LATEST.dump` и `premigration/premigration-LATEST.dump`, а после неудачной миграции именно второй: полный может быть старше на неделю. Роль проверит базу, домигрирует схему и поднимет всё остальное.
+Only once it is already clear what was lost. Commands are in `src/itgraph/README.md`, "On the collection host": stop all writers, stream the dump from the backup volume into the Postgres pod, unsuspend schedules, start the collector, then run the role. Pick whichever dump is newer between `weekly/full-LATEST.dump` and `premigration/premigration-LATEST.dump`, and after a failed migration specifically the second one: full may be up to a week older. The role checks database consistency, migrates the schema, and brings everything else up.
 
-## Мониторинг
+## Monitoring
 
-Серии описаны в `src/itgraph/README.md`, «Метрики для общего мониторинга». Правила и дашборд лежат в инфраструктурном репозитории. Оповещения о состоянии нагрузок идут общим ботом мониторинга; бот проекта говорит только о постах.
+Series are documented in `src/itgraph/README.md`, "Metrics for shared monitoring". Alert rules and the dashboard live in the infrastructure repository. Workload health alerts go to the shared monitoring bot; the project's own bot speaks only about posts.
 
-Если коллектор сломан, сработает `ItgraphCollectionStalled` (нет опроса полчаса вне тихих часов) и общие оповещения об упавшем контейнере.
+If the collector breaks, `ItgraphCollectionStalled` fires (no poll for 30 minutes outside quiet hours) alongside standard container-down alerts.
 
-Историю нового сида обходит сам коллектор, когда опросы не просрочены. `itgraph_telegram_seeds_awaiting_history` — сколько сидов этого ждут, `itgraph_telegram_oldest_awaiting_history_seconds` — сколько ждёт самый давний, считая с момента, когда его отметили сидом. Обычно обход занимает минуты, ночью стоит. Правило в инфраструктурном репозитории срабатывает на сутках ожидания. Чаще всего это значит, что сессия не знает канал (его нет в кэше): `itgraph channels --backfill` покажет `skipped` с причиной `no cached peer`. Канал, который ещё не резолвили, резолвит `itgraph resolve <tg_id>`. Если резолвили, а кэш потерян, — см. «Сессия Telegram». Коллектор пробует отложенный сид раз в час, так что после резолва обход начнётся сам. Если же сиды ждут, а в логе коллектора нет строк `walked …`, смотреть надо сам цикл.
+A new seed's history is walked by the collector itself when no polls are overdue. `itgraph_telegram_seeds_awaiting_history` is how many seeds are waiting, and `itgraph_telegram_oldest_awaiting_history_seconds` is how long the oldest has waited since being marked seed. Usually a walk takes minutes and pauses overnight. The rule in the infrastructure repository fires after 24 hours of waiting. Most often that means the session does not know the channel (missing from cache): `itgraph channels --backfill` shows `skipped` with reason `no cached peer`. An unresolved channel is resolved with `itgraph resolve <tg_id>`. If resolved before and the cache was lost, see "Telegram session". The collector retries a deferred seed once an hour, so after resolution the walk starts on its own. If seeds wait while collector logs show no `walked …` lines, inspect the loop itself.
 
-Коллектор сам резолвит голову рейтинга растущих кандидатов — не больше `resolution_cap` (10) резолвов за скользящие сутки на все команды вместе. `itgraph_telegram_resolutions_24h{command}` — сколько резолвов сделали за сутки `resolve`, `add` и `watch`. Ручные `resolve` и `add` могут превышать потолок законно: их он не останавливает, он только оставляет цикл без доли. У `command="watch"` значение выше потолка — это утечка: цикл резолвит больше, чем ему позволено, и тратит самую жёсткую квоту аккаунта. Правило на `itgraph_telegram_resolutions_24h{command="watch"} > 10` и панель — в инфраструктурном репозитории. Если сработало: остановить коллектор (`scripts/on-host.sh --loop stop`), посмотреть `tg_flood_events` и журнал за сутки (`SELECT command, kind, outcome, requested_at FROM tg_resolutions ORDER BY requested_at DESC`) и не запускать коллектор до исправления: у роли нет входа, выключающего резолв отдельно от опросов. Что сейчас в голове рейтинга и сколько ждут резолва — `scripts/on-host.sh rising`.
+The collector resolves the head of the rising-candidates ranking itself — at most `resolution_cap` (10) resolutions per rolling 24 hours across all commands combined. `itgraph_telegram_resolutions_24h{command}` tracks 24h resolutions by `resolve`, `add`, and `watch`. Manual `resolve` and `add` runs may legitimately exceed the cap: it does not block them, it merely leaves the loop without a share. Under `command="watch"`, anything above the cap is a leak: the loop is spending more than allowed of the account's strictest quota. The rule on `itgraph_telegram_resolutions_24h{command="watch"} > 10` and its panel live in the infrastructure repository. If it fires: stop the collector (`scripts/on-host.sh --loop stop`), check `tg_flood_events` and the 24h journal (`SELECT command, kind, outcome, requested_at FROM tg_resolutions ORDER BY requested_at DESC`), and leave the collector stopped until fixed: the role has no input to disable resolution independently of polling. Inspect the ranking head and awaiting resolutions with `scripts/on-host.sh rising`.
 
-Упавший проход скоринга или пересчёта базовых линий виден общему мониторингу как упавший CronJob. Проход, который отработал успешно, но на базовых линиях недельной давности, ничем не падает: для него есть `itgraph_baselines_completed_timestamp_seconds{platform}` — момент последнего завершённого пересчёта каждой платформы. Правило на линии старше двух суток — в инфраструктурном репозитории.
+A crashed scoring or baseline CronJob shows up to shared monitoring as a failed CronJob. A pass that succeeded against week-old baselines does not fail: that is what `itgraph_baselines_completed_timestamp_seconds{platform}` is for — the timestamp of each platform's last completed baseline run. The rule for baselines older than two days lives in the infrastructure repository.
 
-Список недели считает `itgraph-yt-weekly`, а отправляет бот. Если в понедельник список не пришёл, `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` и `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` показывают, на каком шаге он застрял. Не посчитан — смотреть упавший Job `itgraph-yt-weekly` и его лог. Посчитан, но не доставлен — смотреть лог бота: `attempts` и `last_error` в `yt_weekly_lists` говорят, что ответил Telegram. Пересчитывать неделю не нужно: доставка повторяется сама, а повторный расчёт той же недели ничего не пишет. Правило на список старше семи дней и шести часов — в инфраструктурном репозитории.
+The YouTube weekly list is computed by `itgraph-yt-weekly` and sent by the bot. If Monday's list did not arrive, `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` and `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` show which step stalled. Not computed → check the failed `itgraph-yt-weekly` Job and its logs. Computed but undelivered → check bot logs: `attempts` and `last_error` in `yt_weekly_lists` show what Telegram replied. Do not recompute the week: delivery retries automatically, while recomputing the same week writes nothing. The rule for a list older than 7 days 6 hours lives in the infrastructure repository.
 
-Список недели Telegram считает `itgraph-weekly` по понедельникам в 10:00 в каждом окружении, собирающем и нет, а отправляет бот в чат оповещений Telegram. Ему не нужны ни сессия, ни ключи: под ходит только в базу. Если список не пришёл, `itgraph_telegram_weekly_list_computed_timestamp_seconds` и `itgraph_telegram_weekly_list_delivered_timestamp_seconds` показывают, на каком шаге он застрял. Не посчитан — смотреть упавший Job `itgraph-weekly` и его лог. Посчитан, но не доставлен — смотреть лог бота: `attempts` и `last_error` в `tg_weekly_lists` говорят, что ответил Telegram; без настроенного `ALERT_CHAT_ID` список просто ждёт. Пересчитывать неделю не нужно, по той же причине, что и у YouTube. Прикинуть список прошлой недели, ничего не записав: `kubectl create job --from=cronjob/itgraph-weekly` с аргументами `weekly --preview` или `weekly --week <понедельник> --preview`. Правило на список Telegram старше семи дней и шести часов и панель — в инфраструктурном репозитории.
+The Telegram weekly list is computed by `itgraph-weekly` on Mondays at 10:00 in every environment (collecting or not) and sent by the bot to the Telegram alerts topic. It needs neither session nor keys: the pod talks only to the database. If the list did not arrive, `itgraph_telegram_weekly_list_computed_timestamp_seconds` and `itgraph_telegram_weekly_list_delivered_timestamp_seconds` show which step stalled. Not computed → check the failed `itgraph-weekly` Job and its logs. Computed but undelivered → check bot logs: `attempts` and `last_error` in `tg_weekly_lists` show what Telegram replied; without `ALERT_CHAT_ID` configured, the list simply waits. Do not recompute the week for the same reason as YouTube. Preview last week's list without writing anything: `kubectl create job --from=cronjob/itgraph-weekly` with args `weekly --preview` or `weekly --week <monday> --preview`. The rule for a Telegram list older than 7 days 6 hours and its panel live in the infrastructure repository.
 
-Растущие каналы Telegram на разбор отбирает `itgraph-offer` каждый день в 11:00 (Москва), в каждом окружении; бот присылает по карточке в чат оповещений Telegram, а решения, нажатые в карточках, переносит в инвентарь контейнер `reviews` джоба `itgraph-detect` в пределах 15 минут. Посмотреть, кого бы отобрал сегодня, ничего не записывая: `scripts/on-host.sh offer --preview`. Если карточки в 11:00 не пришли:
+Rising Telegram channels for review are selected by `itgraph-offer` daily at 11:00 (Moscow time) in every environment; the bot sends one card per channel to the Telegram alerts topic, and decisions clicked on cards move into the inventory via the `reviews` container of the `itgraph-detect` job within 15 minutes. Preview who would be selected today without writing anything: `scripts/on-host.sh offer --preview`. If cards did not arrive at 11:00:
 
-- `itgraph_telegram_rising_offers_computed_timestamp_seconds` старше суток — отбор не запускался или упал: смотреть Job `itgraph-offer` и его лог. Пустой день записывается тоже, так что «расти было нечему» серию не останавливает.
-- отбор свежий, а `itgraph_telegram_rising_offers_oldest_undelivered_seconds` растёт вне тихих часов — карточки не уходят: смотреть лог бота, `attempts` и `last_error` в `tg_rising_offers`.
-- отбор свежий и всё доставлено — сегодня отбирать было некого: `scripts/on-host.sh rising` покажет рейтинг.
+- `itgraph_telegram_rising_offers_computed_timestamp_seconds` older than 24h — selection did not run or failed: inspect Job `itgraph-offer` and its logs. Empty days are recorded too, so "nothing was rising" does not stall the series.
+- selection is fresh while `itgraph_telegram_rising_offers_oldest_undelivered_seconds` grows outside quiet hours — cards are not going out: check bot logs plus `attempts` and `last_error` in `tg_rising_offers`.
+- selection is fresh and everything is delivered — nothing qualified today: `scripts/on-host.sh rising` shows the ranking.
 
-Если нажатое решение не дошло до инвентаря, `itgraph_telegram_rising_decisions_oldest_unapplied_seconds` растёт: смотреть контейнер `reviews` последнего Job `itgraph-detect`. Применить вручную — `scripts/on-host.sh apply-reviews`. Решение по каналу, который успели разметить `itgraph mark`, не применяется намеренно: в `tg_rising_offers` у него `applied = false`.
+If a clicked decision did not reach the inventory, `itgraph_telegram_rising_decisions_oldest_unapplied_seconds` grows: inspect the `reviews` container of the latest `itgraph-detect` Job. Apply manually via `scripts/on-host.sh apply-reviews`. A decision on a channel already reviewed via `itgraph mark` is skipped intentionally: in `tg_rising_offers` its `applied = false`.
 
-Правила в инфраструктурном репозитории — на каждую из трёх серий: отбор старше 25 часов; карточка, не доставленная за час вне тихих часов; решение, не применённое за час. И панель.
+Rules in the infrastructure repository cover all three series: selection older than 25h; card undelivered for an hour outside quiet hours; decision unapplied for an hour. Plus a dashboard panel.
 
-Растущие каналы YouTube отбирает `itgraph-yt-offer` в те же 11:00, отдельным джобом, в каждом окружении; бот присылает карточки в темы чата YouTube, а решения переносит тот же контейнер `reviews` джоба `itgraph-detect`. Те же три серии, с приставкой `youtube`: `itgraph_youtube_rising_offers_computed_timestamp_seconds`, `itgraph_youtube_rising_offers_oldest_undelivered_seconds`, `itgraph_youtube_rising_decisions_oldest_unapplied_seconds`. Разбор тот же: серия computed старше суток — смотреть Job `itgraph-yt-offer`; undelivered растёт вне тихих часов темы — `attempts` и `last_error` в `yt_rising_offers` и лог бота; unapplied растёт — контейнер `reviews` последнего `itgraph-detect`, вручную — `scripts/on-host.sh apply-reviews`. Правила на каждую серию и панель — в инфраструктурном репозитории.
+Rising YouTube channels are selected by `itgraph-yt-offer` at the same 11:00 by a separate job in every environment; the bot sends cards to the YouTube chat topics, and decisions are applied by the same `reviews` container of `itgraph-detect`. Same three series prefixed with `youtube`: `itgraph_youtube_rising_offers_computed_timestamp_seconds`, `itgraph_youtube_rising_offers_oldest_undelivered_seconds`, `itgraph_youtube_rising_decisions_oldest_unapplied_seconds`. Same triage: computed older than 24h → Job `itgraph-yt-offer`; undelivered growing outside topic quiet hours → `attempts` and `last_error` in `yt_rising_offers` and bot logs; unapplied growing → `reviews` container of latest `itgraph-detect`, manually `scripts/on-host.sh apply-reviews`. Rules for each series and a panel live in the infrastructure repository.
 
-Дневные чтения YouTube видны одной серией. `itgraph_youtube_rising_lookups_timestamp_seconds` — когда закончился последний плановый lookup-проход `itgraph-yt-lookup`: пустой проход записывается тоже, так что «спросить нечего» серию не останавливает; правило — на 25 часов. Если lookup старый — смотреть Job `itgraph-yt-lookup` и строку `yt_lookup_runs.error`. Чтения графика (`itgraph_youtube_chart_read_timestamp_seconds`) удалены вместе с самим графиком 21.11.2026 — правило и панель на неё в инфраструктурном репозитории снять.
+Daily YouTube lookups appear as one series. `itgraph_youtube_rising_lookups_timestamp_seconds` is when the last scheduled `itgraph-yt-lookup` pass finished: empty passes are recorded too, so "nothing to query" does not stall the series; rule threshold 25 hours. If lookup is stale → inspect Job `itgraph-yt-lookup` and `yt_lookup_runs.error`. Chart reads (`itgraph_youtube_chart_read_timestamp_seconds`) were removed along with the chart itself on 21.11.2026 — remove its rule and panel in the infrastructure repository.
 
-Второе дыхание (`src/itgraph/README.md`, «Второе дыхание») считается и хранится с каждым списком обеих платформ, но пока в тени: бот его не шлёт. **Включить раздел или сменить его пороги — это релиз**: новые значения по умолчанию в `config.py`, тег и перенос пина, сначала в тестовом окружении. Это никогда не вход роли и не правка ConfigMap руками: список записывает, с каким выключателем и порогами он посчитан, и это должно совпадать с тем, что закреплено в релизе. Включение действует со следующего посчитанного списка; уже посчитанный уйдёт таким, каким был посчитан. Прикинуть раздел с другими порогами можно только превью, в тестовом окружении: Job из `cronjob/itgraph-weekly` или `cronjob/itgraph-yt-weekly` с аргументами `--preview` и переменными `WEEKLY_SECOND_WIND_ACCELERATION`, `WEEKLY_SECOND_WIND_NORM_SHARE` (у YouTube — с приставкой `YOUTUBE_`) в его собственной спецификации.
+Second wind (`src/itgraph/README.md`, "Second wind") is computed and stored with every weekly list on both platforms, currently shadowed: the bot omits it. **Enabling the section or changing its thresholds is a release**: new defaults in `config.py`, tag, and bump the pin, test environment first. It is never a role input or a manual ConfigMap edit: each list records which toggle and thresholds it was computed with, and those must match what is pinned in the release. Enabling takes effect starting with the next computed list; an already-computed list goes out as computed. Preview the section with different thresholds only via `--preview` in the test environment: a Job from `cronjob/itgraph-weekly` or `cronjob/itgraph-yt-weekly` with args `--preview` and env vars `WEEKLY_SECOND_WIND_ACCELERATION`, `WEEKLY_SECOND_WIND_NORM_SHARE` (prefixed `YOUTUBE_` for YouTube) in its own spec.

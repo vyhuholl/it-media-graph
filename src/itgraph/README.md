@@ -121,7 +121,7 @@ Daily backups live for `backup_keep_inventory` days (30), so a month after the r
 
 ##### On the collection host
 
-There, backups live in the `itgraph-backups` volume, and `pg_restore` is inside the Postgres pod. A restore rehearsal is a single command in the test environment: the latest full dump, row-count verification of every table against the dump, a migration stripping people from payloads if the dump predates it, copy neutralisation, and real writes through the running service (`deploy/runbook.md`, "Восстановление").
+There, backups live in the `itgraph-backups` volume, and `pg_restore` is inside the Postgres pod. A restore rehearsal is a single command in the test environment: the latest full dump, row-count verification of every table against the dump, a migration stripping people from payloads if the dump predates it, copy neutralisation, and real writes through the running service (`deploy/runbook.md`, "Restore").
 
 Restoring on top of the working database is the path the role points to when it stops on a database with untyped columns. The dump streams from a pod mounting the backup volume directly into the Postgres pod, leaving no files on the host itself. First stop everything that writes: the collector, the bot, and all CronJobs.
 
@@ -820,7 +820,7 @@ The process connects under role `itgraph_metrics`. The migration creates it with
 
 ### Database reader role
 
-`itgraph_reader` is the role for an operator inspecting the database over an SSH tunnel (`deploy/runbook.md`, "База через туннель"). No project process connects under it. It reads every table and view in schema `public`, including `yt_raw_*` and reviewer notes, and can modify nothing: it has no `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, sequence, or table-creation privileges. Tables added by future migrations are readable immediately: default privileges are granted on the migrating role.
+`itgraph_reader` is the role for an operator inspecting the database over an SSH tunnel (`deploy/runbook.md`, "Database over a tunnel"). No project process connects under it. It reads every table and view in schema `public`, including `yt_raw_*` and reviewer notes, and can modify nothing: it has no `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, sequence, or table-creation privileges. Tables added by future migrations are readable immediately: default privileges are granted on the migrating role.
 
 The migration creates it without a password and without `LOGIN`. Deployment sets the password from `itgraph_reader_postgres_password`; if empty, login stays disabled. When deployment changes or clears the password, it terminates open sessions for the role.
 
