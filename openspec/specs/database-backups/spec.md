@@ -256,7 +256,7 @@ After a restore, nothing in the copy SHALL cause a message to anyone but the env
 
 ### Requirement: A Restored Copy Names Nobody
 
-After a restore, the copy SHALL hold nothing that names a person anywhere in a message's or a channel's payload (personal-data, "What Names A Person"), no trace of which channels came from the operator's own subscriptions, and no note the operator wrote. The restore SHALL read this back on the real rows, by type and not by path, and fail if any remains.
+After a restore, the copy SHALL hold nothing that names a person anywhere in a message's, a comment's or a channel's payload, on either platform (personal-data, "What Names A Person"), no trace of which channels came from the operator's own subscriptions, and no note the operator wrote. The restore SHALL read this back on the real rows, by type and not by path, and fail if any remains.
 
 #### Scenario: Person fields in payloads
 
@@ -270,6 +270,13 @@ After a restore, the copy SHALL hold nothing that names a person anywhere in a m
 - **GIVEN** a dump of the current revision in which a payload names a person, at a path no earlier rule named
 - **WHEN** the restore reads back
 - **THEN** it fails, naming what it found, and the database is left empty
+
+#### Scenario: An author in a stored comment
+
+- **GIVEN** a dump of the current revision in which a stored comment, of either platform, names its author
+- **WHEN** the restore reads back
+- **THEN** it fails, naming the comment table and how many rows it found
+- **AND** the database is left empty
 
 #### Scenario: The operator's subscriptions
 

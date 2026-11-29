@@ -59,9 +59,9 @@ Rules for every task:
 ## 9. Integration
 
 - [x] 9.1 `make validate` and `make test-e2e` are green with everything above.
-- [ ] 9.2 **(operator)** Deploy to the test environment: the restore's read-back passes on a copy holding the comment tables; `itgraph comments` on a few posts answers that nothing has been read. Verify: the deploy's own checks pass.
-- [ ] 9.3 **(operator)** Deploy to production and read its first days: the loop's line and the refresh's record against `tg_unreadable_chats` and `yt_comment_reads`; `itgraph comments` on a few alerted posts; a thread's stored count against the count Telegram shows for it. Verify: they agree, and the share of refused chats is known.
-- [ ] 9.4 **(operator)** Switch the backfill on, Telegram first, once 9.3 agrees. Verify: the counts rise by no more than the daily limits, and no rate limit is recorded.
+- [x] 9.2 **(operator)** Deploy to the test environment: the restore's read-back passes on a copy holding the comment tables; `itgraph comments` on a few posts answers that nothing has been read. Verify: the deploy's own checks pass.
+- [x] 9.3 **(operator)** Deploy to production and read its first days: the loop's line and the refresh's record against `tg_unreadable_chats` and `yt_comment_reads`; `itgraph comments` on a few alerted posts; a thread's stored count against the count Telegram shows for it. Verify: they agree, and the share of refused chats is known.
+- [x] 9.4 **(operator)** Switch the backfill on, Telegram first, once 9.3 agrees. Verify: the counts rise by no more than the daily limits, and no rate limit is recorded.
 
 ## Workflow follow-up
 
