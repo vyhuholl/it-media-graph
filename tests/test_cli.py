@@ -19,7 +19,6 @@ from typer.testing import CliRunner
 from itgraph.cli import app
 from itgraph.db import backup as backup_module
 from itgraph.db import offsite as offsite_module
-from itgraph.db import session as db_session
 from itgraph.db.offsite import OffsiteError
 from itgraph.tg import auth as tg_auth
 from itgraph.tg import backfill as tg_backfill
@@ -29,16 +28,6 @@ from itgraph.tg.errors import NotAuthorizedError, WatchStalled
 runner = CliRunner()
 
 KNOWN = 1000000001
-
-
-def use_test_database(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """Point every command at the throwaway database.
-
-    The command builds its own ``Database`` inside its own event loop —
-    handing it one built elsewhere would bind asyncpg to the wrong loop.
-    """
-    original = db_session.Database
-    monkeypatch.setattr(db_session, "Database", lambda: original(url))
 
 
 def use_telegram(
@@ -54,10 +43,9 @@ def use_telegram(
 @pytest.fixture
 def inventory(
     monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     telegram: FakeTelegramClient,
 ) -> Iterator[None]:
-    use_test_database(monkeypatch, database_url)
     use_telegram(monkeypatch, telegram)
     yield
 
@@ -130,9 +118,8 @@ def test_dump_dialogs_reports_counts(inventory: None) -> None:
 
 
 def test_an_unauthorized_session_exits_non_zero(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def refuse(command: str) -> AsyncIterator[None]:
@@ -887,10 +874,9 @@ def seed_handle_group_fixture(url: str) -> None:
 
 
 def test_affiliates_ranks_pairs_and_shows_its_evidence(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates"])
 
@@ -904,21 +890,16 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
     assert "share:a=1.00 of 25" in result.output
 
 
-def test_affiliates_reports_description_coverage(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_affiliates_reports_description_coverage(cli_database: str) -> None:
     """A short list over 40% coverage is not a small problem."""
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates"])
 
     assert "descriptions: 1 of 2 channels have one, 1 do not" in result.output
 
 
-def test_affiliates_writes_no_family_link(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_affiliates_writes_no_family_link(cli_database: str) -> None:
     """The one thing detection may never do, whatever the scores."""
     import asyncio
 
@@ -926,14 +907,13 @@ def test_affiliates_writes_no_family_link(
 
     from itgraph.db.session import Database
 
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates"])
     assert result.exit_code == 0, result.output
 
     async def read() -> list[Any]:
-        database = Database(database_url)
+        database = Database(cli_database)
         try:
             async with database.session() as session:
                 rows = await session.execute(
@@ -947,7 +927,7 @@ def test_affiliates_writes_no_family_link(
 
 
 def test_affiliates_needs_no_telegram_session(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """Every input was collected by an earlier pass, so this makes no
     request and must not even ask for a session."""
@@ -956,19 +936,15 @@ def test_affiliates_needs_no_telegram_session(
         raise AssertionError("affiliates must not connect to Telegram")
 
     monkeypatch.setattr(tg_client, "connected", refuse)
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates"])
 
     assert result.exit_code == 0, result.output
 
 
-def test_affiliates_thresholds_reach_the_signals(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_affiliates_thresholds_reach_the_signals(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(
         app,
@@ -991,11 +967,8 @@ def test_affiliates_thresholds_reach_the_signals(
     assert "about:a_to_b" in result.output
 
 
-def test_affiliates_limit_bounds_the_output(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_affiliates_limit_bounds_the_output(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates", "--limit", "1"])
 
@@ -1004,10 +977,9 @@ def test_affiliates_limit_bounds_the_output(
 
 
 def test_affiliates_refuses_a_share_outside_its_range(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates", "--max-share", "1.5"])
 
@@ -1015,11 +987,8 @@ def test_affiliates_refuses_a_share_outside_its_range(
     assert "max_share_min" in result.output
 
 
-def test_affiliates_refuses_a_token_cap_below_two(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_affiliates_refuses_a_token_cap_below_two(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates", "--max-token-channels", "1"])
 
@@ -1027,11 +996,8 @@ def test_affiliates_refuses_a_token_cap_below_two(
     assert "max_token_channels" in result.output
 
 
-def test_family_confirms_and_the_listing_shows_it(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_family_confirms_and_the_listing_shows_it(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     confirmed = runner.invoke(
         app, ["family", "@fake_gonzo_main", "@fake_gonzo_pod"]
@@ -1049,10 +1015,9 @@ def test_family_confirms_and_the_listing_shows_it(
 
 
 def test_family_rejects_and_the_pair_leaves_the_review_list(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["affiliates"])
     rejected = runner.invoke(
@@ -1076,11 +1041,8 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
     assert "@fake_gonzo_main" in everything.output
 
 
-def test_family_withdraws_a_confirmation(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_family_withdraws_a_confirmation(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["family", str(KNOWN), str(KNOWN + 1)])
     result = runner.invoke(
@@ -1093,11 +1055,8 @@ def test_family_withdraws_a_confirmation(
     assert "families   0" in summary.output
 
 
-def test_family_reject_all_clears_the_review_list(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_family_reject_all_clears_the_review_list(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["affiliates"])
     result = runner.invoke(app, ["family", "--reject-all"], input="yes\n")
@@ -1113,11 +1072,8 @@ def test_family_reject_all_clears_the_review_list(
     assert "@fake_gonzo_main" in everything.output
 
 
-def test_family_reject_all_declined_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_family_reject_all_declined_writes_nothing(cli_database: str) -> None:
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["affiliates"])
     declined = runner.invoke(app, ["family", "--reject-all"], input="no\n")
@@ -1134,10 +1090,9 @@ def test_family_reject_all_declined_writes_nothing(
 
 
 def test_family_reject_all_with_nothing_pending_prompts_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["family", "--reject-all"])
 
@@ -1147,10 +1102,9 @@ def test_family_reject_all_with_nothing_pending_prompts_nothing(
 
 
 def test_family_reject_all_refuses_other_decisions_and_channels(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     combined = runner.invoke(
         app,
@@ -1173,10 +1127,9 @@ def test_family_reject_all_refuses_other_decisions_and_channels(
 
 
 def test_affiliates_stops_proposing_a_confirmed_pair(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["affiliates"])
     runner.invoke(app, ["family", str(KNOWN), str(KNOWN + 1)])
@@ -1186,19 +1139,16 @@ def test_affiliates_stops_proposing_a_confirmed_pair(
     assert "0 candidate pairs proposed" in result.output
 
 
-def test_affiliates_hides_a_pair_with_no_seed_in_it(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_affiliates_hides_a_pair_with_no_seed_in_it(cli_database: str) -> None:
     import asyncio
 
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     async def unreview() -> None:
-        engine = create_async_engine(database_url)
+        engine = create_async_engine(cli_database)
         try:
             async with (
                 async_sessionmaker(engine)() as session,
@@ -1224,18 +1174,17 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(
 
 
 def test_affiliates_shows_a_pair_with_one_seed_in_it(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
     import asyncio
 
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     async def unreview_one() -> None:
-        engine = create_async_engine(database_url)
+        engine = create_async_engine(cli_database)
         try:
             async with (
                 async_sessionmaker(engine)() as session,
@@ -1301,12 +1250,11 @@ def seed_vacancies_group(url: str) -> list[int]:
 
 
 def test_family_assembles_a_group_from_pairs_that_form_no_star(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
     """Confirmed in the order detection proposed them, one pair at a
     time. Every one of these was refused by the canonical model."""
-    use_test_database(monkeypatch, database_url)
-    a, b, c, d, e = seed_vacancies_group(database_url)
+    a, b, c, d, e = seed_vacancies_group(cli_database)
 
     # a-b, a-c, d-b, e-b: no channel is in every pair, and d-b bridges
     # what would otherwise be two separate groups.
@@ -1321,10 +1269,9 @@ def test_family_assembles_a_group_from_pairs_that_form_no_star(
 
 
 def test_family_confirms_a_whole_group_in_one_command(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    ids = seed_vacancies_group(database_url)
+    ids = seed_vacancies_group(cli_database)
 
     result = runner.invoke(app, ["family", *(str(tg_id) for tg_id in ids)])
     listing = runner.invoke(app, ["channels", "--family", str(ids[2])])
@@ -1337,10 +1284,9 @@ def test_family_confirms_a_whole_group_in_one_command(
 
 
 def test_family_reports_a_merge_rather_than_performing_it_silently(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    a, b, c, d, _ = seed_vacancies_group(database_url)
+    a, b, c, d, _ = seed_vacancies_group(cli_database)
 
     runner.invoke(app, ["family", str(a), str(b)])
     runner.invoke(app, ["family", str(c), str(d)])
@@ -1351,11 +1297,8 @@ def test_family_reports_a_merge_rather_than_performing_it_silently(
     assert "1 pairs recorded; family of 4 channels" in bridged.output
 
 
-def test_family_no_longer_accepts_canonical(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    a, b, *_ = seed_vacancies_group(database_url)
+def test_family_no_longer_accepts_canonical(cli_database: str) -> None:
+    a, b, *_ = seed_vacancies_group(cli_database)
 
     result = runner.invoke(
         app, ["family", str(a), str(b), "--canonical", str(a)]
@@ -1365,11 +1308,8 @@ def test_family_no_longer_accepts_canonical(
     assert "No such option" in result.output or "--canonical" in result.output
 
 
-def test_family_needs_at_least_two_channels(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    a, *_ = seed_vacancies_group(database_url)
+def test_family_needs_at_least_two_channels(cli_database: str) -> None:
+    a, *_ = seed_vacancies_group(cli_database)
 
     result = runner.invoke(app, ["family", str(a)])
 
@@ -1377,13 +1317,10 @@ def test_family_needs_at_least_two_channels(
     assert "at least two" in result.output
 
 
-def test_family_reject_takes_exactly_two_channels(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_family_reject_takes_exactly_two_channels(cli_database: str) -> None:
     """A rejection is a statement about a pair; there is no reading of
     rejecting a group that says anything definite."""
-    use_test_database(monkeypatch, database_url)
-    a, b, c, *_ = seed_vacancies_group(database_url)
+    a, b, c, *_ = seed_vacancies_group(cli_database)
 
     result = runner.invoke(app, ["family", str(a), str(b), str(c), "--reject"])
 
@@ -1392,10 +1329,9 @@ def test_family_reject_takes_exactly_two_channels(
 
 
 def test_family_withdrawal_splits_only_what_it_held_together(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    a, b, c, *_ = seed_vacancies_group(database_url)
+    a, b, c, *_ = seed_vacancies_group(cli_database)
 
     runner.invoke(app, ["family", str(a), str(b)])
     runner.invoke(app, ["family", str(b), str(c)])
@@ -1442,7 +1378,7 @@ def seed_seed_channel(url: str, tg_id: int, username: str) -> None:
 
 
 def test_watch_polls_and_reports(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """The loop reachable through the CLI, bounded by `--cycles`.
 
@@ -1462,8 +1398,7 @@ def test_watch_polls_and_reports(
     monkeypatch.setattr(live_settings, "watch_quiet_from_hour", 0)
     monkeypatch.setattr(live_settings, "watch_quiet_to_hour", 0)
 
-    use_test_database(monkeypatch, database_url)
-    seed_seed_channel(database_url, 1000000001, "example")
+    seed_seed_channel(cli_database, 1000000001, "example")
 
     telegram = FakeTelegramClient(
         entities={"example": FakeChannel(1000000001, "example")},
@@ -1495,12 +1430,10 @@ def test_watch_polls_and_reports(
 
 
 def test_watch_refuses_while_the_session_is_held(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """The whole reason the lease exists, at the seam an operator meets it."""
     from itgraph.db import session_lease as lease_module
-
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def busy(command: str, **kwargs: Any) -> AsyncIterator[None]:
@@ -1518,7 +1451,7 @@ def test_watch_refuses_while_the_session_is_held(
 
 
 def test_watch_reports_a_stall_and_exits_one(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """A wedged loop must leave a sentence, not a traceback.
 
@@ -1528,8 +1461,6 @@ def test_watch_reports_a_stall_and_exits_one(
     replaces.
     """
     from itgraph.tg import watch as watch_module
-
-    use_test_database(monkeypatch, database_url)
 
     async def stalled(*args: Any, **kwargs: Any) -> Any:
         raise WatchStalled("no poll has concluded in 30 minutes")
@@ -1553,11 +1484,9 @@ def test_watch_reports_a_stall_and_exits_one(
 
 
 def test_backfill_refuses_while_the_loop_holds_the_session(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     from itgraph.db import session_lease as lease_module
-
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def busy(command: str, **kwargs: Any) -> AsyncIterator[None]:
@@ -1573,14 +1502,13 @@ def test_backfill_refuses_while_the_loop_holds_the_session(
 
 
 def test_watch_status_needs_no_lease(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """A status command that could not run alongside the loop would be
     reporting on the one state nobody can observe."""
     from itgraph.db import session_lease as lease_module
 
-    use_test_database(monkeypatch, database_url)
-    seed_seed_channel(database_url, 1000000001, "example")
+    seed_seed_channel(cli_database, 1000000001, "example")
 
     @asynccontextmanager
     async def refuse(command: str, **kwargs: Any) -> AsyncIterator[None]:
@@ -1597,7 +1525,7 @@ def test_watch_status_needs_no_lease(
 
 
 def test_watch_status_says_when_it_is_paused(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """Paused and stuck look identical without this line.
 
@@ -1607,8 +1535,7 @@ def test_watch_status_says_when_it_is_paused(
     """
     from itgraph.config import settings as live_settings
 
-    use_test_database(monkeypatch, database_url)
-    seed_seed_channel(database_url, 1000000001, "example")
+    seed_seed_channel(cli_database, 1000000001, "example")
     # A window of 23 hours from the hour it is now, so the test does not
     # depend on when it runs: 0-23 left 23:00-23:59 outside, and failed then.
     hour = datetime.now(ZoneInfo(live_settings.watch_timezone)).hour
@@ -1623,14 +1550,13 @@ def test_watch_status_says_when_it_is_paused(
 
 
 def test_watch_status_says_nothing_about_quiet_hours_outside_them(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """The line has to be absent when it does not apply, or it stops
     carrying information."""
     from itgraph.config import settings as live_settings
 
-    use_test_database(monkeypatch, database_url)
-    seed_seed_channel(database_url, 1000000001, "example")
+    seed_seed_channel(cli_database, 1000000001, "example")
     monkeypatch.setattr(live_settings, "watch_quiet_from_hour", 0)
     monkeypatch.setattr(live_settings, "watch_quiet_to_hour", 0)
 
@@ -1641,12 +1567,10 @@ def test_watch_status_says_nothing_about_quiet_hours_outside_them(
 
 
 def test_alerts_reports_what_it_raised(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """The pass takes no session lease, so it runs beside a collector."""
     from itgraph.db import session_lease as lease_module
-
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def refuse(command: str, **kwargs: Any) -> AsyncIterator[None]:
@@ -1661,16 +1585,13 @@ def test_alerts_reports_what_it_raised(
     assert "new alert(s)" in result.output
 
 
-def test_alerts_reports_stale_evidence(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_alerts_reports_stale_evidence(cli_database: str) -> None:
     """Silence is this system's healthy state, so staleness must be visible.
 
     Without this line, "nothing travelled" and "`derive` has not run
     since Tuesday" are the same observation. What must *not* happen is
     the reverse: a quiet stretch reported as a broken pipeline.
     """
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(app, ["alerts"])
 
@@ -1679,7 +1600,7 @@ def test_alerts_reports_stale_evidence(
 
 
 def test_baselines_and_score_need_no_lease(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """Both run beside a collector, so neither may claim the session.
 
@@ -1689,8 +1610,6 @@ def test_baselines_and_score_need_no_lease(
     stop the collector for the duration.
     """
     from itgraph.db import session_lease as lease_module
-
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def refuse(command: str, **kwargs: Any) -> AsyncIterator[None]:
@@ -1707,16 +1626,13 @@ def test_baselines_and_score_need_no_lease(
     assert scored.exit_code == 0, scored.output
 
 
-def test_score_says_so_when_there_are_no_baselines(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_score_says_so_when_there_are_no_baselines(cli_database: str) -> None:
     """Rather than scoring against defaults nobody chose.
 
     An empty database is the state every new deployment starts in, and
     the message has to name the command that fixes it — silence here
     would look exactly like a quiet day.
     """
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(app, ["score"])
 
@@ -1724,11 +1640,8 @@ def test_score_says_so_when_there_are_no_baselines(
     assert "itgraph baselines" in result.output
 
 
-def test_since_is_refused_without_replay(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
+def test_since_is_refused_without_replay(cli_database: str) -> None:
     """A live pass with a week-wide window would alert on settled posts."""
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(app, ["score", "--since", "7"])
 
@@ -1737,10 +1650,9 @@ def test_since_is_refused_without_replay(
 
 
 def test_now_reasons_from_a_past_moment(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """The hidden option two versions of the scoring are compared under."""
-    use_test_database(monkeypatch, database_url)
     seen: dict[str, Any] = {}
 
     async def refresh(database: Any, *, now: Any = None) -> Any:
@@ -1768,9 +1680,8 @@ def test_now_reasons_from_a_past_moment(
 
 
 def test_without_now_the_present_is_used(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
     seen: dict[str, Any] = {}
 
     async def refresh(database: Any, *, now: Any = None) -> Any:
@@ -1796,13 +1707,12 @@ def test_now_is_hidden() -> None:
 
 
 def test_youtube_scoring_needs_no_key_and_asks_youtube_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """Both run in a test environment, which holds no YouTube key."""
     from itgraph.config import settings
     from itgraph.yt import client as yt_client
 
-    use_test_database(monkeypatch, database_url)
     monkeypatch.setattr(settings, "youtube_api_key", None)
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -1823,12 +1733,11 @@ def test_youtube_scoring_needs_no_key_and_asks_youtube_nothing(
 
 
 def test_the_weekly_list_needs_no_key_and_asks_youtube_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     from itgraph.config import settings
     from itgraph.yt import client as yt_client
 
-    use_test_database(monkeypatch, database_url)
     monkeypatch.setattr(settings, "youtube_api_key", None)
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -1863,12 +1772,10 @@ def test_the_weekly_list_needs_no_key_and_asks_youtube_nothing(
     ],
 )
 def test_the_weekly_list_refuses_a_week_it_cannot_list(
-    monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     week: str,
     says: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(
         app,
@@ -1880,13 +1787,11 @@ def test_the_weekly_list_refuses_a_week_it_cannot_list(
 
 
 def test_telegram_s_weekly_list_builds_no_client_and_takes_no_lease(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     """It runs beside the poll loop, and in a test environment that holds
     no session at all."""
     from itgraph.db import session_lease as lease_module
-
-    use_test_database(monkeypatch, database_url)
 
     def no_client(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the weekly list must build no Telegram client")
@@ -1926,12 +1831,10 @@ def test_telegram_s_weekly_list_builds_no_client_and_takes_no_lease(
     ],
 )
 def test_telegram_s_weekly_list_refuses_a_week_it_cannot_list(
-    monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     week: str,
     says: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(
         app,
@@ -1942,10 +1845,7 @@ def test_telegram_s_weekly_list_refuses_a_week_it_cannot_list(
     assert says in result.output
 
 
-def test_youtube_score_says_so_without_baselines(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
+def test_youtube_score_says_so_without_baselines(cli_database: str) -> None:
 
     result = runner.invoke(app, ["yt", "score"])
 
@@ -1964,9 +1864,8 @@ def test_youtube_score_says_so_without_baselines(
     ],
 )
 def test_youtube_replay_options_need_replay(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, option: list[str]
+    cli_database: str, option: list[str]
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(app, ["yt", "score", *option])
 
@@ -1975,9 +1874,8 @@ def test_youtube_replay_options_need_replay(
 
 
 def test_neither_scoring_command_connects_to_telegram(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def refuse(command: str) -> AsyncIterator[None]:
@@ -1992,11 +1890,10 @@ def test_neither_scoring_command_connects_to_telegram(
 
 
 def test_bot_refuses_without_a_token(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
     from itgraph.config import settings as live_settings
 
-    use_test_database(monkeypatch, database_url)
     monkeypatch.setattr(live_settings, "telegram_bot_token", None)
     monkeypatch.setattr(live_settings, "alert_chat_id", None)
 
@@ -2044,9 +1941,8 @@ def test_bot_refuses_a_chat_it_cannot_reach_before_delivering(
 
 
 def test_neither_alert_command_connects_to_telegram(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     @asynccontextmanager
     async def refuse(command: str) -> AsyncIterator[None]:
@@ -2160,12 +2056,11 @@ def test_verbose_brings_the_unhandled_update_log_back(
 
 
 def test_affiliates_prints_a_handle_group_as_one_block(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
     """Three channels are three pairs and one decision, so they are
     printed together with the command that would confirm them."""
-    use_test_database(monkeypatch, database_url)
-    seed_handle_group_fixture(database_url)
+    seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates"])
 
@@ -2178,12 +2073,11 @@ def test_affiliates_prints_a_handle_group_as_one_block(
 
 
 def test_affiliates_reports_the_pairs_a_limit_hides_from_a_group(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
     """The bound still counts pairs, so part of a family must not read as
     the whole of one."""
-    use_test_database(monkeypatch, database_url)
-    seed_handle_group_fixture(database_url)
+    seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(app, ["affiliates", "--limit", "2"])
 
@@ -2192,11 +2086,8 @@ def test_affiliates_reports_the_pairs_a_limit_hides_from_a_group(
     assert result.output.count("handle:gonzo/3") == 2
 
 
-def test_affiliates_handle_cap_reaches_the_signal(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_handle_group_fixture(database_url)
+def test_affiliates_handle_cap_reaches_the_signal(cli_database: str) -> None:
+    seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(
         app, ["affiliates", "--max-handle-token-channels", "2"]
@@ -2209,11 +2100,8 @@ def test_affiliates_handle_cap_reaches_the_signal(
     assert "token:gonzo/3" in result.output
 
 
-def test_affiliates_handle_weight_reaches_the_score(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_handle_group_fixture(database_url)
+def test_affiliates_handle_weight_reaches_the_score(cli_database: str) -> None:
+    seed_handle_group_fixture(cli_database)
 
     default = runner.invoke(app, ["affiliates"])
     heavier = runner.invoke(app, ["affiliates", "--weight-handle", "2.0"])
@@ -2222,11 +2110,8 @@ def test_affiliates_handle_weight_reaches_the_score(
     assert " 2.000  " in heavier.output
 
 
-def test_affiliates_refuses_a_handle_cap_below_two(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_handle_group_fixture(database_url)
+def test_affiliates_refuses_a_handle_cap_below_two(cli_database: str) -> None:
+    seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(
         app, ["affiliates", "--max-handle-token-channels", "1"]
@@ -2332,9 +2217,8 @@ def test_backup_without_offsite_configuration_makes_no_request(
 
 
 def test_a_youtube_replay_compares_thresholds_in_one_run(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(
         app,

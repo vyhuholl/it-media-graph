@@ -34,13 +34,6 @@ runner = CliRunner()
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 
 
-def use_test_database(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    original = db_session.Database
-    # Any argument is ignored — the seed helper passes the url it was
-    # given, the command passes none; both get the same database.
-    monkeypatch.setattr(db_session, "Database", lambda *args: original(url))
-
-
 def use_model(
     monkeypatch: pytest.MonkeyPatch, fake: FakeEmbeddingModel
 ) -> None:
@@ -97,11 +90,10 @@ def _seed(url: str, *, with_embedding: bool) -> None:
 
 
 def test_embed_runs_the_loop_and_prints_its_line(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
     use_model(monkeypatch, FakeEmbeddingModel())
-    _seed(database_url, with_embedding=False)
+    _seed(cli_database, with_embedding=False)
 
     result = runner.invoke(app, ["embed"])
 
@@ -113,11 +105,10 @@ def test_embed_runs_the_loop_and_prints_its_line(
 
 
 def test_search_prints_its_hits(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
     use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
-    _seed(database_url, with_embedding=True)
+    _seed(cli_database, with_embedding=True)
 
     result = runner.invoke(app, ["search", "what it is about"])
 
@@ -129,11 +120,10 @@ def test_search_prints_its_hits(
 
 
 def test_search_with_nothing_embedded_says_so_cleanly(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
 ) -> None:
-    use_test_database(monkeypatch, database_url)
     use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
-    _seed(database_url, with_embedding=False)
+    _seed(cli_database, with_embedding=False)
 
     result = runner.invoke(app, ["search", "anything"])
 
@@ -142,14 +132,13 @@ def test_search_with_nothing_embedded_says_so_cleanly(
 
 
 def test_a_missing_model_fails_with_the_loaders_sentence(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, cli_database: str, tmp_path: Path
 ) -> None:
     """The command reaches the model through `EmbeddingModel.load` only.
 
     A missing directory is that method's error to raise, with the path
     in the message — the command adds nothing of its own.
     """
-    use_test_database(monkeypatch, database_url)
     # No fake: the real load runs, against an empty directory.
     monkeypatch.setattr("itgraph.config.settings.embed_model_dir", tmp_path)
 

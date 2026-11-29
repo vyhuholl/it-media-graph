@@ -10,12 +10,10 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
 from sqlalchemy import text
 from typer.testing import CliRunner
 
 from itgraph.cli import app
-from itgraph.db import session as db_session
 from itgraph.db.models import (
     Channel,
     ChannelStatus,
@@ -108,11 +106,6 @@ def test_the_youtube_order_is_the_stored_positions() -> None:
 
 
 # --- the command --------------------------------------------------------
-
-
-def use_test_database(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    original = db_session.Database
-    monkeypatch.setattr(db_session, "Database", lambda *args: original(url))
 
 
 def seed(url: str) -> None:
@@ -271,11 +264,8 @@ async def _seed(database: Database) -> None:
         )
 
 
-def test_a_post_by_link_prints_its_top(
-    database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seed(database_url)
-    use_test_database(monkeypatch, database_url)
+def test_a_post_by_link_prints_its_top(cli_database: str) -> None:
+    seed(cli_database)
 
     result = runner.invoke(
         app, ["comments", f"https://t.me/fake_channel_3/{POST}"]
@@ -293,10 +283,9 @@ def test_a_post_by_link_prints_its_top(
 
 
 def test_a_video_by_id_prints_threads_and_marks_the_author(
-    database_url: str, monkeypatch: pytest.MonkeyPatch
+    cli_database: str,
 ) -> None:
-    seed(database_url)
-    use_test_database(monkeypatch, database_url)
+    seed(cli_database)
 
     result = runner.invoke(app, ["comments", VIDEO])
 
@@ -308,13 +297,10 @@ def test_a_video_by_id_prints_threads_and_marks_the_author(
     assert "[the video's channel]" in out
 
 
-def test_nothing_read_says_so(
-    database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_test_database(monkeypatch, database_url)
+def test_nothing_read_says_so(cli_database: str) -> None:
 
     async def run() -> None:
-        database = Database(database_url)
+        database = Database(cli_database)
         try:
             async with database.session() as session:
                 session.add(
@@ -343,11 +329,8 @@ def test_nothing_read_says_so(
     assert "nothing read yet" in result.output
 
 
-def test_a_limit_prints_that_many(
-    database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seed(database_url)
-    use_test_database(monkeypatch, database_url)
+def test_a_limit_prints_that_many(cli_database: str) -> None:
+    seed(cli_database)
 
     result = runner.invoke(
         app,

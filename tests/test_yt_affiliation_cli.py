@@ -20,7 +20,6 @@ from typer.testing import CliRunner
 from ytfakes import channel_id, channel_resource
 
 from itgraph.cli import app
-from itgraph.db import session as db_session
 from itgraph.db.models import ChannelStatus, YtChannel, YtChannelKind, YtLang
 from itgraph.db.session import Database
 from itgraph.db.yt_channels import create_channels, store_payloads
@@ -32,16 +31,6 @@ B = channel_id(2)
 C = channel_id(3)
 D = channel_id(4)
 E = channel_id(5)
-
-
-def use_test_database(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """Point every command at the throwaway database.
-
-    The same reason as every other CLI test: the command builds its own
-    ``Database`` inside its own event loop.
-    """
-    original = db_session.Database
-    monkeypatch.setattr(db_session, "Database", lambda: original(url))
 
 
 @pytest.fixture
@@ -160,10 +149,9 @@ def scalar(url: str, statement: str) -> Any:
 
 
 def test_affiliates_ranks_pairs_and_shows_its_evidence(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
 
@@ -178,12 +166,11 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
 
 
 def test_affiliates_shows_a_multi_signal_pair_once_with_all_evidence(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """The pair the reference itself named carries two facts, and both
     are named — once, inside its group."""
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
 
@@ -197,11 +184,8 @@ def test_affiliates_shows_a_multi_signal_pair_once_with_all_evidence(
     assert "ref:a_to_b" in lines[0]
 
 
-def test_affiliates_reports_coverage(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
-) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+def test_affiliates_reports_coverage(cli_database: str, offline: None) -> None:
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
 
@@ -210,12 +194,11 @@ def test_affiliates_reports_coverage(
 
 
 def test_affiliates_group_weight_reaches_the_score(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """Settable per run, as the spec asks: the group's weight doubles what
     every pair scores for it, the ones it alone proposes included."""
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     default = runner.invoke(app, ["yt", "affiliates"])
     heavier = runner.invoke(app, ["yt", "affiliates", "--weight-group", "2.0"])
@@ -228,13 +211,12 @@ def test_affiliates_group_weight_reaches_the_score(
 
 
 def test_affiliates_says_when_a_signal_could_not_run(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """No descriptions anywhere: the two signals that read them have
     looked nowhere, and the report must not read as their having found
     nothing — the title token signal still has work to show."""
-    use_test_database(monkeypatch, database_url)
-    seed_undescribed_fixture(database_url)
+    seed_undescribed_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
 
@@ -250,24 +232,20 @@ def test_affiliates_says_when_a_signal_could_not_run(
 
 
 def test_affiliates_writes_no_family_link(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """The one thing detection may never do, whatever the scores."""
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
     assert result.exit_code == 0, result.output
 
     assert (
-        scalar(database_url, "SELECT count(*) FROM yt_channel_families") == 0
+        scalar(cli_database, "SELECT count(*) FROM yt_channel_families") == 0
     )
 
 
-def test_affiliates_documents_its_defaults(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
+def test_affiliates_documents_its_defaults(cli_database: str) -> None:
 
     result = runner.invoke(app, ["yt", "affiliates", "--help"])
 
@@ -280,10 +258,9 @@ def test_affiliates_documents_its_defaults(
 
 
 def test_affiliates_refuses_a_parameter_and_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(
         app, ["yt", "affiliates", "--max-token-channels", "1"]
@@ -292,20 +269,19 @@ def test_affiliates_refuses_a_parameter_and_writes_nothing(
     assert result.exit_code != 0
     assert "max_token_channels" in result.output
     assert (
-        scalar(database_url, "SELECT count(*) FROM yt_affiliation_candidates")
+        scalar(cli_database, "SELECT count(*) FROM yt_affiliation_candidates")
         == 0
     )
     assert (
-        scalar(database_url, "SELECT count(*) FROM yt_affiliation_runs") == 0
+        scalar(cli_database, "SELECT count(*) FROM yt_affiliation_runs") == 0
     )
 
 
 def test_affiliates_states_what_awaits_review(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """Both counts, because they diverge for two different reasons."""
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["yt", "family", A, B, "--reject"])
     result = runner.invoke(app, ["yt", "affiliates"])
@@ -318,16 +294,15 @@ def test_affiliates_states_what_awaits_review(
 
 
 def test_affiliates_hides_a_pair_with_no_seed_in_it(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     async def kindred_and_unreviewed() -> None:
         """Give D and E a shared token to pair on, then take both out of
         scope: the pair is computed and stored either way, and hidden
         only from the reading."""
-        database = Database(database_url)
+        database = Database(cli_database)
         try:
             async with database.session() as session:
                 await store_payloads(
@@ -368,10 +343,9 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(
 
 
 def test_a_truncated_block_says_what_is_not_shown(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates", "--limit", "2"])
 
@@ -383,10 +357,9 @@ def test_a_truncated_block_says_what_is_not_shown(
 
 
 def test_a_partly_decided_group_shows_the_rest(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
     runner.invoke(app, ["yt", "affiliates"])
 
     confirmed = runner.invoke(app, ["yt", "family", B, C])
@@ -401,13 +374,12 @@ def test_a_partly_decided_group_shows_the_rest(
 
 
 def test_the_confirm_line_wraps_as_a_shell_reads_it(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
     """A block of real size names more channels than one line holds."""
-    use_test_database(monkeypatch, database_url)
 
     async def build() -> None:
-        database = Database(database_url)
+        database = Database(cli_database)
         try:
             async with database.session() as session:
                 ids = [channel_id(10 + n) for n in range(12)]
@@ -462,10 +434,9 @@ def test_the_confirm_line_wraps_as_a_shell_reads_it(
 
 
 def test_family_confirms_and_the_run_leaves_it_alone(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     confirmed = runner.invoke(app, ["yt", "family", "@acmemain", "@acmeblog"])
     after = runner.invoke(app, ["yt", "affiliates"])
@@ -480,10 +451,9 @@ def test_family_confirms_and_the_run_leaves_it_alone(
 
 
 def test_family_rejects_and_the_pair_leaves_the_review_list(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["yt", "affiliates"])
     rejected = runner.invoke(
@@ -507,7 +477,7 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
     # Kept, not deleted: the rejection is what stops it being proposed.
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT count(*) FROM yt_affiliation_candidates "
             "WHERE decision = 'rejected'",
         )
@@ -517,10 +487,9 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
 
 
 def test_family_rejects_a_whole_token(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
     runner.invoke(app, ["yt", "affiliates"])
     runner.invoke(app, ["yt", "family", B, C])
 
@@ -535,7 +504,7 @@ def test_family_rejects_a_whole_token(
     # The confirmed pair is untouched by the token's rejection.
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT count(*) FROM yt_affiliation_candidates "
             "WHERE decision = 'confirmed'",
         )
@@ -543,7 +512,7 @@ def test_family_rejects_a_whole_token(
     )
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT decision_note FROM yt_affiliation_candidates "
             "WHERE decision = 'rejected'",
         )
@@ -552,10 +521,9 @@ def test_family_rejects_a_whole_token(
 
 
 def test_a_token_rejection_without_a_note_names_the_token(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
     runner.invoke(app, ["yt", "affiliates"])
 
     rejected = runner.invoke(app, ["yt", "family", "--reject-token", "acme"])
@@ -563,7 +531,7 @@ def test_a_token_rejection_without_a_note_names_the_token(
     assert rejected.exit_code == 0, rejected.output
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT decision_note FROM yt_affiliation_candidates "
             "WHERE decision = 'rejected'",
         )
@@ -572,10 +540,9 @@ def test_a_token_rejection_without_a_note_names_the_token(
 
 
 def test_family_reject_all_clears_the_review_list(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
     runner.invoke(app, ["yt", "affiliates"])
     # One pair decided beforehand: a bulk rejection never rewrites a
     # decision, in either direction.
@@ -593,7 +560,7 @@ def test_family_reject_all_clears_the_review_list(
     assert "0 awaiting review" in after.output
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT count(*) FROM yt_affiliation_candidates "
             "WHERE decision = 'confirmed'",
         )
@@ -601,7 +568,7 @@ def test_family_reject_all_clears_the_review_list(
     )
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT decision_note FROM yt_affiliation_candidates "
             "WHERE decision = 'rejected'",
         )
@@ -610,10 +577,9 @@ def test_family_reject_all_clears_the_review_list(
 
 
 def test_family_reject_all_declined_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
     runner.invoke(app, ["yt", "affiliates"])
 
     declined = runner.invoke(
@@ -630,7 +596,7 @@ def test_family_reject_all_declined_writes_nothing(
     assert "nothing written" in eof.output
     assert (
         scalar(
-            database_url,
+            cli_database,
             "SELECT count(*) FROM yt_affiliation_candidates "
             "WHERE decision = 'rejected'",
         )
@@ -639,10 +605,9 @@ def test_family_reject_all_declined_writes_nothing(
 
 
 def test_family_reject_all_with_nothing_pending_prompts_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "family", "--reject-all"])
 
@@ -652,10 +617,9 @@ def test_family_reject_all_with_nothing_pending_prompts_nothing(
 
 
 def test_family_reject_all_refuses_other_decisions_and_channels(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
+    cli_database: str,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     with_token = runner.invoke(
         app, ["yt", "family", "--reject-all", "--reject-token", "acme"]
@@ -673,10 +637,9 @@ def test_family_reject_all_refuses_other_decisions_and_channels(
 
 
 def test_family_withdraws_a_confirmation(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     runner.invoke(app, ["yt", "family", A, B])
     result = runner.invoke(app, ["yt", "family", A, B, "--withdraw"])
@@ -689,10 +652,7 @@ def test_family_withdraws_a_confirmation(
     assert "@acmemain" in after.output
 
 
-def test_family_refuses_shapes_that_name_no_pair(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    use_test_database(monkeypatch, database_url)
+def test_family_refuses_shapes_that_name_no_pair(cli_database: str) -> None:
 
     one = runner.invoke(app, ["yt", "family", A])
     three = runner.invoke(app, ["yt", "family", A, B, C, "--reject"])
@@ -713,16 +673,15 @@ def test_family_refuses_shapes_that_name_no_pair(
 
 
 def test_family_fails_on_an_unknown_channel_writing_nothing(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    cli_database: str, offline: None
 ) -> None:
-    use_test_database(monkeypatch, database_url)
-    seed_affiliation_fixture(database_url)
+    seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "family", A, channel_id(99)])
 
     assert result.exit_code != 0
     assert "no YouTube channel" in result.output
     assert (
-        scalar(database_url, "SELECT count(*) FROM yt_affiliation_candidates")
+        scalar(cli_database, "SELECT count(*) FROM yt_affiliation_candidates")
         == 0
     )

@@ -75,13 +75,17 @@ async def _seed(
     *numbers: int,
     outcomes: dict[int, YtSubtitleReading] | None = None,
 ) -> None:
-    """A seed channel and its videos ten days old, each with the reading
-    ``outcomes`` gives it — and a stored track where that reading found one."""
+    """A seed channel and its videos ten days old, the lowest number the
+    longest — so that the due order is the order of the numbers, whatever
+    the planner does with videos of one length — each with the reading
+    ``outcomes`` gives it, and a stored track where that reading found one."""
     database = Database(url)
     try:
         await seed_channel(database)
         for number in numbers:
-            video = await seed_video(database, number, published=PUBLISHED)
+            video = await seed_video(
+                database, number, published=PUBLISHED, minutes=20 - number
+            )
             outcome = (outcomes or {}).get(number)
             if outcome is None:
                 continue

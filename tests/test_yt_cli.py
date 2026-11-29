@@ -28,16 +28,6 @@ from itgraph.db.yt_quota import book, record_exhaustion, record_outcome
 runner = CliRunner()
 
 
-def use_test_database(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """Point every command at the throwaway database.
-
-    The same reason as Telegram's CLI tests: the command builds its own
-    ``Database`` inside its own event loop.
-    """
-    original = db_session.Database
-    monkeypatch.setattr(db_session, "Database", lambda: original(url))
-
-
 @pytest.fixture
 def offline(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Any attempt to build an HTTP client fails the command."""
@@ -64,12 +54,10 @@ def test_yt_commands_are_listed_apart_from_telegrams() -> None:
 
 
 def test_quota_on_an_empty_day(
-    monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     offline: None,
     small_quota: None,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
 
     result = runner.invoke(app, ["yt", "quota"])
 
@@ -103,14 +91,12 @@ async def _exhaust(database_url: str) -> None:
 
 
 def test_quota_shows_spending_by_command_and_method(
-    monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     offline: None,
     small_quota: None,
 ) -> None:
 
-    asyncio.run(_spend(database_url))
-    use_test_database(monkeypatch, database_url)
+    asyncio.run(_spend(cli_database))
 
     result = runner.invoke(app, ["yt", "quota"])
 
@@ -124,14 +110,12 @@ def test_quota_shows_spending_by_command_and_method(
 
 
 def test_quota_says_when_the_day_is_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     offline: None,
     small_quota: None,
 ) -> None:
 
-    asyncio.run(_exhaust(database_url))
-    use_test_database(monkeypatch, database_url)
+    asyncio.run(_exhaust(cli_database))
 
     result = runner.invoke(app, ["yt", "quota"])
 
@@ -145,11 +129,10 @@ def test_quota_says_when_the_day_is_exhausted(
 
 def test_quota_shows_the_search_pool(
     monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     offline: None,
     small_quota: None,
 ) -> None:
-    use_test_database(monkeypatch, database_url)
     monkeypatch.setattr(settings, "youtube_search_daily_quota", 100)
 
     result = runner.invoke(app, ["yt", "quota"])
@@ -200,16 +183,15 @@ async def _payload_count(database_url: str) -> int:
 
 
 def test_no_yt_command_deletes_old_payloads(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    monkeypatch: pytest.MonkeyPatch, cli_database: str, offline: None
 ) -> None:
     monkeypatch.setattr(settings, "youtube_api_key", None)
-    asyncio.run(_old_payload(database_url))
-    use_test_database(monkeypatch, database_url)
+    asyncio.run(_old_payload(cli_database))
 
     result = runner.invoke(app, ["yt", "quota"])
 
     assert result.exit_code == 0, result.output
-    assert asyncio.run(_payload_count(database_url)) == 1
+    assert asyncio.run(_payload_count(cli_database)) == 1
 
 
 async def _videos_with_readings(database_url: str) -> None:
@@ -261,17 +243,16 @@ async def _video_counts(database_url: str) -> tuple[int, int]:
 
 
 def test_no_yt_command_deletes_old_videos_or_readings(
-    monkeypatch: pytest.MonkeyPatch, database_url: str, offline: None
+    monkeypatch: pytest.MonkeyPatch, cli_database: str, offline: None
 ) -> None:
     monkeypatch.setattr(settings, "youtube_api_key", None)
-    asyncio.run(_videos_with_readings(database_url))
-    before = asyncio.run(_video_counts(database_url))
-    use_test_database(monkeypatch, database_url)
+    asyncio.run(_videos_with_readings(cli_database))
+    before = asyncio.run(_video_counts(cli_database))
 
     result = runner.invoke(app, ["yt", "quota"])
 
     assert result.exit_code == 0, result.output
-    assert asyncio.run(_video_counts(database_url)) == before
+    assert asyncio.run(_video_counts(cli_database)) == before
 
 
 async def _walks_ended(database_url: str, *ages: int) -> None:
@@ -327,19 +308,18 @@ async def _walks_left(database_url: str) -> int:
 @pytest.mark.parametrize("enabled", [False, True])
 def test_walks_are_kept_whether_or_not_the_walk_is_enabled(
     monkeypatch: pytest.MonkeyPatch,
-    database_url: str,
+    cli_database: str,
     offline: None,
     enabled: bool,
 ) -> None:
     monkeypatch.setattr(settings, "youtube_api_key", None)
     monkeypatch.setattr(settings, "youtube_backfill_enabled", enabled)
-    asyncio.run(_walks_ended(database_url, 90))
-    use_test_database(monkeypatch, database_url)
+    asyncio.run(_walks_ended(cli_database, 90))
 
     result = runner.invoke(app, ["yt", "quota"])
 
     assert result.exit_code == 0, result.output
-    assert asyncio.run(_walks_left(database_url)) == 1
+    assert asyncio.run(_walks_left(cli_database)) == 1
 
 
 @pytest.mark.parametrize(
