@@ -41,7 +41,8 @@ from itgraph.yt.subtitles_pass import SubtitlesSummary, run_subtitles
 
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
-BODY = (FIXTURES / "subtitles_track.xml").read_bytes()
+# What production answered the engine's address with, on 2026-11-29.
+BODY = (FIXTURES / "subtitles_track_transcript.xml").read_bytes()
 AGENT = {"User-Agent": "invented-agent/1.0"}
 
 
@@ -85,10 +86,14 @@ def _address(video: str, language: str, **query: str) -> dict[str, str]:
 
 
 def generated(video: str, language: str = "en") -> dict[str, Any]:
+    """A generated track as the engine lists it: the same address twice,
+    under the language with ``-orig`` and under the language.
+    """
     return {
         "http_headers": AGENT,
         "automatic_captions": {
-            language: [_address(video, language, kind="asr")]
+            f"{language}-orig": [_address(video, language, kind="asr")],
+            language: [_address(video, language, kind="asr")],
         },
     }
 
@@ -238,6 +243,8 @@ async def test_a_run_reads_what_is_due_one_video_at_a_time(
         assert await _outcome(database, video) is YtSubtitleReading.FOUND
         stored = await track(database, video)
         assert stored is not None and len(stored.lines) == 3
+        # The video's language, without the engine's `-orig`.
+        assert stored.language == "en"
 
     recorded = await runs(database)
     assert len(recorded) == 1
@@ -276,6 +283,19 @@ async def test_no_unit_is_booked(
             await session.scalar(select(func.count()).select_from(YtRequest))
             == 0
         )
+
+
+async def test_a_track_by_hand_wins_over_a_generated_one_in_one_language(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = {**generated(video), **by_hand(video)}
+
+    assert (await _run(database, pace)).found == 1
+
+    stored = await track(database, video)
+    assert stored is not None
+    assert (stored.language, stored.kind) == ("en", YtSubtitleKind.MANUAL)
 
 
 async def test_a_track_by_hand_at_the_second_reading_replaces_a_generated_one(

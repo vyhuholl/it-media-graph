@@ -8,6 +8,7 @@ written for the test.
 """
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 
@@ -27,7 +28,14 @@ from itgraph.yt import subtitles
 PASSWORD = "test-proxy-password"
 PROXY = f"socks5h://collector:{PASSWORD}@proxy.invalid:1080"
 VIDEO = "fakevideo00"
-TRACK_FIXTURE = FIXTURES / "subtitles_track.xml"
+# The same invented lines under the two roots a track comes with:
+# `timedtext`, the answer to an address asked bare on a probe, and
+# `transcript`, the answer to the engine's `visionos` address in
+# production on 2026-11-29.
+TRACK_FORMS = [
+    pytest.param(FIXTURES / "subtitles_track.xml", id="timedtext"),
+    pytest.param(FIXTURES / "subtitles_track_transcript.xml", id="transcript"),
+]
 
 TRACK = subtitles.Track(
     language="en",
@@ -337,7 +345,10 @@ def test_the_tracks_a_result_names_by_hand_first_in_the_plain_form() -> None:
     tracks = subtitles.tracks_of(
         _info(
             subtitles={"de": [address("de")], "fr": [address("fr")]},
+            # A generated track as the engine lists it: twice, the same
+            # address under the language with `-orig` and under it.
             automatic_captions={
+                "ru-orig": [address("ru", kind="asr")],
                 "ru": [address("ru", kind="asr")],
                 "en": [address("ru", tlang="en")],
             },
@@ -465,9 +476,10 @@ def _client(handler: Any) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-async def test_the_track_is_fetched_in_its_plain_form() -> None:
+@pytest.mark.parametrize("fixture", TRACK_FORMS)
+async def test_the_track_is_fetched_under_either_root(fixture: Path) -> None:
     seen: dict[str, Any] = {}
-    body = TRACK_FIXTURE.read_bytes()
+    body = fixture.read_bytes()
 
     def answer(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
@@ -514,18 +526,26 @@ async def test_a_track_answered_anything_else_is_a_failure(
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "said"),
     [
-        b"not a track at all",
-        b"<html><body>An error page</body></html>",
+        (b"", "empty"),
+        (b"not a track at all", "not in the form a track comes in"),
+        (b"<html><body>An error page</body></html>", "not a track but <html>"),
         (
-            b"<?xml version='1.0'?><!DOCTYPE timedtext [<!ENTITY a 'x'>]>"
-            b"<timedtext>&a;</timedtext>"
+            (
+                b"<?xml version='1.0'?><!DOCTYPE timedtext [<!ENTITY a 'x'>]>"
+                b"<timedtext>&a;</timedtext>"
+            ),
+            "declares entities",
         ),
     ],
 )
-async def test_a_track_that_is_not_one_is_a_failure(body: bytes) -> None:
-    with pytest.raises(subtitles.Failure):
+async def test_a_track_that_is_not_one_is_a_failure(
+    body: bytes, said: str
+) -> None:
+    """And its failure says what came: an operator has nothing else to read."""
+
+    with pytest.raises(subtitles.Failure, match=said):
         await subtitles.fetch_track(
             _client(lambda request: httpx.Response(200, content=body)),
             TRACK,
@@ -550,7 +570,8 @@ async def test_a_track_larger_than_any_track_is_not_read_whole(
         await subtitles.fetch_track(
             _client(
                 lambda request: httpx.Response(
-                    200, content=TRACK_FIXTURE.read_bytes()
+                    200,
+                    content=(FIXTURES / "subtitles_track.xml").read_bytes(),
                 )
             ),
             TRACK,

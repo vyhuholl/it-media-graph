@@ -80,6 +80,11 @@ TOKEN_FLAGS = ("xpe", "xpv")
 PLAYER_SKIP = ("js",)
 SKIP = ("hls", "dash", "translated_subs")
 
+# The roots a track comes under, the same ``<text>`` lines in either:
+# ``timedtext`` answered an address asked bare on a probe, ``transcript``
+# the engine's own address in production.
+TRACK_ROOTS = ("timedtext", "transcript")
+
 # What one track may be. The plain XML of a ten-hour video is about 2 MB;
 # an answer past this is not a track, and is not held in memory whole.
 MAX_TRACK_BYTES = 64 * 1024 * 1024
@@ -373,10 +378,11 @@ def classify(error: BaseException, video_id: str) -> SubtitlesError:
 def tracks_of(info: Mapping[str, Any]) -> list[Track]:
     """The tracks a result names, those written by hand first.
 
-    Each in YouTube's plain format, as the engine would have built it:
-    ``fmt`` and ``xosf`` dropped from the address. A generated track that
-    the engine translated from another is not a track of the video's own
-    and is left out — its address carries the language it was asked in.
+    Each asked for with no form named: ``fmt`` and ``xosf`` dropped from
+    the address the engine built. Left out are a track the engine
+    translated from another — not a track of the video's own, its address
+    carrying the language it was asked in — and the engine's second
+    listing of a generated track, under its language with ``-orig``.
     """
     headers = info.get("http_headers") or {}
     user_agent = str(headers.get("User-Agent") or "")
@@ -390,15 +396,20 @@ def tracks_of(info: Mapping[str, Any]) -> list[Track]:
             continue
         for language, entries in container.items():
             url = _address(entries)
-            if url is not None and not _is_translation(url):
-                out.append(
-                    Track(
-                        language=str(language),
-                        kind=kind,
-                        url=_plain(url),
-                        user_agent=user_agent,
-                    )
+            if (
+                url is None
+                or _is_translation(url)
+                or _is_second_listing(str(language), kind)
+            ):
+                continue
+            out.append(
+                Track(
+                    language=str(language),
+                    kind=kind,
+                    url=_plain(url),
+                    user_agent=user_agent,
                 )
+            )
     return out
 
 
@@ -426,13 +437,24 @@ def _with_query(url: str, query: list[tuple[str, str]]) -> str:
 
 
 def _plain(url: str) -> str:
-    """The track in YouTube's plain format, as the engine builds its own."""
+    """The track's address with no form named: YouTube answers in its plain XML."""
     kept = [(k, v) for k, v in _query(url) if k not in ("fmt", "xosf")]
     return _with_query(url, kept)
 
 
 def _is_translation(url: str) -> bool:
     return any(key == "tlang" for key, _ in _query(url))
+
+
+def _is_second_listing(language: str, kind: YtSubtitleKind) -> bool:
+    """Whether this is the engine's second listing of a generated track.
+
+    The engine lists a generated track twice: under its language, and
+    again under that language with ``-orig`` added — one address, one
+    track. The second is left out, so that the track is named as a track
+    written by hand in that language is, and the two are seen to share it.
+    """
+    return kind is YtSubtitleKind.ASR and language.endswith("-orig")
 
 
 def _needs_token(url: str) -> bool:
@@ -504,23 +526,27 @@ def _milliseconds(value: str | None) -> int:
 def parse_track(body: bytes) -> list[Line]:
     """The lines of a track in YouTube's plain timed text.
 
-    One ``<text>`` to a line, with ``start`` and ``dur`` in seconds.
-    Lines with no text are dropped. A track never declares entities, and
-    an answer that does is not read; nor is one whose root is not
-    ``timedtext``, which is what an error page in XML's clothing is.
+    One ``<text>`` to a line, with ``start`` and ``dur`` in seconds, under
+    either root of ``TRACK_ROOTS``. Lines with no text are dropped. A
+    track never declares entities, and an answer that does is not read;
+    nor is one that is not a track — empty, not XML, or rooted at
+    something else — and the failure says which of the three it was.
     """
     if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
         raise Failure(
             "the track's answer declares entities, which a track never does"
         )
+    if not body:
+        raise Failure("the track's answer is empty")
     try:
         root = ElementTree.fromstring(body)
     except ElementTree.ParseError as error:
         raise Failure(
             "the track's answer is not in the form a track comes in"
         ) from error
-    if root.tag.rpartition("}")[2] != "timedtext":
-        raise Failure("the track's answer is not in the form a track comes in")
+    name = root.tag.rpartition("}")[2]
+    if name not in TRACK_ROOTS:
+        raise Failure(f"the track's answer is not a track but <{name}>")
     lines: list[Line] = []
     for node in root.iter("text"):
         text = (node.text or "").strip()
