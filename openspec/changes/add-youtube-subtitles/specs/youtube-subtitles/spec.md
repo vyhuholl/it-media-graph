@@ -1,0 +1,418 @@
+# Spec Delta
+
+## Purpose
+
+The subtitles layer: for every video of a seed channel, the one caption track in the video's own language, read from YouTube's site through an exit of its own and kept as its lines with their timings, and the rules that keep that reading slow, small and stoppable.
+
+## ADDED Requirements
+
+### Requirement: One Track A Video
+
+The system SHALL read, for every video of a seed channel, at most one caption track: the one in the video's own language, a track written by hand preferred over a generated one, and no translation. Where a generated track exists its language SHALL be the video's; without one, the first track in YouTube's order SHALL be taken.
+
+#### Scenario: A track by hand and a generated one
+
+- **GIVEN** a video with a generated track in English and one written by hand in English
+- **WHEN** its subtitles are read
+- **THEN** the one written by hand is kept
+
+#### Scenario: Translations only
+
+- **GIVEN** a video with a generated track in Russian and tracks written by hand in English and Spanish
+- **WHEN** its subtitles are read
+- **THEN** the generated Russian track is kept, and neither translation is asked for
+
+#### Scenario: No generated track
+
+- **GIVEN** a video with tracks written by hand in German and French, in that order, and none generated
+- **WHEN** its subtitles are read
+- **THEN** the German track is kept
+
+#### Scenario: A track that needs a token
+
+- **GIVEN** a video whose only track's address marks a token as required
+- **WHEN** its subtitles are read
+- **THEN** that track is not asked for
+- **AND** the video is recorded as having none
+
+### Requirement: A Track Is Kept As Its Lines
+
+Each line of a stored track SHALL hold its text, its start and its duration. The row SHALL hold the track's language, whether it was written by hand or generated, and when it was read, and nothing else of what YouTube answered.
+
+#### Scenario: A generated track is stored
+
+- **GIVEN** an answer holding twelve lines
+- **WHEN** the track is stored
+- **THEN** the row holds twelve lines, each with its text, its start and its duration
+- **AND** the row says the language, that the track was generated, and the time of the reading
+
+#### Scenario: Nothing of the answer beside the lines
+
+- **WHEN** a track is stored
+- **THEN** the row holds no address of the track, and nothing of the video's channel or counts
+
+### Requirement: A New Video Is Read At Its First Age
+
+A video SHALL be read the first time by the first run after it is `youtube_subtitles_first_age_hours` old, 48 by default.
+
+#### Scenario: Too young
+
+- **GIVEN** a video 47 hours old
+- **WHEN** a run finds videos due
+- **THEN** it is not asked for
+
+#### Scenario: Past the first age
+
+- **GIVEN** a video 49 hours old
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are read
+
+### Requirement: A Video Is Checked At Its Second Age
+
+A video SHALL be read a second time by the first run after it is `youtube_subtitles_second_age_days` old, 28 by default, and never again. That reading SHALL replace the stored track only with one written by hand where a generated one is kept, or fill a video that had none; otherwise the stored track and its time SHALL stay as they were. A reading taken at or past the second age SHALL count for both.
+
+#### Scenario: A track by hand appears
+
+- **GIVEN** a video whose first reading kept a generated track
+- **AND** a second reading 28 days after publication that finds one written by hand in the same language
+- **WHEN** the second reading is stored
+- **THEN** the row holds the track written by hand, and its time is that of the second reading
+
+#### Scenario: The same track again
+
+- **GIVEN** a video that kept a generated track at its first reading
+- **AND** a second reading that finds the same generated track and none written by hand
+- **WHEN** the second reading is stored
+- **THEN** the stored track and its time are as the first reading left them
+
+#### Scenario: Nothing, then a track
+
+- **GIVEN** a video recorded as having none at its first reading
+- **AND** a second reading that finds a generated track
+- **WHEN** the second reading is stored
+- **THEN** the row holds that track
+
+#### Scenario: Nothing both times
+
+- **GIVEN** a video recorded as having none at both readings
+- **WHEN** the second is recorded
+- **THEN** the video is not asked for again
+
+#### Scenario: A video read late
+
+- **GIVEN** a video 40 days old that was never read
+- **WHEN** its subtitles are read
+- **THEN** the reading counts for both
+- **AND** the video is not asked for again
+
+### Requirement: The Backfill Is Off Until Switched On
+
+While the backfill is off, a video SHALL be read only while the poll loop still tracks it, from the first age to the end of its horizon. Switched on, a video of any age past the first SHALL be read. The switch SHALL be an input of the role, off by default.
+
+#### Scenario: Off
+
+- **GIVEN** the backfill off, and a video 60 days old that was never read
+- **WHEN** a run finds videos due
+- **THEN** the video is not asked for
+
+#### Scenario: Off, and a video the loop still tracks
+
+- **GIVEN** the backfill off, and a video 10 days old that was never read
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are read
+
+#### Scenario: On
+
+- **GIVEN** the backfill on, and a video 60 days old that was never read
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are read
+
+### Requirement: Due Videos Are Read Longest First
+
+The videos due SHALL be read longest first, and among those of one length the newest first.
+
+#### Scenario: Three lengths
+
+- **GIVEN** three videos due, of 50, 5 and 20 minutes
+- **WHEN** a run reads them
+- **THEN** they are read in the order 50, 20, 5 minutes
+
+#### Scenario: One length
+
+- **GIVEN** two videos due of the same length, one a week old and one a day
+- **WHEN** a run reads them
+- **THEN** the day-old one is read first
+
+### Requirement: A Video Is Skipped By Hand
+
+`itgraph yt subtitles --skip` given a YouTube link or a video id SHALL record the video as unplayable, with the reason that the operator skipped it, and SHALL make no request.
+
+#### Scenario: A video that keeps failing
+
+- **GIVEN** a video that has ended two runs by a failure that is not YouTube's answer
+- **WHEN** `itgraph yt subtitles --skip` is given its id
+- **THEN** the video is recorded as unplayable, saying the operator skipped it
+- **AND** no later run asks for it
+
+### Requirement: A Broadcast That Has Not Ended Is Not Due
+
+A video whose broadcast has not ended — a premiere yet to start, a stream still live — SHALL NOT be read. A broadcast's ages SHALL count from when it ended.
+
+#### Scenario: A stream still live
+
+- **GIVEN** a stream that started three hours ago and is still live
+- **WHEN** a run finds videos due
+- **THEN** it is not asked for
+
+#### Scenario: A premiere yet to start
+
+- **GIVEN** a premiere scheduled for tomorrow
+- **WHEN** a run finds videos due
+- **THEN** it is not asked for
+
+#### Scenario: A broadcast that has ended
+
+- **GIVEN** a stream that ended three days ago
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are read
+- **AND** a stream that ended twenty hours ago is not
+
+### Requirement: Nothing Paces The Pass But Itself
+
+The pass SHALL read one video at a time, and SHALL wait `youtube_subtitles_gap_seconds`, 3 by default, between any two requests. Of a video it SHALL ask for nothing a subtitle needs: no player script, no manifest, no format and no track but the one kept.
+
+#### Scenario: Two videos due
+
+- **GIVEN** two videos due
+- **WHEN** a run reads them
+- **THEN** no request for the second begins before the gap that follows the last request for the first
+
+#### Scenario: What a video costs
+
+- **WHEN** a video is read
+- **THEN** nothing is asked of YouTube but the page and the player answers that name its tracks, and the one track kept
+
+#### Scenario: An answer that cannot be read
+
+- **GIVEN** a video whose answer cannot be parsed
+- **WHEN** it fails
+- **THEN** it is not asked for again in that run
+
+### Requirement: A Daily Ceiling Of Videos
+
+A run SHALL read at most `youtube_subtitles_run_videos` videos, 150 by default — an input of the role, as the daily ceiling is. Once the videos read in the last 24 hours reach `youtube_subtitles_daily_videos` — an input of the role, 0 by default — the pass SHALL read none. A video counts as read when YouTube was asked for it, whatever came of it. What a ceiling leaves SHALL stay due.
+
+#### Scenario: The default
+
+- **GIVEN** the daily ceiling at 0 and videos due
+- **WHEN** a run finds them
+- **THEN** no video is read and no request is made
+- **AND** the run is recorded as complete
+
+#### Scenario: The ceiling reached
+
+- **GIVEN** the daily ceiling at 3,000 and 3,000 videos asked for in the last 24 hours
+- **WHEN** a run finds 200 more due
+- **THEN** it reads none
+- **AND** once enough of those are more than 24 hours old, they are read
+
+#### Scenario: A run's own bound
+
+- **GIVEN** 700 videos due and a daily ceiling above that
+- **WHEN** a run reads them
+- **THEN** it reads 150
+- **AND** the next run reads the next 150
+
+### Requirement: A Monthly Budget Of Traffic
+
+The pass SHALL count the bytes every request of it transfers, and SHALL read no video once the bytes of the last 30 days reach `youtube_subtitles_monthly_gigabytes`, an input of the role, 250 by default.
+
+#### Scenario: What is counted
+
+- **WHEN** a video is read
+- **THEN** the run's count of bytes grows by all that the requests for it transferred, the page, the answers and the track alike
+
+#### Scenario: The budget reached
+
+- **GIVEN** the bytes of the last 30 days at the budget
+- **WHEN** a run finds videos due
+- **THEN** it reads none
+- **AND** once enough of those runs are more than 30 days old, it reads again
+
+### Requirement: One Bot Check Ends Collection Until A Person Resumes It
+
+The first answer that says the caller is a bot, or a 429, or a 403, SHALL end the run at once. It SHALL be recorded, and no later run SHALL make any request until `itgraph yt subtitles --resume` is run. Nothing SHALL be retried, and no other client, track or address tried in its place.
+
+#### Scenario: The third video of a run
+
+- **GIVEN** two videos read in a run
+- **AND** a third that YouTube answers by asking the caller to sign in to confirm it is not a bot
+- **WHEN** the answer arrives
+- **THEN** the run ends, and is recorded as halted
+- **AND** the first two keep what they got, and the third is still due
+
+#### Scenario: A later run while collection is halted
+
+- **GIVEN** a run halted and not resumed
+- **WHEN** the schedule starts another
+- **THEN** it makes no request, and is recorded as halted
+
+#### Scenario: A track refused
+
+- **GIVEN** a video whose track is answered with 403
+- **WHEN** the answer arrives
+- **THEN** the run ends, and is recorded as halted
+
+#### Scenario: Resumed
+
+- **GIVEN** a run halted
+- **WHEN** `itgraph yt subtitles --resume` is run
+- **THEN** the resume is recorded
+- **AND** the next run reads
+
+### Requirement: A Failure That Is Not YouTube's Answer
+
+A connection that cannot be made, a timeout, a proxy that does not answer, or an answer that cannot be read SHALL end the run as failed and leave the video due. It SHALL NOT be recorded as unplayable, and a run SHALL NOT ask for a second video after such a failure.
+
+#### Scenario: The proxy is down
+
+- **GIVEN** a proxy that refuses connections
+- **WHEN** a run starts
+- **THEN** it ends as failed, no reading recorded
+- **AND** the next run tries again
+
+#### Scenario: An answer that cannot be read
+
+- **GIVEN** a video whose answer the pass cannot parse
+- **WHEN** it fails
+- **THEN** the run ends as failed, and the video is still due
+
+#### Scenario: Nothing is marked by a failure
+
+- **GIVEN** a video that has ended ten runs by a failure that is not YouTube's answer
+- **WHEN** the route is mended
+- **THEN** the video is read like any other
+
+### Requirement: A Video That Failed Is Read After The Others
+
+Of the videos due, those that have never failed SHALL be read before any that has, longest first in each group, and the newest first among one length.
+
+#### Scenario: One that failed
+
+- **GIVEN** three videos due, of 50, 5 and 20 minutes, the one of 50 having failed once
+- **WHEN** a run reads them
+- **THEN** they are read in the order 20, 5, 50 minutes
+
+### Requirement: Refusals Are Recorded, Not Retried
+
+A video YouTube will not serve to a caller that is not signed in — private, removed, age-restricted, blocked for the exit's country, members-only — SHALL be recorded as unplayable, with YouTube's reason, and never asked for again. Three such in a row SHALL end the run as failed, and those three SHALL be left due.
+
+#### Scenario: A private video
+
+- **GIVEN** a video YouTube says is private
+- **WHEN** its subtitles are asked for
+- **THEN** it is recorded as unplayable with that reason
+- **AND** it is not asked for again, at the second age or ever
+
+#### Scenario: Three in a row
+
+- **GIVEN** a run that has read two videos as unplayable in a row
+- **WHEN** a third is refused the same way
+- **THEN** the run ends as failed
+- **AND** the three are left due, none recorded
+
+#### Scenario: Two, then a good one
+
+- **GIVEN** a run that has read two videos as unplayable in a row
+- **WHEN** a third answers with a track
+- **THEN** the run carries on
+- **AND** the two stay recorded
+
+### Requirement: Nothing Is Presented As A Person
+
+The pass SHALL sign in to nothing, send no cookie and use no token. It SHALL ask as an unnamed client, and for nothing else.
+
+#### Scenario: What the pass holds
+
+- **WHEN** the pass makes a request to YouTube's site
+- **THEN** it carries no cookie, no credential and no token of YouTube's
+
+### Requirement: The Pass Needs No Key And Spends No Unit
+
+Reading subtitles SHALL need no API key and SHALL book no unit in the quota ledger.
+
+#### Scenario: Neither pool moves
+
+- **WHEN** the pass reads a video
+- **THEN** no unit is booked, and neither pool's spending for the day changes
+
+### Requirement: The Pass Refuses Without Its Route
+
+When the settings of the subtitles' proxy are absent, `itgraph yt subtitles` SHALL exit non-zero before any request, naming what is missing. The pass SHALL never reach YouTube's site from the host's own address.
+
+#### Scenario: No proxy configured
+
+- **GIVEN** no proxy configured for the subtitles
+- **WHEN** `itgraph yt subtitles` runs
+- **THEN** it exits non-zero, naming the setting, having made no request
+
+#### Scenario: The proxy unreachable
+
+- **GIVEN** a proxy configured that refuses connections
+- **WHEN** `itgraph yt subtitles` runs
+- **THEN** it exits non-zero
+- **AND** nothing reaches YouTube's site from the host's own address
+
+### Requirement: Each Run Is Recorded
+
+Every run SHALL record when it started and ended, how it ended — complete, halted or failed — how many videos were due and read, how many requests it made and how many bytes it transferred. A halted run SHALL record when it was resumed. A run that dies before its end leaves no record.
+
+#### Scenario: A complete run
+
+- **WHEN** a run does everything its ceilings allow
+- **THEN** a record of it is stored as complete, with its counts
+
+#### Scenario: A run halted and resumed
+
+- **GIVEN** a run recorded as halted
+- **WHEN** it is resumed
+- **THEN** its record says when
+
+#### Scenario: A run that dies
+
+- **GIVEN** a run killed before it ends
+- **THEN** no record of it is stored
+
+### Requirement: A Stored Track Is Read Back By Link
+
+`itgraph yt subtitles` given a YouTube link or a video id SHALL print what is stored of that video — its language, whether the track was written by hand, when it was read, and each line with its start — and SHALL make no request to YouTube. Where nothing is stored it SHALL say why.
+
+#### Scenario: By link
+
+- **GIVEN** a video whose track was read
+- **WHEN** `itgraph yt subtitles` is given its link
+- **THEN** it prints the language, the kind of track, the time of the reading, then each line with its start
+- **AND** YouTube is not asked for anything
+
+#### Scenario: Nothing read yet
+
+- **GIVEN** a video that was never read
+- **WHEN** `itgraph yt subtitles` is given its id
+- **THEN** it says that no subtitles have been read
+
+#### Scenario: None, and unplayable
+
+- **GIVEN** one video recorded as having no track and one as unplayable
+- **WHEN** `itgraph yt subtitles` is given each id
+- **THEN** it says so for each, and for the second the reason YouTube gave
+
+### Requirement: A Run By Hand Is Bounded And Reports
+
+`itgraph yt subtitles --limit N` SHALL read at most N videos and then stop, whatever the daily ceiling, and SHALL print how many videos were due and read, how many requests it made and how many bytes it transferred. Its reading SHALL count towards the ceiling and the budget like any run's.
+
+#### Scenario: Three videos by hand
+
+- **GIVEN** the daily ceiling at 0 and 40 videos due
+- **WHEN** `itgraph yt subtitles --limit 3` is run
+- **THEN** at most three are read
+- **AND** the counts of the run are printed, and the three count towards the ceiling
