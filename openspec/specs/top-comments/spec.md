@@ -177,6 +177,28 @@ The poll loop SHALL read Telegram comments, one thread per idle moment and each 
 - **WHEN** its comments are asked for
 - **THEN** the video is removed with its readings and its embeddings, as any other request removes it
 
+### Requirement: A Video YouTube Withholds Is An Empty Reading
+
+A video whose threads YouTube will not give — one only members may see, among them — SHALL be recorded as an empty reading, as one whose comments are turned off is, and the run's record SHALL count it as refused and not as read.
+
+#### Scenario: A video YouTube will not give the threads of
+
+- **GIVEN** a video whose threads YouTube answers with `forbidden`, and another due behind it
+- **WHEN** the refresh runs
+- **THEN** an empty reading is recorded for it and the next video is asked
+- **AND** the run's record counts it as refused
+
+### Requirement: A Run Of Nothing But Refusals Fails
+
+A run whose first ten asks are all refused, none read before them, SHALL stop as failed, having recorded fewer than ten.
+
+#### Scenario: Nothing but refusals
+
+- **GIVEN** ten videos due, each answered `forbidden`
+- **WHEN** the refresh runs
+- **THEN** the run is recorded as failed
+- **AND** fewer than ten empty readings are recorded, and no video behind them is asked
+
 ### Requirement: The Backfill Is Off Until Switched On
 
 While the backfill is off, comments SHALL be read only for posts and videos young enough for their poll loop still to track them. Switched on, older ones SHALL be read too, the newest first, under a limit for each day that SHALL be configurable.

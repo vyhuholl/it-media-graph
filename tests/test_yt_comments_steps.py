@@ -1,8 +1,8 @@
 """The comments step of the refresh, and what the videos' reads recorded.
 
 Due-ness on real rows; the step against the fake API — its ceiling, the
-video that went, the comments that are off, and the record's counts.
-The request's own shape is `test_yt_comments.py`'s.
+video that went, the comments that are off, the video YouTube withholds,
+and the record's counts. The request's own shape is `test_yt_comments.py`'s.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -24,6 +24,7 @@ from itgraph.db.models import (
     YtCommentRead,
     YtDiscoveryPath,
     YtLang,
+    YtPassOutcome,
     YtQuotaPool,
     YtRawChannel,
     YtRawChannelSections,
@@ -38,8 +39,14 @@ from itgraph.db.yt_comments import (
     record_video_read,
     store_threads,
 )
+from itgraph.yt import client as yt_client
 from itgraph.yt.client import youtube
-from itgraph.yt.refresh import refresh_channels, run_refresh
+from itgraph.yt.refresh import (
+    REFUSED_BEFORE_A_READ,
+    RefreshSummary,
+    refresh_channels,
+    run_refresh,
+)
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=UTC)
 PUBLISHED = NOW - timedelta(days=8)
@@ -49,6 +56,12 @@ OWNER = "UCfake" + "0" * 18
 @pytest.fixture(autouse=True)
 def key(monkeypatch: pytest.MonkeyPatch) -> None:
     use_key(monkeypatch)
+
+
+def days_ago(days: int) -> datetime:
+    """A publication time against the real clock: a recorded run dates
+    itself, so its ages fall due by the clock and not by ``NOW``."""
+    return datetime.now(UTC) - timedelta(days=days)
 
 
 def video_payload(number: int, *, published: datetime, comments: int) -> dict:
@@ -303,11 +316,41 @@ async def test_a_late_read_fills_both_ages(database: Database) -> None:
 # --- the step ------------------------------------------------------------
 
 
-async def run_step(database: Database, fake: FakeYouTube) -> None:
+async def run_step(database: Database, fake: FakeYouTube) -> RefreshSummary:
     async with youtube(
         database, YtCommand.REFRESH, transport=fake.transport(), sleep=no_sleep
     ) as connected:
-        await refresh_channels(connected, database, now=NOW)
+        return await refresh_channels(connected, database, now=NOW)
+
+
+async def run_recorded(
+    database: Database, fake: FakeYouTube
+) -> RefreshSummary:
+    """The refresh as the timer runs it, so that its run is recorded at
+    its end — with the fake put behind the same call the timer makes."""
+    real_youtube = yt_client.youtube
+
+    def faked(database: Database, command: YtCommand) -> Any:
+        return real_youtube(
+            database, command, transport=fake.transport(), sleep=no_sleep
+        )
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(yt_client, "youtube", faked)
+        return await run_refresh(database)
+
+
+async def last_run(database: Database) -> tuple[Any, ...]:
+    """The newest run's record: how it ended, and what its comments step
+    found due, read and refused."""
+    async with database.session() as session:
+        record = await session.execute(
+            text(
+                "SELECT outcome, comments_due, comments_read, comments_refused "
+                "FROM yt_refresh_runs ORDER BY started_at DESC LIMIT 1"
+            )
+        )
+        return tuple(record.one())
 
 
 async def test_the_refresh_ends_with_the_comments(database: Database) -> None:
@@ -388,37 +431,104 @@ async def test_comments_off_are_an_empty_reading(database: Database) -> None:
     assert await thread_ids(database) == []
 
 
+async def test_a_video_youtube_withholds_is_an_empty_reading(
+    database: Database,
+) -> None:
+    withheld = await seed_video(database, 1, published=days_ago(9))
+    after = await seed_video(database, 2, published=days_ago(10))
+    fake = FakeYouTube(
+        withheld={withheld},
+        comment_threads={
+            after: {
+                "items": [{"id": "fakethread0001", "snippet": {}}],
+                "pageInfo": {"totalResults": 1},
+            }
+        },
+    )
+    summary = await run_recorded(database, fake)
+
+    # Its age is spent on nothing, and the step went on to the next video.
+    assert await rows(database) == [
+        (withheld, 0, 0, True),
+        (after, 1, 1, True),
+    ]
+    assert await thread_ids(database) == ["fakethread0001"]
+    assert summary.line().endswith("; comments due 2, read 1, refused 1")
+    assert await last_run(database) == ("complete", 2, 1, 1)
+
+
+async def seed_a_run_of_videos(database: Database) -> None:
+    """Two more videos than refusals fail a run: enough for the guard to
+    trip with videos still unasked behind it. Newest first, video 1."""
+    for number in range(1, REFUSED_BEFORE_A_READ + 3):
+        await seed_video(database, number, published=days_ago(8 + number))
+
+
+async def test_nothing_but_refusals_fails_the_run(database: Database) -> None:
+    """Every ask refused and nothing read: a request wrong for every
+    video, which spends no more ages than finding that out costs."""
+    await seed_a_run_of_videos(database)
+    fake = FakeYouTube(
+        withheld={
+            video_id(number) for number in range(1, REFUSED_BEFORE_A_READ + 1)
+        }
+    )
+    summary = await run_recorded(database, fake)
+
+    assert summary.outcome is YtPassOutcome.FAILED
+    assert await last_run(database) == (
+        "failed",
+        REFUSED_BEFORE_A_READ + 2,
+        0,
+        REFUSED_BEFORE_A_READ,
+    )
+    # The refusal that stopped the run spent no age, and the videos
+    # behind it were never asked: all three are still due.
+    async with database.session() as session:
+        due = await due_videos(session, now=datetime.now(UTC), limit=10)
+    assert [item.video_id for item in due] == [
+        video_id(REFUSED_BEFORE_A_READ),
+        video_id(REFUSED_BEFORE_A_READ + 1),
+        video_id(REFUSED_BEFORE_A_READ + 2),
+    ]
+
+
+async def test_refusals_after_a_read_do_not_fail_the_run(
+    database: Database,
+) -> None:
+    await seed_a_run_of_videos(database)
+    # The newest video is read; every one behind it is withheld.
+    fake = FakeYouTube(
+        withheld={
+            video_id(number) for number in range(2, REFUSED_BEFORE_A_READ + 3)
+        },
+        comment_threads={
+            video_id(1): {
+                "items": [{"id": "fakethread0001", "snippet": {}}],
+                "pageInfo": {"totalResults": 1},
+            }
+        },
+    )
+    summary = await run_recorded(database, fake)
+
+    assert summary.stopped is None
+    assert await last_run(database) == (
+        "complete",
+        REFUSED_BEFORE_A_READ + 2,
+        1,
+        REFUSED_BEFORE_A_READ + 1,
+    )
+
+
 async def test_the_record_counts_the_comments(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from itgraph.yt import client as yt_client
-
-    def faked(database: Database, command: YtCommand) -> Any:
-        return real_youtube(
-            database, command, transport=fake.transport(), sleep=no_sleep
-        )
-
     # Ages against the real clock: run_refresh dates the run itself.
-    await seed_video(
-        database, 1, published=datetime.now(UTC) - timedelta(days=8)
-    )
-    await seed_video(
-        database, 2, published=datetime.now(UTC) - timedelta(days=9)
-    )
-    await seed_video(
-        database, 3, published=datetime.now(UTC) - timedelta(days=10)
-    )
+    await seed_video(database, 1, published=days_ago(8))
+    await seed_video(database, 2, published=days_ago(9))
+    await seed_video(database, 3, published=days_ago(10))
     monkeypatch.setattr(settings, "youtube_comments_daily_units", 2)
-    real_youtube = yt_client.youtube
     fake = FakeYouTube()
-    monkeypatch.setattr(yt_client, "youtube", faked)
-    await run_refresh(database)
+    await run_recorded(database, fake)
 
-    async with database.session() as session:
-        record = await session.execute(
-            text(
-                "SELECT comments_due, comments_read FROM yt_refresh_runs "
-                "ORDER BY started_at DESC LIMIT 1"
-            )
-        )
-        assert tuple(record.one()) == (3, 2)
+    assert await last_run(database) == ("complete", 3, 2, 0)

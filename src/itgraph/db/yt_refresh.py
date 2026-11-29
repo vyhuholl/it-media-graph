@@ -1,11 +1,11 @@
 """The refresh's own record: one row per run of `yt refresh`.
 
-The refresh is a daily job, and its last step — the late readings of past
-uploads — can stop for quota without failing anything a cluster would
-notice. This row is what says whether a run did everything that was due:
-written once, at the run's end, so a run killed part way leaves none and
-does not count as complete. Counts of its own work and its error, no API
-data.
+The refresh is a daily job, and its last steps — the late readings of past
+uploads, then the comments due — can stop for quota without failing
+anything a cluster would notice. This row is what says whether a run did
+everything that was due: written once, at the run's end, so a run killed
+part way leaves none and does not count as complete. Counts of its own
+work and its error, no API data.
 """
 
 from datetime import datetime
@@ -27,6 +27,7 @@ async def record_run(
     late_read: int,
     comments_due: int,
     comments_read: int,
+    comments_refused: int,
     error: str | None,
 ) -> None:
     session.add(
@@ -38,6 +39,7 @@ async def record_run(
             late_read=late_read,
             comments_due=comments_due,
             comments_read=comments_read,
+            comments_refused=comments_refused,
             error=error,
         )
     )

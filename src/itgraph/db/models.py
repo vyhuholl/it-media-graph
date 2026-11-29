@@ -2848,12 +2848,13 @@ class YtWatchPass(Base):
 class YtRefreshRun(Base):
     """What one run of `yt refresh` did, and how it ended.
 
-    The refresh is a daily job whose last step takes the late readings of
-    past uploads; a run that stops there for quota leaves no other trace.
-    This row is what the monitoring reads: a newest complete run that is
-    old is a refresh that has stopped doing its work. Written once, at the
-    run's end, so a process killed part way leaves no row and does not
-    count as complete. Counts of its own work and its error, no API data.
+    The refresh is a daily job whose last steps take the late readings of
+    past uploads and the comments due that day; a run that stops there
+    for quota leaves no other trace. This row is what the monitoring
+    reads: a newest complete run that is old is a refresh that has stopped
+    doing its work. Written once, at the run's end, so a process killed
+    part way leaves no row and does not count as complete. Counts of its
+    own work and its error, no API data.
     """
 
     __tablename__ = "yt_refresh_runs"
@@ -2871,6 +2872,11 @@ class YtRefreshRun(Base):
         Integer, server_default=text("0")
     )
     comments_read: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
+    # How many of the step's videos YouTube would not give the threads
+    # of — recorded as empty readings, so counted apart from the reads.
+    comments_refused: Mapped[int] = mapped_column(
         Integer, server_default=text("0")
     )
     error: Mapped[str | None] = mapped_column(Text)

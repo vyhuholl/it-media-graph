@@ -18,6 +18,7 @@ from itgraph.yt.client import YouTube
 __all__ = [
     "AUTHOR_FIELDS",
     "COMMENTS_DISABLED",
+    "FORBIDDEN",
     "THREAD_FIELDS",
     "VideoComments",
     "read_video_comments",
@@ -51,6 +52,11 @@ THREAD_FIELDS = (
 # step records as an empty reading rather than one it stops for.
 COMMENTS_DISABLED = "commentsDisabled"
 
+# YouTube's answer when it will not give a video's threads to this caller.
+# A members-only video is one: the Data API returns the video as any other,
+# with a comment count of its own, so nothing tells it off beforehand.
+FORBIDDEN = "forbidden"
+
 
 @dataclass(frozen=True, slots=True)
 class VideoComments:
@@ -72,8 +78,9 @@ async def read_video_comments(
 
     ``None`` when YouTube no longer returns the video — the caller
     removes it as any other request removes it. An answer of no threads
-    is a `VideoComments` of none: a video whose comments are turned off
-    never reaches here, the request having failed with its own reason.
+    is a `VideoComments` of none: a video whose comments are turned off,
+    and one whose threads YouTube will not give, never reach here, the
+    request having failed with its own reason.
     """
     params = {
         "part": "snippet,replies",

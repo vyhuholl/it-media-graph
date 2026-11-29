@@ -6,6 +6,7 @@ the key is spelled out in words, so gitleaks and a reviewer can both
 tell it from a real one (those start `AIza`).
 """
 
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -218,6 +219,10 @@ class FakeYouTube:
     ``videos.list``. Records every request it saw. ``queued`` answers
     come first, in order — that is how a test makes YouTube fail.
 
+    ``withheld`` names the videos whose threads it will not give to
+    ``commentThreads.list``: answered ``forbidden``, as a members-only
+    video is.
+
     ``batch_404`` makes an id call that names a missing channel or video
     answer 404 for the whole call instead of leaving it out: the
     documented error whose scope the documentation does not state.
@@ -233,6 +238,7 @@ class FakeYouTube:
         sections: dict[str, dict[str, Any]] | None = None,
         searches: dict[tuple[str, str], list[str]] | None = None,
         comment_threads: dict[str, dict[str, Any]] | None = None,
+        withheld: Collection[str] = (),
     ) -> None:
         self.sections = dict(sections or {})
         # (query, type) -> the channel of each result, in order.
@@ -241,6 +247,7 @@ class FakeYouTube:
         # no body answers none, as a video whose comments are closed does
         # not answer threads.
         self.comment_threads = dict(comment_threads or {})
+        self.withheld = set(withheld)
         self.channels = {resource["id"]: resource for resource in resources}
         self.legacy = {
             name.lower(): id_ for name, id_ in (legacy or {}).items()
@@ -293,6 +300,17 @@ class FakeYouTube:
             )
         if self.method(request) == "commentThreads":
             video = params.get("videoId", "")
+            if video in self.withheld:
+                return httpx.Response(
+                    403,
+                    json=error_body(
+                        403,
+                        "forbidden",
+                        "One or more of the requested comment threads "
+                        "cannot be retrieved due to insufficient "
+                        "permissions.",
+                    ),
+                )
             body = self.comment_threads.get(video)
             if body is None:
                 return httpx.Response(

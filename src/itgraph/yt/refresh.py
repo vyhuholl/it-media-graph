@@ -29,8 +29,9 @@ weeks or months after it was published is seen within days. Last,
 because fetching a past upload's data takes a reading too, and a video
 refreshed in this run is then not due another.
 
-Each run is recorded at its end — how it ended, and how many late
-readings were due and taken — which is what the monitoring reads.
+Each run is recorded at its end — how it ended, how many late readings
+were due and taken, and how many videos' comments were due, read and
+refused — which is what the monitoring reads.
 
 Logs carry ids and nothing YouTube said.
 """
@@ -74,6 +75,7 @@ from itgraph.yt.channels import IDS_PER_CALL, by_ids
 from itgraph.yt.client import YouTube
 from itgraph.yt.comments import (
     COMMENTS_DISABLED,
+    FORBIDDEN,
     VideoComments,
     read_video_comments,
 )
@@ -84,6 +86,13 @@ from itgraph.yt_schedule import late_reading_due
 __all__ = ["RefreshSummary", "refresh_channels", "run_refresh"]
 
 logger = logging.getLogger(__name__)
+
+# A run refused this many times before it has read one video stops as
+# failed. Ten refusals in a row are likelier a request wrong for every
+# video than ten members-only videos at the head of a newest-first list,
+# and such a request would spend every age it asked about — three
+# thousand a day — and store nothing. Nine are spent before it is caught.
+REFUSED_BEFORE_A_READ = 10
 
 
 def _now() -> datetime:
@@ -112,6 +121,7 @@ class RefreshSummary:
     late_read: int = 0
     comments_due: int = 0
     comments_read: int = 0
+    comments_refused: int = 0
     stopped: QuotaError | YtError | None = None
     attempted: bool = True
 
@@ -135,6 +145,8 @@ class RefreshSummary:
         line += (
             f"; comments due {self.comments_due}, read {self.comments_read}"
         )
+        if self.comments_refused:
+            line += f", refused {self.comments_refused}"
         return line
 
     @property
@@ -252,6 +264,7 @@ async def run_refresh(
             late_read=summary.late_read,
             comments_due=summary.comments_due,
             comments_read=summary.comments_read,
+            comments_refused=summary.comments_refused,
             error=None if summary.stopped is None else str(summary.stopped),
         )
     logger.info("refresh run: %s", summary.outcome.value)
@@ -384,13 +397,22 @@ async def _read_comments(
 
     Last, after the late readings: one request a video, the general
     pool's, under its own ceiling measured in booked units — what it
-    leaves is due again tomorrow, and the record says how many were due
-    and how many were read. Each video is committed before the next, so
-    a run stopped part way keeps what it read.
+    leaves is due again tomorrow, and the record says how many were due,
+    read and refused. Each video is committed before the next, so a run
+    stopped part way keeps what it read.
 
-    A video YouTube no longer returns is removed as any other request
-    removes it; one whose comments are turned off is recorded as an
-    empty reading, which spends its age the same way a read does.
+    A video YouTube no longer returns is removed, as any other request
+    removes it. One whose comments are turned off, and one whose threads
+    YouTube will not give this caller — a members-only video — is
+    recorded as an empty reading, which spends its age the same way a
+    read does; the second is counted, since it says what was missed
+    rather than what the video is. Anything else stops the step.
+
+    A refusal is one video's while the step has read one. Before that, a
+    run of them is a request wrong for every video rather than a run of
+    videos only members may see, and the run stops as failed at
+    ``REFUSED_BEFORE_A_READ``: such a request would spend every age it
+    asked about and store nothing.
     """
     # The day the ledger books under, not the pass's `now`: the client
     # books against the real clock, so the ceiling reads the same day
@@ -415,6 +437,7 @@ async def _read_comments(
             return
 
         read_at = now
+        refused = False
         try:
             found = await read_video_comments(
                 youtube,
@@ -422,9 +445,26 @@ async def _read_comments(
                 cap=settings.comments_cap,
             )
         except ApiError as error:
-            if error.reason != COMMENTS_DISABLED:
+            if error.reason not in (COMMENTS_DISABLED, FORBIDDEN):
                 summary.stopped = error
                 return
+            refused = error.reason == FORBIDDEN
+            if refused:
+                summary.comments_refused += 1
+                logger.info(
+                    "YouTube will not give the comments of %s", video.video_id
+                )
+                if (
+                    not summary.comments_read
+                    and summary.comments_refused >= REFUSED_BEFORE_A_READ
+                ):
+                    summary.stopped = YtError(
+                        "YouTube refused the comments of the first "
+                        f"{summary.comments_refused} videos asked and gave "
+                        "none: the request may be wrong for every video "
+                        f"({error})"
+                    )
+                    return
             found = VideoComments(threads=[], total=0)
         except (QuotaError, YtError) as exc:
             summary.stopped = exc
@@ -452,4 +492,5 @@ async def _read_comments(
                 stored=len(found.threads),
                 total=found.total,
             )
-        summary.comments_read += 1
+        if not refused:
+            summary.comments_read += 1
