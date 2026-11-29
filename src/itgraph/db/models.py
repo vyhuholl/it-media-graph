@@ -615,6 +615,39 @@ class YtPassOutcome(enum.StrEnum):
     FAILED = "failed"
 
 
+class YtSubtitleKind(enum.StrEnum):
+    """How a video's caption track came to be."""
+
+    MANUAL = "manual"
+    ASR = "asr"
+
+
+class YtSubtitleReading(enum.StrEnum):
+    """What a reading of a video's subtitles found.
+
+    ``unreadable`` is YouTube refusing to serve the video to a caller
+    that is not signed in — private, removed, age-restricted — or the
+    operator skipping one; the video is never asked for again.
+    """
+
+    FOUND = "found"
+    NONE = "none"
+    UNREADABLE = "unreadable"
+
+
+class YtSubtitleRunOutcome(enum.StrEnum):
+    """How one run of the subtitles pass ended.
+
+    ``halted`` is YouTube's bot check, a 429 or a 403: the newest run
+    that ended so and was not resumed keeps every later run from making
+    a request.
+    """
+
+    COMPLETE = "complete"
+    HALTED = "halted"
+    FAILED = "failed"
+
+
 class YtRequestOutcome(enum.StrEnum):
     """What came of a booked request.
 
@@ -2368,6 +2401,115 @@ class YtCommentRead(Base):
 
     def __repr__(self) -> str:
         return f"YtCommentRead(video_id={self.video_id!r})"
+
+
+class YtRawSubtitle(Base):
+    """A video's caption track: the one in its own language, as lines.
+
+    Kept the way YouTube's raw layer keeps everything: replaced by a
+    later reading only with a better track — one written by hand where
+    a generated one is kept — and gone with the video. Each line holds
+    its ``start`` and ``duration`` in milliseconds and its ``text``;
+    nothing else of what YouTube answered is stored, no address of the
+    track and nothing of the channel.
+    """
+
+    __tablename__ = "yt_raw_subtitles"
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    language: Mapped[str] = mapped_column(Text)
+    kind: Mapped[YtSubtitleKind] = mapped_column(
+        _pg_enum(YtSubtitleKind, "yt_subtitle_kind")
+    )
+    lines: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"YtRawSubtitle(video_id={self.video_id!r})"
+
+
+class YtSubtitleRead(Base):
+    """A video's two readings of its subtitles, and what each found.
+
+    ``YtCommentRead``'s shape: one row per video, each reading in a pair
+    of columns of its own, and a reading taken at or after the second
+    age fills both. ``failures`` counts the times YouTube was asked and
+    the pass failed for a reason that is not YouTube's answer — nothing
+    is ever marked by one; a video that has failed is only read after
+    those that have not. ``last_attempt_at`` is the last time YouTube
+    was asked for the video, whatever came of it: what the daily ceiling
+    counts. ``reason`` is YouTube's for a video it will not serve, or
+    the operator's for one skipped by hand.
+    """
+
+    __tablename__ = "yt_subtitle_reads"
+    __table_args__ = (
+        Index("ix_yt_subtitle_reads_last_attempt_at", "last_attempt_at"),
+    )
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    first_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_outcome: Mapped[YtSubtitleReading | None] = mapped_column(
+        _pg_enum(YtSubtitleReading, "yt_subtitle_reading")
+    )
+    second_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    second_outcome: Mapped[YtSubtitleReading | None] = mapped_column(
+        _pg_enum(YtSubtitleReading, "yt_subtitle_reading")
+    )
+    failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    reason: Mapped[str | None] = mapped_column(Text)
+
+    def __repr__(self) -> str:
+        return f"YtSubtitleRead(video_id={self.video_id!r})"
+
+
+class YtSubtitleRun(Base):
+    """What one run of ``yt subtitles`` did, and how it ended.
+
+    Written once, at the run's end, so a process killed part way leaves
+    no row. ``halted`` with no ``resumed_at`` is the state that keeps
+    every later run from making a request. What it spent — videos,
+    requests, bytes — is what the ceilings and the budget are counted
+    from, and is the pass's and the operator's to read: the exporter is
+    granted the moments and the outcome alone.
+    """
+
+    __tablename__ = "yt_subtitle_runs"
+    __table_args__ = (Index("ix_yt_subtitle_runs_started_at", "started_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[YtSubtitleRunOutcome] = mapped_column(
+        _pg_enum(YtSubtitleRunOutcome, "yt_subtitle_run_outcome")
+    )
+    videos_due: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    videos_read: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    found: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    none: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    unreadable: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    requests: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    bytes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    error: Mapped[str | None] = mapped_column(Text)
+    resumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"YtSubtitleRun(started_at={self.started_at})"
 
 
 class YtRawLookup(Base):

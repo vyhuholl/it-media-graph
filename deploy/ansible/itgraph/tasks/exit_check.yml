@@ -1,5 +1,5 @@
 ---
-# The address the internet sees, directly and through the proxy, from two pods: the
+# The address the internet sees, directly and through each proxy, from two pods: the
 # proxy's side cannot go direct, by its labels. This is what catches a proxy that
 # accepts connections and sends them out from the host's own address, in which state
 # the collector's own route line is correct. No address is printed: the exit's is the
@@ -26,54 +26,59 @@
   no_log: true
 
 # The password is expanded by the pod's shell from its environment: never an
-# argument, which a process listing would show.
-- name: Read the address through the proxy
-  ansible.builtin.include_tasks: one_shot.yml
-  vars:
-    __itgraph_shot:
-      name: itgraph-check-proxied
-      labels: "{{ __itgraph_may_reach_proxy }}"
-      deadline: 120
-      containers:
-        - name: itgraph
-          image: "{{ itgraph_image }}"
-          command:
-            - sh
-            - -c
-            - >-
-              ALL_PROXY="socks5://${PROXY_USERNAME}:${PROXY_PASSWORD}@${PROXY_HOST}:${PROXY_PORT}"
-              curl -fsS --max-time 20 https://api.ipify.org
-          envFrom:
-            - "{{ __itgraph_from_telegram }}"
-          resources: "{{ __itgraph_job_resources }}"
+# argument, which a process listing would show. One pod for each proxy there is:
+# the collector's always, the subtitles' where a YouTube key is configured.
+- name: Read the address through each proxy
+  ansible.builtin.include_tasks: exit_probe.yml
+  loop: >-
+    {{ [{'name': 'itgraph-proxy', 'probe': 'proxied', 'labels': __itgraph_may_reach_proxy,
+         'env': __itgraph_from_telegram, 'exit': 'the proxy',
+         'outbound': 'itgraph_proxy_outbound'}]
+        + ([{'name': 'itgraph-proxy-youtube', 'probe': 'proxied-youtube',
+             'labels': __itgraph_may_reach_youtube, 'env': __itgraph_from_youtube_exit,
+             'exit': "the subtitles' proxy", 'outbound': 'itgraph_proxy_outbound_youtube'}]
+           if __itgraph_has_youtube | bool else []) }}
+  loop_control:
+    loop_var: __itgraph_exit
 
-- name: Keep the proxied reading
-  ansible.builtin.set_fact:
-    __itgraph_proxied_address: "{{ __itgraph_shot_result }}"
-  no_log: true
-
-- name: Assert the exit is the VPN's
+# Not a loop: a looped task prints each item, and an item holds the address its
+# pod read. One assertion over them all, and a message that names no address.
+- name: Assert each exit is the VPN's
   ansible.builtin.assert:
     that:
       - __itgraph_direct_address.phase == 'Succeeded'
-      - __itgraph_proxied_address.phase == 'Succeeded'
       - __itgraph_direct_address.logs | trim | length > 0
-      - __itgraph_proxied_address.logs | trim | length > 0
-      - __itgraph_direct_address.logs | trim != __itgraph_proxied_address.logs | trim
+      - __itgraph_proxied | rejectattr('phase', 'eq', 'Succeeded') | list | length == 0
+      - __itgraph_proxied | map(attribute='logs') | map('trim') | reject('eq', '') | list | length == __itgraph_proxied | length
+      - __itgraph_proxied | selectattr('logs', 'eq', __itgraph_direct_address.logs) | list | length == 0
     fail_msg: >-
-      {% if __itgraph_direct_address.phase != 'Succeeded' or __itgraph_proxied_address.phase != 'Succeeded' %}The
-      two readings must both answer: direct {{ __itgraph_direct_address.phase }}, through the proxy
-      {{ __itgraph_proxied_address.phase }}.{% else %}The address seen through the proxy is the host's own: it
-      accepts connections and sends them out directly, the one state the collector's route line cannot
-      catch. Check itgraph_proxy_outbound.{% endif %}
+      {%- set direct = __itgraph_direct_address -%}
+      {%- set unanswered = __itgraph_proxied | rejectattr('phase', 'eq', 'Succeeded') | list -%}
+      {%- set silent = __itgraph_proxied | map(attribute='logs') | map('trim') | select('eq', '') | list -%}
+      {%- set own = [] -%}
+      {%- for item in __itgraph_proxied -%}
+      {%-   if item.logs | trim == direct.logs | trim -%}
+      {%-     set _ = own.append(item) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- if direct.phase != 'Succeeded' or direct.logs | trim == '' or unanswered or silent -%}
+      The readings must both answer: direct {{ direct.phase }}, through
+      {% for item in __itgraph_proxied %}{{ item.exit }} {{ item.phase }}{{ ', ' if not loop.last }}{% endfor %}.
+      {%- else -%}
+      The address seen through {{ own | map(attribute='exit') | join(' and ') }} is the host's
+      own: it accepts connections and sends them out directly, the one state the collector's
+      route line cannot catch. Check {{ own | map(attribute='outbound') | join(' and ') }}.
+      {%- endif %}
     quiet: true
   when: itgraph_telegram_collection | bool
 
 - name: Assert nothing leaves where this environment does not collect
   ansible.builtin.assert:
-    that: __itgraph_proxied_address.phase == 'Failed'
+    that: __itgraph_proxied | rejectattr('phase', 'eq', 'Failed') | list | length == 0
     fail_msg: >-
-      A connection through the proxy succeeded, in an environment whose proxy should close every one. Stop
-      and read itgraph_proxy_outbound.
+      A connection through
+      {{ __itgraph_proxied | rejectattr('phase', 'eq', 'Failed') | map(attribute='exit') | join(' and ') }}
+      succeeded, in an environment whose proxy should close every one. Stop and read
+      {{ __itgraph_proxied | rejectattr('phase', 'eq', 'Failed') | map(attribute='outbound') | join(' and ') }}.
     quiet: true
   when: not (itgraph_telegram_collection | bool)

@@ -82,7 +82,10 @@ COPY --from=builder /app/models ./models
 
 # The build checks itself, because the deploy has nowhere to install
 # what is missing: the entry point answers, the client is a 16, the
-# clock knows Moscow, and the two binaries exist.
+# clock knows Moscow, the two binaries exist, and the subtitles' engine —
+# with no extra of its own — turns a SOCKS address into options without a
+# network, as the pass needs it to and as the package httpx lacks for a
+# SOCKS proxy is there.
 RUN set -eux; \
     itgraph --help > /dev/null; \
     pg_dump --version | grep -q '^pg_dump (PostgreSQL) 16\.'; \
@@ -90,7 +93,8 @@ RUN set -eux; \
     [ -s /app/models/multilingual-e5-small/model_O4.onnx ]; \
     [ -s /app/models/multilingual-e5-small/tokenizer.json ]; \
     command -v age; \
-    command -v curl
+    command -v curl; \
+    python -c "import socksio, yt_dlp; from yt_dlp.networking._helper import make_socks_proxy_opts; make_socks_proxy_opts('socks5h://itgraph:test-proxy-password@proxy.invalid:1080')"
 
 USER itgraph
 # What the manifests' `args` are handed to: `args: ["watch"]` runs

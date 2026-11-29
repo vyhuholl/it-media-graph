@@ -195,7 +195,11 @@ def test_output_and_errors_stay_apart(env: dict[str, str]) -> None:
 
 @pytest.mark.parametrize(
     ("flag", "variant"),
-    [("--session", "session"), ("--backups", "backups")],
+    [
+        ("--session", "session"),
+        ("--subtitles", "subtitles"),
+        ("--backups", "backups"),
+    ],
 )
 def test_a_flag_picks_what_the_job_holds(
     env: dict[str, str], flag: str, variant: str

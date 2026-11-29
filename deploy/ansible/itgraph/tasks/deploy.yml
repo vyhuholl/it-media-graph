@@ -119,10 +119,16 @@
         __itgraph_what: proxy
         __itgraph_stream: "{{ __itgraph_streams.proxy }}"
 
-    - name: Follow the proxy
+    # Each proxy of its own: the collector's, and where a key is configured
+    # the subtitles', so that one that did not come up is put back alone. By
+    # name: a looped task prints its item, and a proxy's holds its password.
+    - name: Follow each proxy
       ansible.builtin.include_tasks: rollout.yml
+      loop: "{{ __itgraph_proxies_rendered | map(attribute='name') | list }}"
+      loop_control:
+        loop_var: __itgraph_proxy_name
       vars:
-        __itgraph_workload: deployment/itgraph-proxy
+        __itgraph_workload: "deployment/{{ __itgraph_proxy_name }}"
 
     - name: Check the exit
       ansible.builtin.import_tasks: exit_check.yml
@@ -234,11 +240,8 @@
       register: __itgraph_deployed_now
       changed_when: false
 
-    - name: Keep which workloads this run rolled, and which it gave a new template
+    - name: Keep which workloads this run gave a new template
       ansible.builtin.set_fact:
-        __itgraph_rolled_here: >-
-          {{ (__itgraph_changed | default([])) | select('in', ['watch', 'bot', 'metrics', 'proxy'])
-             | map('regex_replace', '^', 'itgraph-') | list }}
         __itgraph_new_templates: >-
           {%- set out = [] -%}
           {%- for found in (__itgraph_deployed_now.stdout | default('{"items": []}', true) | from_json)['items'] -%}
@@ -249,8 +252,18 @@
           {%- endfor -%}
           {{ out }}
         __itgraph_long_running: >-
-          {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics', 'itgraph-proxy']
+          {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics']
+             + (__itgraph_proxies_rendered | map(attribute='name') | list)
              + (['itgraph-watch'] if itgraph_telegram_collection | bool else []) }}
+
+    # A proxy restarts exactly when this run gave it a new template, and each
+    # of the two on its own.
+    - name: Keep which workloads this run rolled
+      ansible.builtin.set_fact:
+        __itgraph_rolled_here: >-
+          {{ (__itgraph_changed | default([])) | select('in', ['watch', 'bot', 'metrics'])
+             | map('regex_replace', '^', 'itgraph-') | list
+             + (__itgraph_new_templates | select('in', __itgraph_proxies | map(attribute='name') | list)) }}
 
     - name: Watch them settle
       ansible.builtin.import_tasks: settle.yml

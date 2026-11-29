@@ -39,11 +39,15 @@ __itgraph_in_database: >-
 __itgraph_list_dump: 'rc=0; pg_restore --list >/dev/null || rc=$?; cat >/dev/null; exit "$rc"'
 
 # The Deployments a run follows, and where each says which template it is at.
-__itgraph_deployments: [itgraph-watch, itgraph-bot, itgraph-metrics, itgraph-proxy]
+# The subtitles' proxy is one of them only where it is rendered.
+__itgraph_deployments: >-
+  {{ ['itgraph-watch', 'itgraph-bot', 'itgraph-metrics']
+     + (__itgraph_proxies_rendered | map(attribute='name') | list) }}
 __itgraph_revision_key: deployment.kubernetes.io/revision
 
 __itgraph_database_host: itgraph-postgres
 __itgraph_proxy_host: itgraph-proxy
+__itgraph_proxy_host_youtube: itgraph-proxy-youtube
 
 # Each role's password, marked on the database's Secret once it is set: a hash,
 # of 64 random characters, and never the value.
@@ -87,7 +91,20 @@ __itgraph_config: >-
        'TELEGRAM_SESSION': itgraph_session_path,
        'YOUTUBE_BACKFILL_ENABLED': itgraph_youtube_backfill_enabled | bool | string | lower,
        'COMMENTS_BACKFILL_ENABLED': itgraph_comments_backfill_enabled | bool | string | lower,
+       'YOUTUBE_SUBTITLES_DAILY_VIDEOS': itgraph_subtitles_daily_videos | string,
+       'YOUTUBE_SUBTITLES_RUN_VIDEOS': itgraph_subtitles_run_videos | string,
+       'YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES': itgraph_subtitles_monthly_gigabytes | string,
+       'YOUTUBE_SUBTITLES_BACKFILL_ENABLED': itgraph_subtitles_backfill_enabled | bool | string | lower,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_telegram_api} if itgraph_telegram_api | length > 0 else {}) }}
+
+# The subtitles pass's settings, read by its Job at each run it starts. The
+# long-running workloads read none of them, and their checksums leave them out,
+# so moving the pass's ceiling or its backfill's switch restarts nothing.
+__itgraph_subtitles_keys:
+  - YOUTUBE_SUBTITLES_DAILY_VIDEOS
+  - YOUTUBE_SUBTITLES_RUN_VIDEOS
+  - YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES
+  - YOUTUBE_SUBTITLES_BACKFILL_ENABLED
 
 # Each Secret's keys, read by what names it. Each workload holds only its own.
 __itgraph_secrets:
@@ -127,31 +144,55 @@ __itgraph_offsite_secret:
 __itgraph_youtube_secret:
   itgraph-youtube:
     YOUTUBE_API_KEY: "{{ itgraph_youtube_api_key }}"
+# The subtitles pass's way to its proxy, and nothing else: the settings the
+# collector's pod reads from itgraph-telegram, for the other proxy and with
+# the other password. Where no key is configured there is no such pass, and
+# no pod holds the password.
+__itgraph_youtube_exit_secret:
+  itgraph-youtube-exit:
+    PROXY_TYPE: socks5
+    PROXY_HOST: "{{ __itgraph_proxy_host_youtube }}"
+    PROXY_PORT: "1080"
+    PROXY_USERNAME: itgraph
+    PROXY_PASSWORD: "{{ itgraph_proxy_password_youtube }}"
 __itgraph_has_youtube: "{{ itgraph_youtube_api_key | length > 0 }}"
 __itgraph_has_offsite: "{{ itgraph_backup_offsite == 'b2' }}"
 __itgraph_all_secrets: >-
   {{ __itgraph_secrets
      | combine(__itgraph_offsite_secret if __itgraph_has_offsite | bool else {})
-     | combine(__itgraph_youtube_secret if __itgraph_has_youtube | bool else {}) }}
+     | combine(__itgraph_youtube_secret if __itgraph_has_youtube | bool else {})
+     | combine(__itgraph_youtube_exit_secret if __itgraph_has_youtube | bool else {}) }}
 
-# The proxy's whole configuration. Exactly one outbound and no routing section:
-# whatever is not sent through it has nowhere to go, so an unreachable exit fails
-# the connection instead of leaving from the host's own address.
-__itgraph_proxy_config:
-  log:
-    loglevel: warning
-  inbounds:
-    - listen: 0.0.0.0
-      port: 1080
-      protocol: socks
-      settings:
-        auth: password
-        udp: false
-        accounts:
-          - user: itgraph
-            pass: "{{ itgraph_proxy_password }}"
-  outbounds:
-    - "{{ itgraph_proxy_outbound }}"
+# Each proxy: its name, the password of its SOCKS input, its one outbound, and
+# the whole configuration built from those two — exactly one outbound and no
+# routing section, so whatever is not sent through it has nowhere to go and an
+# unreachable exit fails the connection instead of leaving from the host's own
+# address. Two proxies rather than one with two ways out, so that a mistake
+# cannot send a workload by the other's exit: the collector's, and the
+# subtitles', a config of its own that is changed, blanked or dropped without
+# touching the collector's route. The second is rendered only where a YouTube
+# key is configured.
+__itgraph_proxies: >-
+  {%- set out = [] -%}
+  {%- for proxy in [
+       {'name': 'itgraph-proxy', 'password': itgraph_proxy_password,
+        'outbound': itgraph_proxy_outbound, 'may_reach': __itgraph_may_reach_proxy,
+        'checksum': 'proxy'},
+       {'name': 'itgraph-proxy-youtube', 'password': itgraph_proxy_password_youtube,
+        'outbound': itgraph_proxy_outbound_youtube, 'may_reach': __itgraph_may_reach_youtube,
+        'checksum': 'proxy_youtube'},
+     ] -%}
+  {%-   set _ = out.append(proxy | combine({'config': {
+         'log': {'loglevel': 'warning'},
+         'inbounds': [{'listen': '0.0.0.0', 'port': 1080, 'protocol': 'socks',
+                       'settings': {'auth': 'password', 'udp': false,
+                                    'accounts': [{'user': 'itgraph', 'pass': proxy.password}]}}],
+         'outbounds': [proxy.outbound],
+       }})) -%}
+  {%- endfor -%}
+  {{ out }}
+__itgraph_proxies_rendered: >-
+  {{ __itgraph_proxies if __itgraph_has_youtube | bool else __itgraph_proxies[:1] }}
 
 # What restricted asks of a pod and of each container. readOnlyRootFilesystem is
 # not among what it asks, and every container sets it all the same.
@@ -175,6 +216,7 @@ __itgraph_from_bot: {secretRef: {name: itgraph-bot}}
 __itgraph_from_metrics: {secretRef: {name: itgraph-metrics}}
 __itgraph_from_offsite: {secretRef: {name: itgraph-offsite}}
 __itgraph_from_youtube: {secretRef: {name: itgraph-youtube}}
+__itgraph_from_youtube_exit: {secretRef: {name: itgraph-youtube-exit}}
 
 __itgraph_tmp_mount: {name: tmp, mountPath: /tmp}
 __itgraph_tmp_volume: {name: tmp, emptyDir: {sizeLimit: 1Gi}}
@@ -183,10 +225,13 @@ __itgraph_session_volume: {name: session, persistentVolumeClaim: {claimName: itg
 __itgraph_backups_mount: {name: backups, mountPath: /backups}
 __itgraph_backups_volume: {name: backups, persistentVolumeClaim: {claimName: itgraph-backups}}
 
-# What a pod may reach, by label: database, telegram, internet. Nothing else
-# leaves a pod but DNS (templates/network-policies.yaml.j2).
+# What a pod may reach, by label: database, telegram, youtube, internet. Nothing
+# else leaves a pod but DNS (templates/network-policies.yaml.j2). `telegram`
+# and `youtube` each name a proxy: the collector's and the subtitles', and no
+# pod carries both.
 __itgraph_may_reach_database: {"itgraph/database": "true"}
 __itgraph_may_reach_proxy: {"itgraph/telegram": "true"}
+__itgraph_may_reach_youtube: {"itgraph/youtube": "true"}
 __itgraph_may_reach_internet: {"itgraph/internet": "true"}
 
 # The collector's pod, the one the Deployment runs and the one tried where
@@ -483,6 +528,24 @@ __itgraph_cronjobs_youtube:
         args: [yt, rising-lookups]
         env_from: "{{ __itgraph_youtube_env }}"
         resources: "{{ __itgraph_job_resources }}"
+  # The subtitles pass: read from YouTube's site, never its Data API, so it
+  # reaches the database and the subtitles' proxy alone — the label `youtube`
+  # and not `internet`, and no API key.
+  - name: itgraph-yt-subtitles
+    schedule: "{{ itgraph_yt_subtitles_schedule }}"
+    # A run missed while the host was off starts when it is back, the same hour.
+    starting_deadline: 1800
+    # Fifty-five minutes: a run of 150 videos at four requests every three
+    # seconds and a half is about 35, with room for a slower exit.
+    active_deadline: 3300
+    labels: >-
+      {{ __itgraph_may_reach_database | combine(__itgraph_may_reach_youtube) }}
+    containers:
+      - name: itgraph
+        args: [yt, subtitles]
+        env_from: >-
+          {{ [__itgraph_from_config, __itgraph_from_database, __itgraph_from_youtube_exit] }}
+        resources: "{{ __itgraph_job_resources }}"
 __itgraph_cronjobs_walk:
   - name: itgraph-yt-backfill
     schedule: "{{ itgraph_yt_backfill_schedule }}"
@@ -512,8 +575,15 @@ __itgraph_retired:
   - [cronjob, itgraph-score]
   - [secret, itgraph-env]
   - [networkpolicy, deny-all-ingress]
+# Without a key, the subtitles' proxy goes with the pass that uses it: its
+# Deployment, its Service and the two Secrets that hold its configuration and
+# its password.
 __itgraph_retired_youtube: >-
-  {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'], ['secret', 'itgraph-youtube']]
+  {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'],
+       ['secret', 'itgraph-youtube'],
+       ['cronjob', 'itgraph-yt-subtitles'], ['deployment', 'itgraph-proxy-youtube'],
+       ['service', 'itgraph-proxy-youtube'], ['secret', 'itgraph-proxy-youtube'],
+       ['secret', 'itgraph-youtube-exit']]
       if not (__itgraph_has_youtube | bool) else [])
      + ([['cronjob', 'itgraph-yt-backfill']]
         if not (__itgraph_has_youtube | bool and itgraph_youtube_backfill_enabled | bool) else [])

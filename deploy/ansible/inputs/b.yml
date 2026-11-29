@@ -28,3 +28,6 @@ itgraph_proxy_outbound:
   protocol: blackhole
 itgraph_youtube_api_key: ""
 itgraph_backup_offsite: none
+itgraph_proxy_password_youtube: fakeYoutubeProxyPasswordSetBbbbb
+itgraph_proxy_outbound_youtube:
+  protocol: blackhole

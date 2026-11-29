@@ -292,6 +292,10 @@ SCHEDULES = {
     "itgraph-yt-offer": ("0 11 * * *", 46800, 1800),
     # Hourly, for a new seed; a late start gives way to the next hour's.
     "itgraph-yt-backfill": ("30 * * * *", 3300, 3000),
+    # The subtitles pass, hourly at seven past; a missed run starts the same
+    # hour, and 150 videos at four requests every three seconds and a half are
+    # about 35 minutes.
+    "itgraph-yt-subtitles": ("7 * * * *", 1800, 3300),
 }
 
 
@@ -431,6 +435,8 @@ SECRET_KEYS = {
         ("CronJob", "itgraph-yt-refresh", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-yt-lookup", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-yt-backfill", {"YOUTUBE_API_KEY"}),
+        # The subtitles pass holds the password of its own proxy.
+        ("CronJob", "itgraph-yt-subtitles", {"PROXY_PASSWORD"}),
         (
             "Deployment",
             "itgraph-watch",
@@ -507,6 +513,15 @@ def test_a_key_absent_means_no_youtube_job_and_no_key(
         s
         for s in of(objects, "Secret")
         if s["metadata"]["name"] == "itgraph-youtube"
+    ]
+    # Nor the subtitles' proxy, either of its Secrets, or its Service. Their
+    # network policies are there as everywhere, selecting nothing.
+    assert not [
+        obj
+        for obj in objects
+        if obj["kind"] != "NetworkPolicy"
+        and obj["metadata"]["name"]
+        in {"itgraph-proxy-youtube", "itgraph-youtube-exit"}
     ]
     for _, _, spec in pods(objects):
         for container in containers(spec):
@@ -694,10 +709,15 @@ REACH = {
     "itgraph-yt-refresh": {"itgraph/database", "itgraph/internet"},
     "itgraph-yt-lookup": {"itgraph/database", "itgraph/internet"},
     "itgraph-yt-backfill": {"itgraph/database", "itgraph/internet"},
+    # The subtitles pass: YouTube's site through the subtitles' proxy, and
+    # never the Data API's way.
+    "itgraph-yt-subtitles": {"itgraph/database", "itgraph/youtube"},
     "itgraph-proxy": {"itgraph/internet"},
+    "itgraph-proxy-youtube": {"itgraph/internet"},
     "itgraph-postgres": set(),
     "console-plain": {"itgraph/database", "itgraph/internet"},
     "console-session": {"itgraph/database", "itgraph/telegram"},
+    "console-subtitles": {"itgraph/database", "itgraph/youtube"},
     "console-backups": {"itgraph/database"},
 }
 
@@ -712,7 +732,12 @@ def test_each_workload_carries_exactly_its_labels(
             key
             for key in labels
             if key
-            in {"itgraph/database", "itgraph/telegram", "itgraph/internet"}
+            in {
+                "itgraph/database",
+                "itgraph/telegram",
+                "itgraph/youtube",
+                "itgraph/internet",
+            }
         }
         assert reach == REACH[name], name
     assert seen == set(REACH)
@@ -1025,7 +1050,7 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
 ) -> None:
     objects = everything(rendered["a"])
     jobs = console_jobs(objects)
-    assert set(jobs) == {"plain", "session", "backups"}
+    assert set(jobs) == {"plain", "session", "subtitles", "backups"}
     for job in jobs.values():
         assert job["metadata"]["generateName"] == "itgraph-console-"
         assert job["metadata"]["labels"]["itgraph/console"] == "true"
@@ -1040,12 +1065,18 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
 
     assert mounted("plain") == {"tmp"}
     assert mounted("session") == {"tmp", "session"}
+    assert mounted("subtitles") == {"tmp"}
     assert mounted("backups") == {"tmp", "backups"}
 
     [plain] = jobs["plain"]["spec"]["template"]["spec"]["containers"]
     assert "TELEGRAM_API_HASH" not in keys_read(objects, plain)
     [session] = jobs["session"]["spec"]["template"]["spec"]["containers"]
     assert "TELEGRAM_API_HASH" in keys_read(objects, session)
+    # The subtitles' variant holds its proxy's settings and no Telegram
+    # credential: what the schedule's pod holds, and nothing more.
+    [subtitles] = jobs["subtitles"]["spec"]["template"]["spec"]["containers"]
+    assert "PROXY_PASSWORD" in keys_read(objects, subtitles)
+    assert "TELEGRAM_API_HASH" not in keys_read(objects, subtitles)
 
 
 def test_nothing_ignored_is_in_the_image() -> None:
@@ -1125,3 +1156,299 @@ def test_no_public_artifact_names_anything_real(tmp_path: Path) -> None:
             text = path.read_text()
             for word in forbidden:
                 assert word not in text, (path.name, word)
+
+
+# --- the subtitles' proxy, its job and their settings ------------------------
+
+
+def proxy_config_named(objects: Objects, name: str) -> dict[str, Any]:
+    secret = named(objects, "Secret", name)
+    config: dict[str, Any] = json.loads(secret["stringData"]["config.json"])
+    return config
+
+
+def test_with_a_key_the_subtitles_proxy_is_beside_the_collector_s(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    objects = everything(rendered["a"])
+    for kind in ("Deployment", "Service", "Secret"):
+        named(objects, kind, "itgraph-proxy-youtube")
+    deployment = named(objects, "Deployment", "itgraph-proxy-youtube")
+    assert deployment["spec"]["selector"]["matchLabels"] == {
+        "app": "itgraph-proxy-youtube"
+    }
+    assert deployment["spec"]["strategy"]["type"] == "Recreate"
+    # The collector's proxy under another name: the same pod, with the same
+    # restricted settings.
+    collector = named(objects, "Deployment", "itgraph-proxy")
+    assert (
+        deployment["spec"]["template"]["spec"]["containers"]
+        == collector["spec"]["template"]["spec"]["containers"]
+    )
+    assert (
+        deployment["spec"]["template"]["spec"]["securityContext"]
+        == (collector["spec"]["template"]["spec"]["securityContext"])
+    )
+    service = named(objects, "Service", "itgraph-proxy-youtube")
+    assert service["spec"]["selector"] == {"app": "itgraph-proxy-youtube"}
+
+
+def test_each_proxy_has_its_own_password_and_its_one_way_out(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    objects = everything(rendered["a"])
+    pairs = (
+        ("itgraph-proxy", "itgraph_proxy_password", "itgraph_proxy_outbound"),
+        (
+            "itgraph-proxy-youtube",
+            "itgraph_proxy_password_youtube",
+            "itgraph_proxy_outbound_youtube",
+        ),
+    )
+    for name, password, outbound in pairs:
+        config = proxy_config_named(objects, name)
+        [inbound] = config["inbounds"]
+        assert inbound["settings"]["accounts"] == [
+            {"user": "itgraph", "pass": inputs[password]}
+        ]
+        assert config["outbounds"] == [inputs[outbound]]
+        assert "routing" not in config
+    # Two configs, not one given twice.
+    assert (
+        inputs["itgraph_proxy_password"]
+        != inputs["itgraph_proxy_password_youtube"]
+    )
+    assert (
+        inputs["itgraph_proxy_outbound"]
+        != inputs["itgraph_proxy_outbound_youtube"]
+    )
+
+
+def test_the_collector_s_pod_and_secret_are_what_they_were(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """The subtitles' proxy was added beside the collector's, not through it."""
+    objects = everything(rendered["a"])
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    telegram = named(objects, "Secret", "itgraph-telegram")["stringData"]
+    assert set(telegram) == {
+        "TELEGRAM_API_ID",
+        "TELEGRAM_API_HASH",
+        "PROXY_TYPE",
+        "PROXY_HOST",
+        "PROXY_PORT",
+        "PROXY_USERNAME",
+        "PROXY_PASSWORD",
+    }
+    assert telegram["PROXY_HOST"] == "itgraph-proxy"
+    assert telegram["PROXY_PASSWORD"] == inputs["itgraph_proxy_password"]
+    watch = named(objects, "Deployment", "itgraph-watch")["spec"]["template"]
+    assert watch["metadata"]["labels"] == {
+        "app": "itgraph-watch",
+        "itgraph/database": "true",
+        "itgraph/telegram": "true",
+    }
+    assert [
+        container["envFrom"] for container in watch["spec"]["containers"]
+    ] == [
+        [
+            {"configMapRef": {"name": "itgraph-config"}},
+            {"secretRef": {"name": "itgraph-database"}},
+            {"secretRef": {"name": "itgraph-telegram"}},
+        ]
+    ]
+
+
+def test_the_subtitles_job_holds_its_own_proxy_s_settings_and_no_other_secret(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    objects = everything(rendered["a"])
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    exit_settings = named(objects, "Secret", "itgraph-youtube-exit")[
+        "stringData"
+    ]
+    assert exit_settings == {
+        "PROXY_TYPE": "socks5",
+        "PROXY_HOST": "itgraph-proxy-youtube",
+        "PROXY_PORT": "1080",
+        "PROXY_USERNAME": "itgraph",
+        "PROXY_PASSWORD": inputs["itgraph_proxy_password_youtube"],
+    }
+    # Not the collector's password, which that pod cannot reach.
+    assert exit_settings["PROXY_PASSWORD"] != inputs["itgraph_proxy_password"]
+    job = named(objects, "CronJob", "itgraph-yt-subtitles")["spec"][
+        "jobTemplate"
+    ]["spec"]["template"]
+    assert job["metadata"]["labels"] == {
+        "app": "itgraph-yt-subtitles",
+        "itgraph/database": "true",
+        "itgraph/youtube": "true",
+    }
+    [container] = job["spec"]["containers"]
+    assert container["args"] == ["yt", "subtitles"]
+    assert container["envFrom"] == [
+        {"configMapRef": {"name": "itgraph-config"}},
+        {"secretRef": {"name": "itgraph-database"}},
+        {"secretRef": {"name": "itgraph-youtube-exit"}},
+    ]
+
+
+def test_the_subtitles_settings_reach_the_pods_and_restart_nothing(
+    rendered: dict[str, dict[str, Objects]], tmp_path: Path
+) -> None:
+    def settings(streams: dict[str, Objects]) -> tuple[str, ...]:
+        config = named(everything(streams), "ConfigMap", "itgraph-config")[
+            "data"
+        ]
+        return (
+            config["YOUTUBE_SUBTITLES_DAILY_VIDEOS"],
+            config["YOUTUBE_SUBTITLES_RUN_VIDEOS"],
+            config["YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES"],
+            config["YOUTUBE_SUBTITLES_BACKFILL_ENABLED"],
+        )
+
+    # Nothing is read until the operator says how much a day.
+    assert settings(rendered["a"]) == ("0", "150", "250", "false")
+
+    moved = render_set(
+        "a",
+        tmp_path / "subtitles-moved",
+        extra={
+            "itgraph_subtitles_daily_videos": 500,
+            "itgraph_subtitles_run_videos": 100,
+            "itgraph_subtitles_monthly_gigabytes": 300,
+            "itgraph_subtitles_backfill_enabled": True,
+        },
+    )
+    assert settings(moved) == ("500", "100", "300", "true")
+
+    def annotation(streams: dict[str, Objects], name: str) -> str:
+        deployment = named(everything(streams), "Deployment", name)
+        checksum: str = deployment["spec"]["template"]["metadata"][
+            "annotations"
+        ]["itgraph/config-checksum"]
+        return checksum
+
+    # A Job reads them each time it starts: no long-running workload does.
+    for name in (
+        "itgraph-watch",
+        "itgraph-bot",
+        "itgraph-metrics",
+        "itgraph-proxy",
+    ):
+        assert annotation(moved, name) == annotation(rendered["a"], name), name
+
+
+def test_a_new_config_for_the_subtitles_exit_restarts_that_proxy_alone(
+    rendered: dict[str, dict[str, Objects]], tmp_path: Path
+) -> None:
+    def annotation(streams: dict[str, Objects], name: str) -> str:
+        deployment = named(everything(streams), "Deployment", name)
+        checksum: str = deployment["spec"]["template"]["metadata"][
+            "annotations"
+        ]["itgraph/config-checksum"]
+        return checksum
+
+    for extra in (
+        {"itgraph_proxy_password_youtube": "fakeAnotherYoutubePasswordAaaa"},
+        {
+            "itgraph_proxy_outbound_youtube": {
+                "protocol": "vless",
+                "settings": {
+                    "vnext": [
+                        {
+                            "address": "fake-vpn-exit-a-third.invalid",
+                            "port": 443,
+                        }
+                    ]
+                },
+            }
+        },
+    ):
+        moved = render_set("a", tmp_path / "new-exit", extra=extra)
+        assert annotation(moved, "itgraph-proxy-youtube") != annotation(
+            rendered["a"], "itgraph-proxy-youtube"
+        )
+        for name in (
+            "itgraph-proxy",
+            "itgraph-watch",
+            "itgraph-bot",
+            "itgraph-metrics",
+        ):
+            assert annotation(moved, name) == annotation(
+                rendered["a"], name
+            ), name
+
+
+def test_the_subtitles_proxy_is_opened_to_the_subtitles_job_alone(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    for name in SETS:
+        objects = everything(rendered[name])
+        policies = {
+            policy["metadata"]["name"]: policy
+            for policy in of(objects, "NetworkPolicy")
+        }
+        reach = policies["itgraph-reach-youtube-proxy"]
+        assert reach["spec"]["podSelector"]["matchLabels"] == {
+            "itgraph/youtube": "true"
+        }
+        assert reach["spec"]["policyTypes"] == ["Egress"]
+        assert reach["spec"]["egress"] == [
+            {
+                "to": [
+                    {
+                        "podSelector": {
+                            "matchLabels": {"app": "itgraph-proxy-youtube"}
+                        }
+                    }
+                ],
+                "ports": [{"protocol": "TCP", "port": 1080}],
+            }
+        ]
+        proxy = policies["itgraph-proxy-youtube"]
+        assert proxy["spec"]["podSelector"]["matchLabels"] == {
+            "app": "itgraph-proxy-youtube"
+        }
+        assert proxy["spec"]["policyTypes"] == ["Ingress"]
+        assert proxy["spec"]["ingress"] == [
+            {
+                "from": [
+                    {
+                        "podSelector": {
+                            "matchLabels": {"itgraph/youtube": "true"}
+                        }
+                    }
+                ],
+                "ports": [{"protocol": "TCP", "port": 1080}],
+            }
+        ]
+        # The collector's proxy is opened as it was: to `itgraph/telegram`.
+        collector = policies["itgraph-proxy"]
+        assert collector["spec"]["ingress"][0]["from"] == [
+            {"podSelector": {"matchLabels": {"itgraph/telegram": "true"}}}
+        ]
+
+
+def test_neither_label_is_carried_by_the_other_s_workloads(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """So that neither workload can be made to leave by the other's exit."""
+    for name, labels, _ in pods(everything(rendered["a"])):
+        if name == "itgraph-watch":
+            assert "itgraph/youtube" not in labels
+        elif name in ("itgraph-yt-subtitles", "console-subtitles"):
+            assert "itgraph/telegram" not in labels
+            assert "itgraph/internet" not in labels
+
+
+def test_without_a_key_the_console_has_no_subtitles_variant(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """No proxy to reach and no Secret to hold: the variant would name both."""
+    assert set(console_jobs(everything(rendered["b"]))) == {
+        "plain",
+        "session",
+        "backups",
+    }

@@ -1,6 +1,11 @@
 {#- What scripts/on-host.sh creates per command: a Job that sleeps, execed into and
     deleted. A machine that goes away leaves it to end by itself, with exit 0, so it
-    raises no failure, and the TTL takes it away. No secret is in here. -#}
+    raises no failure, and the TTL takes it away. No secret is in here.
+
+    The `subtitles` variant reaches the subtitles' proxy and the database and holds
+    no Telegram credential: a first run of the subtitles pass by hand, a resume after
+    a halt, or a video skipped reach what the schedule's pod reaches and no more.
+    It exists only where a YouTube key is configured, as that proxy does. -#}
 {%- set variants = {
       'plain': {
         'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_internet),
@@ -20,7 +25,14 @@
         'mounts': [__itgraph_backups_mount],
         'volumes': [__itgraph_backups_volume],
       },
-    } -%}
+    } | combine({
+      'subtitles': {
+        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_youtube),
+        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_youtube_exit],
+        'mounts': [],
+        'volumes': [],
+      },
+    } if __itgraph_has_youtube | bool else {}) -%}
 apiVersion: v1
 kind: ConfigMap
 metadata:

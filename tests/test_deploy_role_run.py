@@ -46,6 +46,17 @@ def pod_answers(
     ]
 
 
+def proxied_answers(
+    logs: str, *, phase: str = "Succeeded"
+) -> list[dict[str, Any]]:
+    """The two probes of a collecting environment's exit: through the
+    collector's proxy, and through the subtitles' where a key is configured."""
+    return [
+        *pod_answers("itgraph-check-proxied", phase=phase, logs=logs),
+        *pod_answers("itgraph-check-proxied-youtube", phase=phase, logs=logs),
+    ]
+
+
 @pytest.mark.parametrize(
     ("extra", "names"),
     [
@@ -89,6 +100,21 @@ def pod_answers(
             "closes every connection",
         ),
         ({"itgraph_proxy_outbound": {"protocol": "freedom"}}, "`freedom`"),
+        # The subtitles' proxy is held to the same, each on its own.
+        (
+            {
+                "itgraph_proxy_password_youtube": "has a @ in it and is long enough"
+            },
+            "itgraph_proxy_password_youtube",
+        ),
+        (
+            {"itgraph_proxy_outbound_youtube": {"protocol": "blackhole"}},
+            "itgraph_proxy_outbound_youtube closes every connection",
+        ),
+        (
+            {"itgraph_proxy_outbound_youtube": {"protocol": "freedom"}},
+            "itgraph_proxy_outbound_youtube has no protocol",
+        ),
         ({"itgraph_b2_application_key": ""}, "all three"),
         ({"itgraph_backup_age_recipient": ""}, "all three"),
         (
@@ -123,6 +149,23 @@ def test_a_real_outbound_is_refused_where_collection_is_off(
 
     assert run.failed
     assert "a real exit has no business here" in run.output
+    assert run.calls == []
+
+
+def test_a_real_second_outbound_is_refused_where_collection_is_off(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "main",
+        inputs="b",
+        extra={"itgraph_proxy_outbound_youtube": {"protocol": "vless"}},
+    )
+
+    assert run.failed
+    assert "itgraph_proxy_outbound_youtube is not `protocol: blackhole`" in (
+        run.output
+    )
     assert run.calls == []
 
 
@@ -648,18 +691,43 @@ def test_every_pod_the_role_runs_once_waits_for_the_network_policies(
         "exit_check",
         rules=[
             *pod_answers("itgraph-check-direct", logs=ADDRESS),
-            *pod_answers("itgraph-check-proxied", logs=OTHER),
+            *proxied_answers(OTHER),
         ],
     )
 
     assert not run.failed, run.output
     created = [yaml.safe_load(call["stdin"]) for call in run.called("create")]
-    assert len(created) == 2
+    # Direct, through the collector's proxy, and through the subtitles'.
+    assert len(created) == 3
     for pod in created:
         [init] = pod["spec"]["initContainers"]
         assert init["command"][0] == "sleep"
         assert init["securityContext"]["readOnlyRootFilesystem"] is True
         assert init["image"] == pod["spec"]["containers"][0]["image"]
+    # Each probe reads its proxy's password from that proxy's Secret alone.
+    by_name = {pod["metadata"]["name"]: pod for pod in created}
+    collector, subtitles = (
+        by_name["itgraph-check-proxied"],
+        by_name["itgraph-check-proxied-youtube"],
+    )
+    assert collector["spec"]["containers"][0]["envFrom"] == [
+        {"secretRef": {"name": "itgraph-telegram"}}
+    ]
+    assert subtitles["spec"]["containers"][0]["envFrom"] == [
+        {"secretRef": {"name": "itgraph-youtube-exit"}}
+    ]
+    assert collector["metadata"]["labels"] == {
+        "app": "itgraph-check-proxied",
+        "itgraph/telegram": "true",
+    }
+    assert subtitles["metadata"]["labels"] == {
+        "app": "itgraph-check-proxied-youtube",
+        "itgraph/youtube": "true",
+    }
+    assert (
+        collector["spec"]["containers"][0]["command"]
+        == (subtitles["spec"]["containers"][0]["command"])
+    )
 
 
 def test_a_schema_at_head_is_not_behind(tmp_path: Path) -> None:
@@ -872,11 +940,7 @@ def exit_rules(
 ) -> list[dict[str, Any]]:
     return [
         *pod_answers("itgraph-check-direct", logs=direct),
-        *pod_answers(
-            "itgraph-check-proxied",
-            phase="Succeeded" if ok else "Failed",
-            logs=proxied,
-        ),
+        *proxied_answers(proxied, phase="Succeeded" if ok else "Failed"),
     ]
 
 
@@ -1377,7 +1441,7 @@ def whole_run_rules(
         *state_rules(version=version, channels=channels),
         *pod_answers("itgraph-migrate"),
         *pod_answers("itgraph-check-direct", logs=ADDRESS),
-        *pod_answers("itgraph-check-proxied", logs=OTHER),
+        *proxied_answers(OTHER),
         *pod_answers("itgraph-check-session"),
         rule("get secret itgraph-postgres", marks),
         rule("get cronjobs", json.dumps(SCHEDULES)),

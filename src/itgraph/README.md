@@ -218,7 +218,9 @@ Do not run `login` repeatedly in a loop if the code does not arrive: failed atte
 
 Required on any collection host. What matters is not "a datacenter IP" by itself — Telegram is blocked in the operator's country, so the account already connects through a commercial VPN, which is also a datacenter IP, and collected 211 thousand messages in eleven days without hitting a single limit on collection. What stands out is not a datacenter, but **an IP nobody else connects from**: a VPS's own address is used by exactly one thing, and that thing is the collector. You therefore need an exit shared with real humans: a VPN provider's SOCKS5 endpoint if available, or a residential proxy.
 
-On the collection host that exit is not an external endpoint directly, but an xray proxy inside the namespace (`itgraph-proxy`): password-protected SOCKS input inside, and a single outbound outside — the same VPN server the laptop used, so Telegram sees no IP change across the move. The proxy has no `freedom` outbound and no fallback route, so an unreachable exit drops the connection rather than leaking the host's own IP; the bot and YouTube connect directly — the host IP poses no risk to them.
+On the collection host that exit is not an external endpoint directly, but an xray proxy inside the namespace (`itgraph-proxy`): password-protected SOCKS input inside, and a single outbound outside — the same VPN server the laptop used, so Telegram sees no IP change across the move. The proxy has no `freedom` outbound and no fallback route, so an unreachable exit drops the connection rather than leaking the host's own IP; the bot and YouTube's Data API connect directly — the host IP poses no risk to them.
+
+A second proxy (`itgraph-proxy-youtube`) stands beside it for one job: YouTube's subtitles are read from the site, not the Data API, and the host's own address is refused there. It is built the same way — one outbound and no routing — and has a config of its own, another password and another label (`itgraph/youtube`), so that it is changed, blanked or dropped without touching the collector's route, and no pod reaches both proxies. Only the subtitles job carries that label. It exists only where a YouTube key is configured.
 
 If unset, connections go direct; that was the working setup on the operator's laptop, where the address was shared with real users.
 
@@ -232,15 +234,17 @@ PROXY_PASSWORD=     # optional; never commit, same as api hash
 
 Settings are validated as a whole: a host without a port, a port without a host, a username without a host, or an unknown type fails at **settings load**, before anything connects. Otherwise a half-configured setup would surface hours later on an unattended machine and look like a collector bug rather than a typo in `.env`. On the collection host, the playbook puts these values into a Secret: `itgraph-proxy`, port 1080, SOCKS username and password.
 
-**Only MTProto is proxied.**
+**Only MTProto and the subtitles are proxied.**
 
 | command | what it does | route |
 |---|---|---|
 | `login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch` | MTProto as the user account | via proxy |
+| `yt subtitles` (the pass) | YouTube's site, for a video's caption track | via the subtitles' proxy |
 | `bot` | Bot API over plain HTTPS | direct |
+| every other `yt` command | the Data API with a key | direct |
 | `derive`, `alerts`, `affiliates` | offline, no network | — |
 
-The bot intentionally bypasses the proxy: it carries no ban risk, and an extra proxy in its path is just another failure point for zero gain.
+The bot intentionally bypasses the proxy: it carries no ban risk, and an extra proxy in its path is just another failure point for zero gain. The Data API goes direct for the same reason.
 
 **There is no fallback, and that is the core design choice here.** An unreachable proxy fails the command with a non-zero exit code. No `try` around the connection, no retry without proxy, no library option that falls back quietly. A proxy that silently drops to a direct connection is worse than having no proxy at all: the process keeps running, logs look green, and the whole time the account is connecting from the exact IP you meant to hide. A safety control whose failure looks like success turns a known risk into an unknown one.
 
@@ -815,6 +819,8 @@ The bot connects under this role through the same `DATABASE_URL` variable — ex
 | `itgraph_youtube_quota_exhausted{bucket}` | `1` if YouTube marked that quota bucket exhausted for the day |
 | `itgraph_youtube_last_complete_pass_timestamp_seconds` | when `yt watch` last completed a full pass |
 | `itgraph_youtube_last_complete_refresh_timestamp_seconds` | when `yt refresh` last completed in full including late readings (quota-halted excluded); `0` if never |
+| `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | when the newest `yt subtitles` run that ended `complete`, `halted` or `failed` ended; `0` if never. A schedule still fires while collection is halted, so this and the series below are what say whether anything is read |
+| `itgraph_youtube_subtitles_halted` | `1` while the newest `yt subtitles` run stopped on YouTube's bot check, a 429 or a 403 and nobody has run `yt subtitles --resume`; else `0` |
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | age of the oldest API payload of each kind; omitted if none of that kind exist |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | age of the oldest undelivered alert in `telegram` or `youtube`, including held-for-digest alerts |
 | `itgraph_alerts_failing{platform}` | how many undelivered alerts hit the failure attempt threshold |
@@ -1143,7 +1149,7 @@ All YouTube commands live under `itgraph yt`:
 uv run itgraph yt --help
 ```
 
-There is no session, no session lease, and no proxy here: the YouTube Data API is accessed with an API key, so the Telegram account-safety section does not apply to YouTube.
+There is no session and no session lease here, and no proxy for the Data API: it is accessed with an API key, so the Telegram account-safety section does not apply to YouTube. Subtitles are the one exception to the route: they are read from YouTube's site through a proxy of their own — see [Proxy](#proxy) and [Subtitles](#subtitles-yt-subtitles).
 
 ### API key
 
@@ -1225,6 +1231,36 @@ Every `refresh` run is logged in `yt_refresh_runs`: start and end timestamps, ou
 
 In logs, `refresh` writes channel IDs only: cluster job logs (`kubectl logs`) persist on their own schedule, and channel titles do not belong there.
 
+### Subtitles: `yt subtitles`
+
+The text layer held every Telegram post and, of YouTube, titles and descriptions. A video's subtitles are the finished transcript — generated by YouTube for most, written by hand for some — and the Data API does not return them: they are read from the site, as a viewer who is not signed in sees them, with no key and no unit of quota. The host's own address is refused there, so the pass leaves through the second proxy, [a config of its own](#proxy).
+
+```bash
+uv run itgraph yt subtitles                      # the pass: what the timer runs
+uv run itgraph yt subtitles --limit 3            # by hand: at most three videos, whatever the daily ceiling
+uv run itgraph yt subtitles --resume             # after a halt: the next run reads
+uv run itgraph yt subtitles --skip VIDEO_ID      # a video that keeps failing: never asked for again
+uv run itgraph yt subtitles https://www.youtube.com/watch?v=...   # prints what is stored, nothing asked
+```
+
+**One track a video**, in the video's own language: a track written by hand over a generated one, and no translation. A generated track names the video's language; without one, the first track in YouTube's order is taken. Each line is kept with its text, its start and its duration, in `yt_raw_subtitles`, as the raw layer keeps everything: replaced by a later reading only with a better track, gone with its video.
+
+**When.** A video is read 48 hours after publication and checked at 28 days (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); the second reading replaces the stored track only with one written by hand, or fills a video that had none. A broadcast counts from when it ended. Due videos are read longest first, those that have never failed before any that has, so the hours arrive first and the short ones last. Videos past the poll loop's horizon are read only with the backfill switched on: the role input `itgraph_subtitles_backfill_enabled`.
+
+**How it is paced.** Nothing on the site paces the pass but itself, so it does: one video at a time, a request every `YOUTUBE_SUBTITLES_GAP_SECONDS` (3) whatever the engine makes of it, at most `YOUTUBE_SUBTITLES_RUN_VIDEOS` (150) a run, and no video once the day has cost `YOUTUBE_SUBTITLES_DAILY_VIDEOS` or thirty days `YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES`. The ceiling's default is 0: a deployment reads nothing until the operator says how much; `--limit` overrides it by hand and counts towards it all the same. The pass asks the engine for nothing a subtitle needs — no player script, no manifest, no translation, no retry — and counts the bytes of what it transfers.
+
+**How it stops.** Three ways, each recorded in `yt_subtitle_runs` with what it spent:
+
+- a ceiling or the budget spent — `complete`, and what is left stays due;
+- a failure that is not YouTube's answer — a connection, a timeout, the proxy — `failed`, the video still due and nothing marked by it; a video that keeps failing ends run after run and is `--skip`ped by hand;
+- YouTube's bot check, a 429 or a 403 — `halted`, and **no later run makes any request** until `--resume`. Nothing is retried and no other client or address is tried.
+
+A video YouTube will not serve — private, removed, age-restricted — is recorded as unplayable with YouTube's reason and never asked again; three in a row end the run and are asked again, since a refusal is rare and a row of them says the page has changed.
+
+The engine is `yt-dlp`, pinned, with no JavaScript runtime, no token and no account: on the probe of 2026-11-29 it returned the tracks of three seed videos with none of the three, where requests of our own to the same endpoints were refused. Two series are served of the runs — when the newest of each outcome ended, and whether collection is halted — and the alert on a halt is theirs.
+
+In logs the pass writes ids and counts, never a title and never the proxy's password.
+
 ### Adding channels: `yt add`
 
 The starter list was assembled manually from outside suggestions, including LLM outputs. That means it contains renamed, dead, and hallucinated handles — and a hallucinated handle can turn out to be someone else's real channel. Every entry is therefore resolved to a channel ID via the API before anything is written to the inventory. Entries that fail to resolve create nothing.
@@ -1282,6 +1318,14 @@ scripts/on-host.sh --loop start    # returns once the collector is ready again �
 ```
 
 Waiting for the pod to terminate is half of what `stop` does: without it, the next command races the shutting-down collector for the session and loses.
+
+The subtitles pass is run by hand through its own variant, which reaches the subtitles' proxy and the database and holds no Telegram credential — a first run before the ceiling is raised, a resume, a skip:
+
+```bash
+scripts/on-host.sh --subtitles yt subtitles --limit 3
+```
+
+Printing what is stored needs neither: `scripts/on-host.sh yt subtitles <link or id>` reads the database alone.
 
 ### YouTube: review
 

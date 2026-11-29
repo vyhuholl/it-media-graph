@@ -2035,11 +2035,14 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
     failures as sentences on stderr and exit 1.
 
     A spent quota is an ordinary thing to discover, and so is a channel
-    nobody has added yet; neither deserves a traceback.
+    nobody has added yet; neither deserves a traceback. Nor does a
+    subtitles pass with no route configured, which refuses before any
+    request.
     """
     from itgraph.db.yt_channels import YtChannelLookupError
     from itgraph.db.yt_quota import QuotaError
     from itgraph.yt.errors import YtError
+    from itgraph.yt.subtitles import NoRoute
     from itgraph.yt_review import ReviewFileError, UnreadableReviewFile
 
     try:
@@ -2050,6 +2053,7 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
         YtChannelLookupError,
         ReviewFileError,
         UnreadableReviewFile,
+        NoRoute,
     ) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
@@ -2151,6 +2155,208 @@ def yt_refresh() -> None:
         if summary.stopped is not None:
             typer.secho(str(summary.stopped), fg=typer.colors.RED, err=True)
             raise typer.Exit(1)
+
+    _run_yt(run())
+
+
+# What `yt subtitles --skip` records with the video it is given.
+SKIPPED_BY_OPERATOR = "skipped by the operator"
+
+
+def _clock(milliseconds: Any) -> str:
+    """A line's start as minutes and seconds, with hours where there are."""
+    total = int(milliseconds) // 1000
+    hours, rest = divmod(total, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return (
+        f"{hours}:{minutes:02d}:{seconds:02d}"
+        if hours
+        else f"{minutes}:{seconds:02d}"
+    )
+
+
+@yt_app.command("subtitles")
+def yt_subtitles(
+    ref: Annotated[
+        str | None,
+        typer.Argument(
+            help="A YouTube link or video id: prints what is stored of it."
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help=(
+                "By hand: read at most this many videos, whatever the "
+                "daily ceiling."
+            ),
+        ),
+    ] = None,
+    resume: Annotated[
+        bool,
+        typer.Option(
+            "--resume",
+            help="End the halt a bot check left: the next run reads.",
+        ),
+    ] = False,
+    skip: Annotated[
+        bool,
+        typer.Option(
+            "--skip",
+            help=(
+                "Record the video as unplayable by hand; it is never "
+                "asked for again."
+            ),
+        ),
+    ] = False,
+) -> None:
+    """Read the subtitles that are due, or print a video's.
+
+    With no video named, the pass runs: every seed's video whose track is
+    due — read 48 hours after publication, checked at 28 days — has its
+    one track, in its own language and by hand over generated, read from
+    YouTube's site through the subtitles' own exit, one at a time under
+    the day's ceiling and the month's budget. A bot check, a 429 or a 403
+    halts collection until --resume; a failure that is not YouTube's
+    answer ends the run and leaves its video due. Each run is recorded.
+    Runs hourly from a timer on the host.
+
+    Given a link or a video id, prints what is stored of that video, each
+    line with its start, and reaches nothing beyond the database.
+    """
+    from itgraph.db.models import (
+        YtRawVideo,
+        YtSubtitleKind,
+        YtSubtitleRead,
+        YtSubtitleRunOutcome,
+    )
+    from itgraph.db.models import YtSubtitleReading as Reading
+    from itgraph.db.session import Database
+    from itgraph.db.yt_subtitles import load_subtitles
+    from itgraph.db.yt_subtitles import resume as resume_halt
+    from itgraph.db.yt_subtitles import skip as skip_video
+    from itgraph.yt.subtitles_pass import run_subtitles
+
+    video: str | None = None
+    if ref is not None:
+        kind, video, _ = _parse_ref(ref)
+        assert kind == "youtube"
+    if skip and video is None:
+        raise typer.BadParameter("--skip names a video: give its link or id")
+    if resume and (video is not None or limit is not None or skip):
+        raise typer.BadParameter("--resume goes alone: it ends the halt")
+    if limit is not None and video is not None:
+        raise typer.BadParameter("--limit is for the pass, not for printing")
+
+    if skip:
+        assert video is not None
+
+        async def skip_it() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    done = await skip_video(
+                        session,
+                        video_id=video,
+                        at=datetime.now(UTC),
+                        reason=SKIPPED_BY_OPERATOR,
+                    )
+            finally:
+                await database.dispose()
+            if not done:
+                typer.secho(
+                    f"no video {video} is stored",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(1)
+            typer.echo(
+                f"{video}: {SKIPPED_BY_OPERATOR}; never asked for again"
+            )
+
+        _run_yt(skip_it())
+        return
+
+    if resume:
+
+        async def end_halt() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    ended = await resume_halt(session, at=datetime.now(UTC))
+            finally:
+                await database.dispose()
+            if ended:
+                typer.echo(
+                    f"resumed: {ended} halted run(s), the next one reads"
+                )
+            else:
+                typer.echo("nothing to resume: no run is halted")
+
+        _run_yt(end_halt())
+        return
+
+    if video is not None:
+
+        async def print_it() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    stored = await load_subtitles(session, video_id=video)
+                    row = await session.get(YtSubtitleRead, video)
+                    known = await session.get(YtRawVideo, video) is not None
+            finally:
+                await database.dispose()
+            if stored is None:
+                if not known:
+                    typer.echo(f"{video}: no such video is stored")
+                elif row is None or row.first_read_at is None:
+                    typer.echo("no subtitles of this video have been read")
+                elif row.first_outcome is Reading.NONE:
+                    typer.echo(
+                        "this video has no subtitle track on YouTube "
+                        f"(read {_when(row.first_read_at)})"
+                    )
+                elif row.first_outcome is Reading.UNREADABLE:
+                    typer.echo(f"this video will not be served: {row.reason}")
+                else:
+                    typer.echo("no subtitles of this video are stored")
+                return
+            how = (
+                "written by hand"
+                if stored.kind is YtSubtitleKind.MANUAL
+                else "generated"
+            )
+            typer.echo(
+                f"{video} - {stored.language}, {how} - read "
+                f"{_when(stored.fetched_at)} - {len(stored.lines)} line(s)"
+            )
+            for line in stored.lines:
+                typer.echo(f"[{_clock(line['start'])}] {line['text']}")
+
+        _run_yt(print_it())
+        return
+
+    async def run() -> None:
+        database = Database()
+        try:
+            summary = await run_subtitles(database, limit=limit)
+        finally:
+            await database.dispose()
+
+        typer.echo(summary.line())
+        if summary.outcome is YtSubtitleRunOutcome.HALTED:
+            typer.secho(
+                f"halted: {summary.error}. Nothing more is asked until "
+                "`itgraph yt subtitles --resume` is run.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+        elif summary.outcome is YtSubtitleRunOutcome.FAILED:
+            typer.secho(
+                f"failed: {summary.error}", fg=typer.colors.RED, err=True
+            )
 
     _run_yt(run())
 

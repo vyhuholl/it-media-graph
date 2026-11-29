@@ -23,6 +23,13 @@
 #
 # `--backups` mounts the dumps instead, for reading one by hand.
 #
+# `--subtitles` reaches the subtitles' proxy and the database, and holds no
+# Telegram credential: for a first run of the subtitles pass by hand, a resume
+# after a halt, or a video skipped:
+#
+#   scripts/on-host.sh --subtitles yt subtitles --limit 3
+#   scripts/on-host.sh --subtitles yt subtitles --resume
+#
 # Each command gets a Job of its own, made from what the deploy left in the
 # namespace, so it runs the deployed image and two commands cannot collide. The
 # Job is deleted when the command ends. A machine that goes away leaves it to
@@ -40,7 +47,7 @@ set -euo pipefail
 NAMESPACE=${ITGRAPH_NAMESPACE:-itgraph}
 
 usage() {
-	echo "usage: $0 [--session | --backups] <itgraph arguments>   e.g. $0 yt channels" >&2
+	echo "usage: $0 [--session | --subtitles | --backups] <itgraph arguments>   e.g. $0 yt channels" >&2
 	echo "       $0 --loop stop|start" >&2
 }
 
@@ -132,6 +139,10 @@ VARIANT=plain
 case "$1" in
 --session)
 	VARIANT=session
+	shift
+	;;
+--subtitles)
+	VARIANT=subtitles
 	shift
 	;;
 --backups)

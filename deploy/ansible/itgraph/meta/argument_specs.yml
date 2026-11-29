@@ -109,6 +109,28 @@ argument_specs:
         required: true
         no_log: true
         description: The proxy's one outbound; protocol blackhole exactly where collection is off.
+      itgraph_proxy_password_youtube:
+        type: str
+        required: true
+        no_log: true
+        description: The SOCKS password of the subtitles' proxy, its own; 20 or more letters and digits.
+      itgraph_proxy_outbound_youtube:
+        type: dict
+        required: true
+        no_log: true
+        description: The subtitles' proxy's one outbound; protocol blackhole exactly where collection is off.
+      itgraph_subtitles_daily_videos:
+        type: int
+        description: Videos a day the subtitles pass may ask YouTube for, whatever came of them; 0, the default, reads nothing.
+      itgraph_subtitles_run_videos:
+        type: int
+        description: Videos one run of the subtitles pass may read, whatever the day has left.
+      itgraph_subtitles_monthly_gigabytes:
+        type: int
+        description: What the subtitles pass may transfer in thirty days, in gigabytes.
+      itgraph_subtitles_backfill_enabled:
+        type: bool
+        description: Whether videos past the poll loop's horizon are read for their subtitles too.
       itgraph_youtube_api_key:
         type: str
         required: true

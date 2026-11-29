@@ -50,6 +50,7 @@ from itgraph.config import settings
 # `Base.metadata`, so `create_all` below builds it the way a migration
 # would. Without this the test schema is missing `tg_channel_families` and
 # every family query fails on a database that looks otherwise complete.
+from itgraph.db import session as db_session
 from itgraph.db import session_lease as session_lease_module
 from itgraph.db import views as _views  # noqa: F401
 from itgraph.db.models import Base
@@ -260,6 +261,23 @@ async def database(database_url: str) -> AsyncIterator[Database]:
         yield db
     finally:
         await db.dispose()
+
+
+@pytest.fixture
+def cli_database(monkeypatch: pytest.MonkeyPatch, database_url: str) -> str:
+    """The throwaway database, for a command that builds its own.
+
+    The command constructs ``Database`` inside its own event loop, so it
+    cannot be handed one built elsewhere: asyncpg would be bound to the
+    wrong loop. Instead the constructor is pointed at the throwaway
+    database, whatever argument reaches it, and the URL is returned for
+    the seeds, which build their own the same way.
+    """
+    original = db_session.Database
+    monkeypatch.setattr(
+        db_session, "Database", lambda *args: original(database_url)
+    )
+    return database_url
 
 
 @pytest.fixture

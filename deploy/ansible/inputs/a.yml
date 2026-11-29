@@ -35,3 +35,10 @@ itgraph_b2_key_id: fakeB2KeyIdSetA
 itgraph_b2_application_key: fakeB2ApplicationKeySetA
 itgraph_b2_bucket_name: fake-bucket-set-a
 itgraph_backup_age_recipient: fakeAgeRecipientSetA
+itgraph_proxy_password_youtube: fakeYoutubeProxyPasswordSetAaaaa
+itgraph_proxy_outbound_youtube:
+  protocol: vless
+  settings:
+    vnext:
+      - address: fake-vpn-exit-a-second.invalid
+        port: 443

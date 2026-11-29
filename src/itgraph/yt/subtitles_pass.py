@@ -1,0 +1,349 @@
+"""The subtitles pass: what the timer runs, and what a run by hand runs.
+
+A run reads the videos whose subtitles have fallen due, one at a time,
+each committed before the next, and records itself at its end. Three
+things stop it before the list is done, each saying why:
+
+- a ceiling or the budget is spent — complete, and what is left stays
+  due;
+- a failure that is not YouTube's answer — failed, the video still due,
+  and nothing marked by it;
+- YouTube's bot check, a 429 or a 403 — halted, and no later run makes a
+  request until ``itgraph yt subtitles --resume``.
+
+While a run is halted and not resumed, every run records itself as
+halted having made no request, and ends well: the schedule raises
+nothing, and the monitoring says it.
+
+Logs carry ids and counts, never the proxy's password and never a title.
+"""
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+from itgraph.config import settings
+from itgraph.db.models import (
+    YtSubtitleKind,
+    YtSubtitleReading,
+    YtSubtitleRunOutcome,
+)
+from itgraph.db.session import Database
+from itgraph.db.yt_subtitles import (
+    DueVideo,
+    asked_in_last_day,
+    bytes_in_last_month,
+    due_videos,
+    open_halt,
+    record_failure,
+    record_reading,
+    record_run,
+    store_track,
+    stored_kind,
+    take_back,
+)
+from itgraph.yt import subtitles
+from itgraph.yt.backfill import Clock
+from itgraph.yt.client import Sleep
+from itgraph.yt.subtitles import (
+    BotCheck,
+    Failure,
+    Line,
+    NoRoute,
+    Refusal,
+    Spent,
+    SubtitlesError,
+)
+
+__all__ = ["SubtitlesSummary", "run_subtitles"]
+
+logger = logging.getLogger(__name__)
+
+# Refusals in a row that end a run: a refusal is rare, and a row of them
+# says the route or the page has changed rather than that many videos in
+# a row are private.
+REFUSALS_IN_A_ROW = 3
+
+# How much of an error is kept with a run.
+ERROR_CHARS = 200
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(slots=True)
+class SubtitlesSummary:
+    """What one run did, how it ended, and what else there is to say."""
+
+    due: int = 0
+    read: int = 0
+    found: int = 0
+    none: int = 0
+    unreadable: int = 0
+    spent: Spent | None = None
+    outcome: YtSubtitleRunOutcome = YtSubtitleRunOutcome.COMPLETE
+    error: str | None = None
+    note: str | None = None
+
+    @property
+    def requests(self) -> int:
+        return self.spent.requests if self.spent else 0
+
+    @property
+    def bytes(self) -> int:
+        return self.spent.bytes if self.spent else 0
+
+    def line(self) -> str:
+        line = (
+            f"due {self.due}, read {self.read}, found {self.found}, "
+            f"none {self.none}, unreadable {self.unreadable}, "
+            f"requests {self.requests}, bytes {self.bytes}, "
+            f"{self.outcome.value}"
+        )
+        if self.note:
+            line += f"; {self.note}"
+        return line
+
+
+def _count(summary: SubtitlesSummary, outcome: YtSubtitleReading) -> None:
+    if outcome is YtSubtitleReading.FOUND:
+        summary.found += 1
+    elif outcome is YtSubtitleReading.NONE:
+        summary.none += 1
+    else:
+        summary.unreadable += 1
+
+
+def _lines_of(lines: Sequence[Line]) -> list[dict[str, object]]:
+    return [
+        {"start": line.start, "duration": line.duration, "text": line.text}
+        for line in lines
+    ]
+
+
+def _budget() -> int:
+    return settings.youtube_subtitles_monthly_gigabytes * 1024**3
+
+
+async def _day_left(database: Database, *, now: datetime) -> int:
+    """What the day has left of its ceiling: the ceiling less the videos
+    YouTube was asked for in the last 24 hours."""
+    async with database.session() as session:
+        asked = await asked_in_last_day(session, now=now)
+    return settings.youtube_subtitles_daily_videos - asked
+
+
+async def _day_spent(database: Database, *, now: datetime, read: int) -> bool:
+    """Whether the day's ceiling is reached, read afresh as the run goes."""
+    return await _day_left(database, now=now) <= read
+
+
+async def _read_video(
+    database: Database,
+    video: DueVideo,
+    *,
+    engine: Any,
+    client: httpx.AsyncClient,
+    spent: Spent,
+    sleep: Sleep,
+    clock: Clock,
+) -> YtSubtitleReading:
+    """One video's reading, committed before the pass goes on.
+
+    A refusal is recorded and returned. Everything else the engine or
+    the track's request ended with is raised for the run to answer.
+    """
+    tracks = await asyncio.to_thread(subtitles.extract, engine, video.video_id)
+    chosen = subtitles.choose(tracks)
+    lines: list[Line] = []
+    if chosen is not None:
+        # The gap before the track, as before every other request.
+        await sleep(settings.youtube_subtitles_gap_seconds)
+        lines = await subtitles.fetch_track(client, chosen, spent)
+    at = clock()
+    async with database.session() as session:
+        if lines and chosen is not None:
+            # A later reading replaces the track only with a better one.
+            kept = await stored_kind(session, video.video_id)
+            if kept is None or (
+                kept is YtSubtitleKind.ASR
+                and chosen.kind is YtSubtitleKind.MANUAL
+            ):
+                await store_track(
+                    session,
+                    video_id=video.video_id,
+                    language=chosen.language,
+                    kind=chosen.kind,
+                    lines=_lines_of(lines),
+                    at=at,
+                )
+            outcome = YtSubtitleReading.FOUND
+        else:
+            outcome = YtSubtitleReading.NONE
+        await record_reading(session, video=video, outcome=outcome, at=at)
+    logger.debug("subtitles of %s: %s", video.video_id, outcome.value)
+    return outcome
+
+
+async def _one_run(
+    database: Database,
+    summary: SubtitlesSummary,
+    *,
+    limit: int | None,
+    clock: Clock,
+    sleep: Sleep,
+) -> None:
+    spent = summary.spent
+    assert spent is not None
+    started = clock()
+    async with database.session() as session:
+        halt = await open_halt(session)
+    if halt is not None:
+        summary.outcome = YtSubtitleRunOutcome.HALTED
+        summary.error = (
+            "halted since "
+            f"{halt.finished_at.isoformat(timespec='seconds')}: not resumed"
+        )
+        return
+
+    engine = subtitles.build_engine(logger, spent)
+    client = subtitles.track_client(str(subtitles.proxy_url()))
+    try:
+        # A run by hand is bounded by its limit alone. The schedule's run
+        # is bounded by its own size and by what the day has left.
+        left = await _day_left(database, now=started)
+        allowed = (
+            limit
+            if limit is not None
+            else max(min(settings.youtube_subtitles_run_videos, left), 0)
+        )
+        async with database.session() as session:
+            budget_spent = await bytes_in_last_month(session, now=started)
+            summary.due, due = await due_videos(
+                session, now=started, limit=allowed
+            )
+        if limit is None and left <= 0 and summary.due:
+            summary.note = "the day's ceiling is spent"
+            return
+        refusals: list[DueVideo] = []
+        for video in due:
+            now = clock()
+            if limit is None and await _day_spent(
+                database, now=now, read=summary.read
+            ):
+                summary.note = "the day's ceiling is spent"
+                break
+            if budget_spent + spent.bytes >= _budget():
+                summary.note = "the month's budget is spent"
+                break
+            if summary.read:
+                # The gap before the next video, as between its requests.
+                await sleep(settings.youtube_subtitles_gap_seconds)
+            try:
+                outcome = await _read_video(
+                    database,
+                    video,
+                    engine=engine,
+                    client=client,
+                    spent=spent,
+                    sleep=sleep,
+                    clock=clock,
+                )
+            except Refusal as refusal:
+                async with database.session() as session:
+                    await record_reading(
+                        session,
+                        video=video,
+                        outcome=YtSubtitleReading.UNREADABLE,
+                        at=clock(),
+                        reason=refusal.reason,
+                    )
+                outcome = YtSubtitleReading.UNREADABLE
+            except Failure:
+                async with database.session() as session:
+                    await record_failure(
+                        session, video_id=video.video_id, at=clock()
+                    )
+                raise
+            summary.read += 1
+            _count(summary, outcome)
+            if outcome is YtSubtitleReading.UNREADABLE:
+                refusals.append(video)
+                if len(refusals) >= REFUSALS_IN_A_ROW:
+                    await _take_back(database, refusals, clock())
+                    raise Failure(
+                        f"{REFUSALS_IN_A_ROW} videos in a row would not be "
+                        "served: the route or the page has changed"
+                    )
+            else:
+                refusals.clear()
+    finally:
+        await client.aclose()
+        engine.close()
+
+
+async def _take_back(
+    database: Database, videos: Sequence[DueVideo], at: datetime
+) -> None:
+    async with database.session() as session:
+        for video in videos:
+            await take_back(session, video=video, at=at)
+
+
+async def run_subtitles(
+    database: Database,
+    *,
+    limit: int | None = None,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> SubtitlesSummary:
+    """One run, recorded. What the timer runs, and ``--limit`` by hand.
+
+    The open halt is read first: with one, the run records itself as
+    halted and asks for nothing. Otherwise the videos due are read one at
+    a time under the run's bound, the day's ceiling and the month's
+    budget, each checked again before a video is asked for.
+
+    ``NoRoute`` is raised and nothing recorded: with no proxy configured
+    there is nothing to pace, and the command says so before any request.
+    """
+    started = clock()
+    summary = SubtitlesSummary(spent=Spent())
+    try:
+        await _one_run(
+            database, summary, limit=limit, clock=clock, sleep=sleep
+        )
+    except NoRoute:
+        raise
+    except BotCheck as error:
+        summary.outcome = YtSubtitleRunOutcome.HALTED
+        summary.error = subtitles.scrub(str(error))[:ERROR_CHARS]
+    except SubtitlesError as error:
+        summary.outcome = YtSubtitleRunOutcome.FAILED
+        summary.error = subtitles.scrub(str(error))[:ERROR_CHARS]
+
+    async with database.session() as session:
+        await record_run(
+            session,
+            started_at=started,
+            finished_at=clock(),
+            outcome=summary.outcome,
+            videos_due=summary.due,
+            videos_read=summary.read,
+            found=summary.found,
+            none=summary.none,
+            unreadable=summary.unreadable,
+            requests=summary.requests,
+            bytes=summary.bytes,
+            error=summary.error,
+        )
+    logger.info("subtitles run: %s", summary.line())
+    if summary.error:
+        logger.error("subtitles run: %s", summary.error)
+    return summary

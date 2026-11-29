@@ -715,6 +715,13 @@ if psql_in "$namespace" "SET ROLE itgraph_bot; UPDATE tg_channels SET kind = kin
 fi
 ok "the bot's role cannot change the copy's inventory"
 kubectl -n "$namespace" get cronjob itgraph-yt-watch >/dev/null 2>&1 && fail 'a YouTube collection job without a key'
+# The subtitles' proxy, its password and its job ride with the key: without one
+# no pod could reach the proxy, and none may hold the password.
+for gone in cronjob/itgraph-yt-subtitles deployment/itgraph-proxy-youtube service/itgraph-proxy-youtube secret/itgraph-proxy-youtube secret/itgraph-youtube-exit; do
+	kubectl -n "$namespace" get "$gone" >/dev/null 2>&1 && fail "$gone without a key"
+done
+kubectl -n "$namespace" get configmap itgraph-console -o 'jsonpath={.data}' | grep -q 'subtitles' && fail "a console variant reaching the subtitles' proxy without a key"
+ok 'without a key there is no subtitles job, no second proxy and no password of its own'
 for job in yt-baselines yt-score; do
 	kubectl -n "$namespace" create job "e2e-$job" --from="cronjob/itgraph-$job" >/dev/null
 	kubectl -n "$namespace" wait --for=condition=complete "job/e2e-$job" --timeout=180s >/dev/null || fail "$job failed on the copy"

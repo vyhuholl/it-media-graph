@@ -44,6 +44,8 @@ from itgraph.db.models import (
     YtQuotaPool,
     YtRawChannel,
     YtRefreshRun,
+    YtSubtitleRun,
+    YtSubtitleRunOutcome,
     YtWatchPass,
     YtWeeklyList,
 )
@@ -210,6 +212,28 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
     lookups_at = await session.scalar(
         select(func.max(YtLookupRun.finished_at))
     )
+    # The subtitles pass, by how its runs ended. A run that stopped on
+    # YouTube's bot check and was not resumed keeps every later run from
+    # asking for anything, while the schedule still fires and records:
+    # so the newest run's outcome is the one series that says whether
+    # anything is being read.
+    subtitles: dict[YtSubtitleRunOutcome, datetime] = {}
+    for outcome, ended in (
+        await session.execute(
+            select(
+                YtSubtitleRun.outcome,
+                func.max(YtSubtitleRun.finished_at),
+            ).group_by(YtSubtitleRun.outcome)
+        )
+    ).all():
+        subtitles[outcome] = ended
+    newest_subtitles = (
+        await session.execute(
+            select(YtSubtitleRun.outcome, YtSubtitleRun.resumed_at).order_by(
+                YtSubtitleRun.finished_at.desc()
+            )
+        )
+    ).first()
 
     return [
         Family(
@@ -255,6 +279,30 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
             "itgraph_youtube_rising_lookups_timestamp_seconds",
             "When the newest scheduled lookup pass ended, 0 when none.",
             _timestamp(lookups_at),
+        ),
+        Family(
+            "itgraph_youtube_subtitles_last_run_timestamp_seconds",
+            "When the newest subtitles run that ended with that outcome "
+            "ended, 0 when none.",
+            [
+                (
+                    {"outcome": outcome.value},
+                    _timestamp(subtitles.get(outcome)),
+                )
+                for outcome in YtSubtitleRunOutcome
+            ],
+        ),
+        _gauge(
+            "itgraph_youtube_subtitles_halted",
+            "1 while the newest subtitles run stopped on a bot check and "
+            "has not been resumed, else 0.",
+            (
+                1.0
+                if newest_subtitles is not None
+                and newest_subtitles.outcome is YtSubtitleRunOutcome.HALTED
+                and newest_subtitles.resumed_at is None
+                else 0.0
+            ),
         ),
     ]
 

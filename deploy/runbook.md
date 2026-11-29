@@ -10,10 +10,11 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 |---|---|
 | `itgraph-postgres` | Postgres 16 running as uid 999, read-only root filesystem, data on volume `itgraph-database` |
 | `itgraph-postgres-access` | second Service for the same database on a fixed address where the operator's SSH tunnel terminates |
-| `itgraph-console` | ConfigMap holding three Job manifests — one for each `scripts/on-host.sh` invocation mode, except `embed` which runs from its own CronJob: operator commands run inside the namespace in the deployed image; each Job is deleted when done |
+| `itgraph-console` | ConfigMap holding a Job manifest for each `scripts/on-host.sh` mode — `plain`, `session`, `--backups` and, where a YouTube key is configured, `--subtitles`; `embed` runs from its own CronJob. Operator commands run inside the namespace in the deployed image; each Job is deleted when done |
 | `itgraph-watch` | collector, `Recreate`: two pollers on one session are forbidden |
 | `itgraph-bot` | bot, also `Recreate`; not connected to the proxy and cannot be |
 | `itgraph-proxy` | xray: single SOCKS input and single outbound. No `freedom` outbound and no routing fallback: an unreachable exit drops the connection rather than leaking the host IP |
+| `itgraph-proxy-youtube` | only where a YouTube API key is configured: the subtitles pass's own xray, built like the one above from a config of its own, with its own password and label. No pod reaches both proxies |
 | `itgraph-metrics` | serves series for shared monitoring on port 9090 from what is already in the database |
 | `itgraph-detect` | every 15 minutes: `derive`, `alerts`, plus `score` and `apply-reviews` — bot button decisions for both platforms |
 | `itgraph-baselines` | once a day |
@@ -27,6 +28,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-weekly` | Mondays at 10:00: Telegram weekly list for the bot. Sessionless and keyless, database-only, runs in every environment; missed runs catch up for six days |
 | `itgraph-offer` | daily at 11:00: selects rising Telegram channels for the bot to send as review cards. Sessionless and keyless, database-only, runs in every environment; missed runs catch up the same day. Prints counts only |
 | `itgraph-yt-offer` | daily at 11:00 alongside `itgraph-offer`: selects rising YouTube channels referenced by multiple families in the window for the bot to send as cards to YouTube alert topics. Ranks from stored data so it runs in every environment; where a YouTube key is set, fetches payloads for offered channels in one call so day-one cards carry titles (making one external request), while test environments without a key ask nothing. Sessionless; missed runs catch up the same day. Prints counts only |
+| `itgraph-yt-subtitles` | hourly at :07, only where a YouTube key is configured: reads the subtitles that are due from YouTube's site, through `itgraph-proxy-youtube` and never the Data API's way. Reads nothing while the day's ceiling is 0, which is the default. Prints counts only |
 
 Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else.
 
@@ -53,7 +55,7 @@ The operator deploys by running the infrastructure repository's main playbook at
 2. takes a namespace lock: a second run waits, and a lock older than an hour is treated as left behind by a crashed run;
 3. inspects database state. If channels exist while columns reference nonexistent types, or if state cannot be read, it halts without touching anything;
 4. if the database pod changes, the schema lags behind, or the database owner password changed, stops writers: suspends CronJobs, waits for running jobs to finish, scales down the collector and bot;
-5. applies manifests, checks egress, brings up the database, migrates, starts workloads, and watches them settle for a minute;
+5. applies manifests, checks egress and each proxy's exit, brings up the database, migrates, starts workloads, and watches them settle for a minute;
 6. last, applies the `restricted` label and writes the report.
 
 The role never restores data, never writes a Telegram session, and never deletes volumes. Objects removed from templates are deleted by name.
@@ -129,7 +131,7 @@ scripts/on-host.sh yt channels
 
 Each command gets its own Job from what the role left in the namespace, so it executes the deployed image and two commands do not collide. The Job is deleted when the command finishes. If the connection drops, it finishes or times out on its own and disappears.
 
-`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps.
+`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps. `--subtitles` gives it the subtitles' proxy route and the database, and no Telegram credential; it exists only where a YouTube key is configured.
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
@@ -188,9 +190,43 @@ YouTube data is included in the copy: full dumps contain every YouTube table. Ne
 
 Only once it is already clear what was lost. Commands are in `src/itgraph/README.md`, "On the collection host": stop all writers, stream the dump from the backup volume into the Postgres pod, unsuspend schedules, start the collector, then run the role. Pick whichever dump is newer between `weekly/full-LATEST.dump` and `premigration/premigration-LATEST.dump`, and after a failed migration specifically the second one: full may be up to a week older. The role checks database consistency, migrates the schema, and brings everything else up.
 
+## Subtitles
+
+The subtitles pass (`src/itgraph/README.md`, "Subtitles") reads a video's caption track from YouTube's site, where nothing paces it but itself, so the first days are the operator's. AGENTS.md's Architecture invariants hold the rules.
+
+**What the role takes**, beyond the usual:
+
+| input | what | where |
+|---|---|---|
+| `itgraph_proxy_outbound_youtube` | the second proxy's one outbound, a config of its own, and none of the collector's; `protocol: blackhole` exactly where the environment does not collect | vault, `no_log` |
+| `itgraph_proxy_password_youtube` | the SOCKS password of the second proxy's input; 20 or more letters and digits | vault, `no_log` |
+| `itgraph_subtitles_daily_videos` | videos a day the pass may ask for, whatever came of them; **0 by default, and nothing is read at 0** | inventory |
+| `itgraph_subtitles_run_videos` | videos one run may read; 150 | inventory |
+| `itgraph_subtitles_monthly_gigabytes` | what the pass may transfer in thirty days; 250 | inventory |
+| `itgraph_subtitles_backfill_enabled` | videos past the poll loop's horizon are read too; off | inventory |
+
+A test environment has no key: there the second proxy, its Secrets and the job are not rendered, and `itgraph_proxy_outbound_youtube` is `blackhole` as the first is. The role refuses anything else before changing anything.
+
+**The first days.**
+
+1. Deploy, test first, then production, with the ceiling at 0. The run checks the second proxy's exit as it checks the first's — the address seen through it must differ from the host's own — and the job then records complete empty runs hourly. Its report should name no restart of the collector or its proxy.
+2. Read what a video costs, by hand, before the schedule is trusted: `scripts/on-host.sh --subtitles yt subtitles --limit 3`. The line it prints carries the requests and the bytes of the three. Then what was stored: `scripts/on-host.sh yt subtitles <video id>`. If a bot check halted it, `scripts/on-host.sh --subtitles yt subtitles --resume` is the only way on.
+3. Set `itgraph_subtitles_daily_videos` in the inventory — 500 for the first days — and deploy. Nothing restarts: a Job reads the settings each time it starts. Read through the tunnel: refusals and failures in `yt_subtitle_reads`, bytes a video and requests a run in `yt_subtitle_runs`, the size on disk of `yt_raw_subtitles`.
+4. Raise the ceiling — 3,000 is what a day of twenty-four runs of 150 can carry, and about 23 days for the 67,000 videos in stock — and switch the backfill on, `itgraph_subtitles_backfill_enabled: true`. The short videos come last; read their yield before proposing to skip them.
+
+**If collection is halted** — `itgraph_youtube_subtitles_halted` is 1 — YouTube answered the pass with its bot check, a 429 or a 403. The newest row of `yt_subtitle_runs` says which and when. The halt is there so that nothing is asked again until someone has read it: check the exit's standing before resuming, and change the second proxy's config rather than the collector's if it must be changed. `itgraph_subtitles_daily_videos: 0` stops all reading without a release.
+
+**A video that keeps failing** ends run after run and is never marked: `scripts/on-host.sh --subtitles yt subtitles --skip <id>` records it as unplayable by hand, and no later run asks for it.
+
+**A bump of `yt-dlp`.** The pass counts what it transfers through a private attribute of the engine and classifies what the engine raises; the lock file pins the version, and a bump is checked by hand before the schedule is trusted again: deploy with the ceiling at 0, run `--limit 3`, and read the requests and the bytes of a video against the last ones.
+
+**The infrastructure repository** needs, for this change: the two vaulted inputs; the production inventory's `itgraph_subtitles_daily_videos: 0` at first; the pin at the tag; and for the shared monitoring a panel of `itgraph_youtube_subtitles_last_run_timestamp_seconds` by outcome, with two rules — `itgraph_youtube_subtitles_halted == 1` for five minutes, and `time() - itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` scoped to the environment where the job is scheduled (in a test environment the series is 0, as every YouTube series is).
+
 ## Monitoring
 
 Series are documented in `src/itgraph/README.md`, "Metrics for shared monitoring". Alert rules and the dashboard live in the infrastructure repository. Workload health alerts go to the shared monitoring bot; the project's own bot speaks only about posts.
+
+The subtitles pass is watched by its two series. `itgraph_youtube_subtitles_halted` at 1 means YouTube's bot check, a 429 or a 403 stopped a run and nobody has resumed it: the schedule still fires and records halted runs, so nothing else will look wrong. `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` is when the newest run of each outcome ended — a `failed` one that keeps being the newest is a route or an engine that has changed under the pass. Both rules live in the infrastructure repository; "Subtitles" above says what to do.
 
 If the collector breaks, `ItgraphCollectionStalled` fires (no poll for 30 minutes outside quiet hours) alongside standard container-down alerts.
 

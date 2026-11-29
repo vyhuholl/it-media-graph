@@ -8,13 +8,14 @@ dependencies = [
     "aiogram>=3.30.0",
     "alembic>=1.18.5",
     "asyncpg>=0.31.0",
-    "httpx>=0.28.1",
+    "httpx[socks]>=0.28.1",
     "pydantic-settings>=2.14.2",
     "python-socks>=2.8.2",
     "qrcode>=8.2",
     "sqlalchemy[asyncio]>=2.0.51",
     "telethon>=1.44.0",
     "typer>=0.27.0",
+    "yt-dlp>=2026.11.23",
 ]
 
 [dependency-groups]
@@ -77,11 +78,11 @@ python_version = "3.14"
 strict = true
 plugins = ["pydantic.mypy"]
 
-# Neither Telethon nor qrcode nor onnxruntime ships a py.typed marker, and
+# Neither Telethon nor qrcode nor onnxruntime nor yt-dlp ships a py.typed marker, and
 # no stubs exist. Scoped to those packages — do not widen this to silence
 # errors in our own code.
 [[tool.mypy.overrides]]
-module = ["onnxruntime.*", "qrcode.*", "telethon.*"]
+module = ["onnxruntime.*", "qrcode.*", "telethon.*", "yt_dlp.*"]
 ignore_missing_imports = true
 
 [tool.uv.sources]

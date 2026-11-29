@@ -1,0 +1,608 @@
+"""The subtitles' engine seam.
+
+What the engine is given, what its errors mean, which track is kept, and
+the track's request of the project's own. The engine itself is never run:
+a fake stands where ``build_engine`` puts the real one, and answers only
+what the pass asks of it. No subtitle here is real — the fixture is
+written for the test.
+"""
+
+import logging
+from types import SimpleNamespace
+from typing import Any, Self
+
+import httpx
+import pytest
+from conftest import FIXTURES
+from pydantic import SecretStr
+from yt_dlp.extractor.common import ExtractorError
+from yt_dlp.networking.exceptions import HTTPError, TransportError
+from yt_dlp.utils import DownloadError
+
+from itgraph.config import ProxyType, settings
+from itgraph.db.models import YtSubtitleKind
+from itgraph.yt import subtitles
+
+# Spelled out, on the same footing as the api hash in the other tests.
+PASSWORD = "test-proxy-password"
+PROXY = f"socks5h://collector:{PASSWORD}@proxy.invalid:1080"
+VIDEO = "fakevideo00"
+TRACK_FIXTURE = FIXTURES / "subtitles_track.xml"
+
+TRACK = subtitles.Track(
+    language="en",
+    kind=YtSubtitleKind.ASR,
+    url=(
+        "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=en"
+        "&kind=asr&caps=asr&xoaf=5&xowf=1"
+    ),
+    user_agent="invented-agent/1.0",
+)
+
+
+@pytest.fixture
+def route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy configured the way the role configures the subtitles'."""
+    monkeypatch.setattr(settings, "proxy_type", ProxyType.SOCKS5)
+    monkeypatch.setattr(settings, "proxy_host", "proxy.invalid")
+    monkeypatch.setattr(settings, "proxy_port", 1080)
+    monkeypatch.setattr(settings, "proxy_username", "collector")
+    monkeypatch.setattr(settings, "proxy_password", SecretStr(PASSWORD))
+    monkeypatch.setattr(settings, "youtube_subtitles_gap_seconds", 3.0)
+
+
+class FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self.status = 200
+
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            data, self._body = self._body, b""
+            return data
+        data, self._body = self._body[:size], self._body[size:]
+        return data
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class FakeDirector:
+    def __init__(self, body: bytes = b"<html/>") -> None:
+        self.body = body
+        self.requests: list[Any] = []
+
+    def send(self, request: Any) -> FakeResponse:
+        self.requests.append(request)
+        return FakeResponse(self.body)
+
+
+class FakeEngine:
+    """Stands where ``build_engine`` puts the real one.
+
+    ``_info`` is what it answers, ``_error`` what it raises, ``_say`` what
+    it hands its logger.
+    """
+
+    def __init__(self, params: dict[str, Any]) -> None:
+        self.params = params
+        self._request_director = FakeDirector()
+        self.asked: list[str] = []
+
+    def extract_info(
+        self, url: str, *, download: bool, process: bool
+    ) -> dict[str, Any]:
+        assert download is False and process is True
+        self.asked.append(url)
+        if self.params.get("_say") is not None:
+            self.params["_say"](self.params["logger"])
+        if self.params.get("_error") is not None:
+            raise self.params["_error"]
+        return self.params.get("_info")
+
+
+def _wrapped(cause: BaseException, message: str) -> DownloadError:
+    """The engine's wrapper around what went wrong, as it raises it."""
+    return DownloadError(message, (type(cause), cause, None))
+
+
+class _Answer:
+    """What the engine's HTTP error reads of a response."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.reason = "Invented"
+
+    def close(self) -> None:
+        return None
+
+
+def _track(
+    language: str,
+    kind: YtSubtitleKind = YtSubtitleKind.ASR,
+    **query: str,
+) -> subtitles.Track:
+    tail = "".join(f"&{key}={value}" for key, value in query.items())
+    return subtitles.Track(
+        language=language,
+        kind=kind,
+        url=f"https://www.youtube.com/api/timedtext?v=fakevideo00&fmt=json3{tail}",
+        user_agent="invented-agent/1.0",
+    )
+
+
+# --- what the engine is given ------------------------------------------------
+
+
+def test_the_engine_is_given_only_what_a_subtitle_needs(
+    route: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: dict[str, Any] = {}
+
+    class Engine(FakeEngine):
+        def __init__(self, params: dict[str, Any]) -> None:
+            super().__init__(params)
+            given.update(params)
+
+    monkeypatch.setattr(subtitles.yt_dlp, "YoutubeDL", Engine)
+
+    subtitles.build_engine(logging.getLogger("test"), subtitles.Spent())
+
+    assert given["proxy"] == PROXY
+    assert given["skip_download"] is True
+    # Neither write flag: the result is an address list, and nothing is written.
+    assert "writesubtitles" not in given
+    assert "writeautomaticsub" not in given
+    # A failed request is not made again, by the pass or on its behalf.
+    for name in (
+        "retries",
+        "fragment_retries",
+        "extractor_retries",
+        "file_access_retries",
+    ):
+        assert given[name] == 0
+    assert given["extractor_args"] == {
+        "youtube": {
+            "player_skip": ["js"],
+            "skip": ["hls", "dash", "translated_subs"],
+        }
+    }
+    assert given["cachedir"] is False
+    assert given["sleep_interval_requests"] == 3.0
+    assert given["quiet"] is True
+    assert given["no_warnings"] is True
+    assert given["noplaylist"] is True
+    assert PASSWORD not in repr(given["logger"])
+
+
+def test_nothing_is_built_where_no_proxy_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The site is never reached from the host's own address."""
+    monkeypatch.setattr(settings, "proxy_host", None)
+    with pytest.raises(subtitles.NoRoute, match="PROXY_HOST"):
+        subtitles.build_engine(logging.getLogger("test"), subtitles.Spent())
+
+
+def test_the_proxy_is_one_url_with_its_credentials(route: None) -> None:
+    assert subtitles.proxy_url() == PROXY
+
+
+def test_a_proxy_without_credentials_and_an_http_one(
+    route: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "proxy_username", None)
+    monkeypatch.setattr(settings, "proxy_password", None)
+    assert subtitles.proxy_url() == "socks5h://proxy.invalid:1080"
+
+    monkeypatch.setattr(settings, "proxy_type", ProxyType.HTTP)
+    assert subtitles.proxy_url() == "http://proxy.invalid:1080"
+
+
+def test_a_client_without_a_route_has_no_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "proxy_host", None)
+    monkeypatch.setattr(settings, "proxy_port", None)
+    assert subtitles.proxy_url() is None
+
+
+# --- what an error from the engine is ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _wrapped(
+                ExtractorError(
+                    f"{VIDEO}: {subtitles.BOT_CHECK}. This may be a bot",
+                    expected=True,
+                ),
+                f"ERROR: [youtube] {VIDEO}: {subtitles.BOT_CHECK}",
+            ),
+            subtitles.BotCheck,
+        ),
+        (
+            _wrapped(
+                ExtractorError(
+                    "All player responses are invalid. "
+                    "Your IP is likely being blocked by Youtube",
+                    expected=True,
+                ),
+                "ERROR: [youtube] all invalid",
+            ),
+            subtitles.BotCheck,
+        ),
+        (
+            _wrapped(HTTPError(_Answer(429)), "unable to download: anything"),
+            subtitles.BotCheck,
+        ),
+        (
+            _wrapped(HTTPError(_Answer(403)), "unable to download: a text"),
+            subtitles.BotCheck,
+        ),
+        (
+            DownloadError(
+                "ERROR: [youtube] x: Unable to download API page: "
+                "HTTP Error 429: Too Many Requests"
+            ),
+            subtitles.BotCheck,
+        ),
+        (
+            _wrapped(
+                ExtractorError(
+                    f"{VIDEO}: Private video. Sign in if you've been granted "
+                    "access to this video",
+                    expected=True,
+                ),
+                "ERROR: [youtube] private",
+            ),
+            subtitles.Refusal,
+        ),
+        (_wrapped(HTTPError(_Answer(500)), "server error"), subtitles.Failure),
+        (_wrapped(HTTPError(_Answer(404)), "not found"), subtitles.Failure),
+        (
+            _wrapped(
+                TransportError("Cannot connect to proxy proxy.invalid:1080"),
+                "unable to download webpage",
+            ),
+            subtitles.Failure,
+        ),
+        (
+            _wrapped(
+                ExtractorError("KeyError: 'captions'", expected=False),
+                "a parse failure",
+            ),
+            subtitles.Failure,
+        ),
+        (RuntimeError("anything else"), subtitles.Failure),
+    ],
+)
+def test_what_an_error_from_the_engine_is(
+    error: BaseException, expected: type[subtitles.SubtitlesError]
+) -> None:
+    assert isinstance(subtitles.classify(error, VIDEO), expected)
+
+
+def test_a_refusal_keeps_youtube_s_reason_and_only_that_much() -> None:
+    error = _wrapped(
+        ExtractorError(
+            f"{VIDEO}: The uploader has not made this video available in "
+            "your country",
+            expected=True,
+        ),
+        "ERROR: wrapped",
+    )
+
+    refusal = subtitles.classify(error, VIDEO)
+
+    assert isinstance(refusal, subtitles.Refusal)
+    assert (
+        refusal.reason
+        == "The uploader has not made this video available in your country"
+    )
+
+
+def test_a_long_reason_is_cut() -> None:
+    error = _wrapped(
+        ExtractorError(f"{VIDEO}: " + "x" * 500, expected=True), "wrapped"
+    )
+    refusal = subtitles.classify(error, VIDEO)
+    assert isinstance(refusal, subtitles.Refusal)
+    assert len(refusal.reason) == subtitles.REASON_CHARS
+
+
+# --- which track is kept -----------------------------------------------------
+
+
+def _info(**containers: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    return {"http_headers": {"User-Agent": "invented-agent/1.0"}, **containers}
+
+
+def test_the_tracks_a_result_names_by_hand_first_in_the_plain_form() -> None:
+    def address(language: str, **query: str) -> dict[str, Any]:
+        tail = "".join(f"&{key}={value}" for key, value in query.items())
+        return {
+            "ext": "json3",
+            "url": (
+                f"https://www.youtube.com/api/timedtext?v={VIDEO}"
+                f"&lang={language}&fmt=json3&xosf=1{tail}"
+            ),
+        }
+
+    tracks = subtitles.tracks_of(
+        _info(
+            subtitles={"de": [address("de")], "fr": [address("fr")]},
+            automatic_captions={
+                "ru": [address("ru", kind="asr")],
+                "en": [address("ru", tlang="en")],
+            },
+        )
+    )
+
+    assert [(t.language, t.kind) for t in tracks] == [
+        ("de", YtSubtitleKind.MANUAL),
+        ("fr", YtSubtitleKind.MANUAL),
+        ("ru", YtSubtitleKind.ASR),
+    ]
+    # The translation the engine would make of the Russian track is not
+    # a track of the video's own.
+    assert all("tlang=" not in t.url for t in tracks)
+    assert all("fmt=" not in t.url and "xosf=" not in t.url for t in tracks)
+    assert all(t.user_agent == "invented-agent/1.0" for t in tracks)
+
+
+def test_a_result_with_no_tracks() -> None:
+    assert subtitles.tracks_of(_info()) == []
+
+
+@pytest.mark.parametrize(
+    ("tracks", "kept"),
+    [
+        (
+            [_track("en", kind=YtSubtitleKind.MANUAL), _track("en")],
+            ("en", YtSubtitleKind.MANUAL),
+        ),
+        (
+            [
+                _track("en", kind=YtSubtitleKind.MANUAL),
+                _track("es-419", kind=YtSubtitleKind.MANUAL),
+                _track("ru"),
+            ],
+            ("ru", YtSubtitleKind.ASR),
+        ),
+        (
+            [
+                _track("de", kind=YtSubtitleKind.MANUAL),
+                _track("fr", kind=YtSubtitleKind.MANUAL),
+            ],
+            ("de", YtSubtitleKind.MANUAL),
+        ),
+        ([], None),
+        ([_track("en", exp="xpe")], None),
+        (
+            [
+                _track("en", kind=YtSubtitleKind.MANUAL, exp="xpv"),
+                _track("en"),
+            ],
+            ("en", YtSubtitleKind.ASR),
+        ),
+    ],
+)
+def test_the_one_track_kept(
+    tracks: list[subtitles.Track],
+    kept: tuple[str, YtSubtitleKind] | None,
+) -> None:
+    chosen = subtitles.choose(tracks)
+    assert (
+        chosen is None
+        if kept is None
+        else (chosen.language, chosen.kind) == kept
+    )
+
+
+# --- the seam ----------------------------------------------------------------
+
+
+def test_extract_asks_for_the_video_and_classifies_what_comes() -> None:
+    spent = subtitles.Spent()
+    engine = FakeEngine(
+        {"_info": _info(subtitles={"en": [{"url": "https://x"}]})}
+    )
+
+    tracks = subtitles.extract(engine, VIDEO)
+
+    assert engine.asked == [f"https://www.youtube.com/watch?v={VIDEO}"]
+    assert [t.language for t in tracks] == ["en"]
+    assert spent.requests == 0
+
+
+def test_extract_classifies_the_engine_s_error() -> None:
+    engine = FakeEngine(
+        {
+            "_error": _wrapped(
+                ExtractorError(f"{VIDEO}: off", expected=True), "x"
+            )
+        }
+    )
+    with pytest.raises(subtitles.Refusal):
+        subtitles.extract(engine, VIDEO)
+
+
+def test_extract_fails_on_an_answer_it_cannot_read() -> None:
+    engine = FakeEngine({"_info": None})
+    with pytest.raises(subtitles.Failure, match="nothing to read"):
+        subtitles.extract(engine, VIDEO)
+
+
+def test_what_the_engine_asks_for_and_reads_is_counted() -> None:
+    spent = subtitles.Spent()
+    director = FakeDirector(b"0123456789")
+    subtitles.count_bytes(SimpleNamespace(_request_director=director), spent)
+
+    response = director.send("first")
+    response.read()
+    director.send("second").read(4)
+
+    assert spent == subtitles.Spent(requests=2, bytes=14)
+    # The rest of the answer is still the response's.
+    assert response.status == 200
+
+
+def test_a_count_that_cannot_be_made_fails_before_any_request() -> None:
+    with pytest.raises(subtitles.Failure, match="uncounted"):
+        subtitles.count_bytes(SimpleNamespace(), subtitles.Spent())
+
+
+# --- the track's own request -------------------------------------------------
+
+
+def _client(handler: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+async def test_the_track_is_fetched_in_its_plain_form() -> None:
+    seen: dict[str, Any] = {}
+    body = TRACK_FIXTURE.read_bytes()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["user_agent"] = request.headers.get("User-Agent")
+        return httpx.Response(200, content=body)
+
+    spent = subtitles.Spent()
+    lines = await subtitles.fetch_track(_client(answer), TRACK, spent)
+
+    assert seen["url"] == TRACK.url
+    assert seen["user_agent"] == "invented-agent/1.0"
+    assert lines == [
+        subtitles.Line(
+            240, 2100, "An invented first line, with an entity: a & b."
+        ),
+        subtitles.Line(2400, 1505, 'A second, quoted "as is".'),
+        subtitles.Line(4900, 0, "A third with no duration."),
+    ]
+    assert spent == subtitles.Spent(requests=1, bytes=len(body))
+
+
+@pytest.mark.parametrize("status", [403, 429])
+async def test_a_track_refused_is_a_bot_check(status: int) -> None:
+    spent = subtitles.Spent()
+    with pytest.raises(subtitles.BotCheck):
+        await subtitles.fetch_track(
+            _client(lambda request: httpx.Response(status)),
+            TRACK,
+            spent,
+        )
+    assert spent.requests == 1
+
+
+@pytest.mark.parametrize("status", [500, 404, 302])
+async def test_a_track_answered_anything_else_is_a_failure(
+    status: int,
+) -> None:
+    with pytest.raises(subtitles.Failure, match=str(status)):
+        await subtitles.fetch_track(
+            _client(lambda request: httpx.Response(status)),
+            TRACK,
+            subtitles.Spent(),
+        )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not a track at all",
+        b"<html><body>An error page</body></html>",
+        (
+            b"<?xml version='1.0'?><!DOCTYPE timedtext [<!ENTITY a 'x'>]>"
+            b"<timedtext>&a;</timedtext>"
+        ),
+    ],
+)
+async def test_a_track_that_is_not_one_is_a_failure(body: bytes) -> None:
+    with pytest.raises(subtitles.Failure):
+        await subtitles.fetch_track(
+            _client(lambda request: httpx.Response(200, content=body)),
+            TRACK,
+            subtitles.Spent(),
+        )
+
+
+async def test_a_track_that_cannot_be_reached_is_a_failure() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with pytest.raises(subtitles.Failure, match="ConnectError"):
+        await subtitles.fetch_track(_client(answer), TRACK, subtitles.Spent())
+
+
+async def test_a_track_larger_than_any_track_is_not_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subtitles, "MAX_TRACK_BYTES", 16)
+    spent = subtitles.Spent()
+    with pytest.raises(subtitles.Failure, match="larger"):
+        await subtitles.fetch_track(
+            _client(
+                lambda request: httpx.Response(
+                    200, content=TRACK_FIXTURE.read_bytes()
+                )
+            ),
+            TRACK,
+            spent,
+        )
+    assert spent.bytes == 0
+
+
+def test_the_track_s_client_leaves_through_the_same_socks_proxy() -> None:
+    client = subtitles.track_client(PROXY)
+
+    pools = [
+        type(mount._pool).__name__
+        for mount in client._mounts.values()
+        if mount is not None
+    ]
+    # The class is the client's own and named for either of its faces.
+    assert any(name.endswith("SOCKSProxy") for name in pools)
+    # No variable of the environment names another route.
+    assert client.trust_env is False
+
+
+# --- what is logged ----------------------------------------------------------
+
+
+async def test_nothing_below_a_warning_and_never_the_password(
+    route: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    def say(logger: Any) -> None:
+        # The engine's banner, its chatter, and two ways a line could
+        # carry the proxy.
+        logger.debug(f"[debug] Proxy map: {{'https': '{PROXY}'}}")
+        logger.info(
+            "[info] An Invented Title [fakevideo00] Downloading webpage"
+        )
+        logger.warning(f"WARNING: unable to reach {PROXY}")
+        logger.error(f"ERROR: proxy refused {PASSWORD}")
+
+    logger = logging.getLogger("test.subtitles")
+    engine = FakeEngine(
+        {
+            **subtitles.engine_parameters(PROXY, logger),
+            "_say": say,
+            "_info": _info(),
+        }
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="test.subtitles"):
+        subtitles.extract(engine, VIDEO)
+
+    assert PASSWORD not in caplog.text
+    assert "Proxy map" not in caplog.text
+    assert "An Invented Title" not in caplog.text
+    assert "[password]" in caplog.text
+    assert [r.levelname for r in caplog.records] == ["WARNING", "ERROR"]

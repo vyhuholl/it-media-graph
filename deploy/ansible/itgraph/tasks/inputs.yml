@@ -44,6 +44,7 @@
     - itgraph_bot_postgres_password
     - itgraph_metrics_postgres_password
     - itgraph_proxy_password
+    - itgraph_proxy_password_youtube
   no_log: false
 
 # Empty is a choice and not a gap: the reader then cannot log in.
@@ -70,23 +71,32 @@
       itgraph_youtube_alert_topic_ru go together: the one chat and its three topics, all four.
     quiet: true
 
-- name: Assert the outbound fits whether this environment collects
+# Each proxy's one outbound: the collector's and the subtitles'.
+- name: Assert each outbound fits whether this environment collects
   ansible.builtin.assert:
-    that: (itgraph_proxy_outbound.protocol | default('') == 'blackhole') != (itgraph_telegram_collection | bool)
+    that: >-
+      {{ (lookup('ansible.builtin.vars', item).protocol | default('') == 'blackhole')
+         != (itgraph_telegram_collection | bool) }}
     fail_msg: >-
-      {% if itgraph_telegram_collection | bool %}This environment collects, and itgraph_proxy_outbound
-      closes every connection.{% else %}This environment does not collect, and itgraph_proxy_outbound is
-      not `protocol: blackhole`: a real exit has no business here.{% endif %}
+      {% if itgraph_telegram_collection | bool %}This environment collects, and {{ item }}
+      closes every connection.{% else %}This environment does not collect, and {{ item }}
+      is not `protocol: blackhole`: a real exit has no business here.{% endif %}
     quiet: true
+  loop:
+    - itgraph_proxy_outbound
+    - itgraph_proxy_outbound_youtube
   no_log: false
 
-- name: Assert the outbound is not one with no exit at all
+- name: Assert no outbound is one with no exit at all
   ansible.builtin.assert:
-    that: itgraph_proxy_outbound.protocol | default('') not in ['', 'freedom']
+    that: lookup('ansible.builtin.vars', item).protocol | default('') not in ['', 'freedom']
     fail_msg: >-
-      itgraph_proxy_outbound has no protocol, or is `freedom`, which would send Telegram's traffic out
+      {{ item }} has no protocol, or is `freedom`, which would send the proxy's traffic out
       from the host's own address.
     quiet: true
+  loop:
+    - itgraph_proxy_outbound
+    - itgraph_proxy_outbound_youtube
   no_log: false
 
 # The one API project's quota and its data, and production's store: neither belongs

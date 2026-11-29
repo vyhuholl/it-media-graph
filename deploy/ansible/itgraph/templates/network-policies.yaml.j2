@@ -86,7 +86,8 @@ spec:
         - {protocol: TCP, port: 1080}
 ---
 # The proxy, only from the pods that speak to Telegram. The bot never carries the
-# label, so its pod cannot be made to leave through the VPN exit.
+# label, so its pod cannot be made to leave through the VPN exit. Nor can the
+# subtitles job: it has a label and a proxy of their own, below.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -101,6 +102,43 @@ spec:
     - from:
         - podSelector:
             matchLabels: {{ __itgraph_may_reach_proxy | to_json }}
+      ports:
+        - {protocol: TCP, port: 1080}
+---
+# The subtitles' proxy, from the subtitles job alone. Where no YouTube key is
+# configured nothing carries the label and the proxy is not there, and these
+# select nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: itgraph-reach-youtube-proxy
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  podSelector:
+    matchLabels: {{ __itgraph_may_reach_youtube | to_json }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: itgraph-proxy-youtube
+      ports:
+        - {protocol: TCP, port: 1080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: itgraph-proxy-youtube
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  podSelector:
+    matchLabels:
+      app: itgraph-proxy-youtube
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{ __itgraph_may_reach_youtube | to_json }}
       ports:
         - {protocol: TCP, port: 1080}
 ---

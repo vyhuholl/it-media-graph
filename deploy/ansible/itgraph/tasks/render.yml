@@ -3,17 +3,29 @@
 # applies in turn. Nothing reaches a cluster here.
 
 - name: Sum what each long-running workload reads
+  # The configuration without the subtitles pass's settings, which none of
+  # them reads: a Job reads those each time it starts.
+  ansible.builtin.set_fact:
+    __itgraph_config_long_running: >-
+      {{ __itgraph_config | dict2items
+         | rejectattr('key', 'in', __itgraph_subtitles_keys) | items2dict }}
+  no_log: false
+
+- name: Sum what each long-running workload reads
   ansible.builtin.set_fact:
     __itgraph_checksums:
       watch: >-
-        {{ (__itgraph_config | to_json
+        {{ (__itgraph_config_long_running | to_json
             ~ __itgraph_all_secrets['itgraph-database'] | to_json
             ~ __itgraph_all_secrets['itgraph-telegram'] | to_json) | hash('sha256') }}
       bot: >-
-        {{ (__itgraph_config | to_json ~ __itgraph_all_secrets['itgraph-bot'] | to_json) | hash('sha256') }}
+        {{ (__itgraph_config_long_running | to_json ~ __itgraph_all_secrets['itgraph-bot'] | to_json) | hash('sha256') }}
       metrics: >-
-        {{ (__itgraph_config | to_json ~ __itgraph_all_secrets['itgraph-metrics'] | to_json) | hash('sha256') }}
-      proxy: "{{ __itgraph_proxy_config | to_json | hash('sha256') }}"
+        {{ (__itgraph_config_long_running | to_json ~ __itgraph_all_secrets['itgraph-metrics'] | to_json) | hash('sha256') }}
+      # Each proxy's: of its whole configuration, as templates/proxy.yaml.j2
+      # gives it to the pod.
+      proxy: "{{ __itgraph_proxies[0].config | to_json | hash('sha256') }}"
+      proxy_youtube: "{{ __itgraph_proxies[1].config | to_json | hash('sha256') }}"
   no_log: true
 
 # no_log here and on each apply: a failure shows the line it failed on, and these

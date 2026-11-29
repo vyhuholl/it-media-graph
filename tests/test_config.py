@@ -931,3 +931,77 @@ def test_a_youtube_day_without_room_for_an_offer_is_refused(
     env.setenv(name, value)
     with pytest.raises(ValidationError, match=name.lower()):
         build()
+
+
+# --- video subtitles -------------------------------------------------------
+
+
+def test_the_subtitles_settings_and_their_defaults(
+    env: pytest.MonkeyPatch,
+) -> None:
+    settings = build()
+
+    assert settings.youtube_subtitles_first_age_hours == 48
+    assert settings.youtube_subtitles_second_age_days == 28
+    assert settings.youtube_subtitles_run_videos == 150
+    # A fresh deployment reads nothing until the operator says how much.
+    assert settings.youtube_subtitles_daily_videos == 0
+    assert settings.youtube_subtitles_monthly_gigabytes == 250
+    assert settings.youtube_subtitles_gap_seconds == 3.0
+    assert settings.youtube_subtitles_backfill_enabled is False
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("YOUTUBE_SUBTITLES_FIRST_AGE_HOURS", "0"),
+        ("YOUTUBE_SUBTITLES_SECOND_AGE_DAYS", "0"),
+        ("YOUTUBE_SUBTITLES_RUN_VIDEOS", "-1"),
+        ("YOUTUBE_SUBTITLES_DAILY_VIDEOS", "-1"),
+        ("YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES", "0"),
+        ("YOUTUBE_SUBTITLES_GAP_SECONDS", "0.5"),
+    ],
+)
+def test_a_subtitle_setting_out_of_its_bound_is_refused(
+    env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    env.setenv(name, value)
+    with pytest.raises(ValidationError, match=name.lower()):
+        build()
+
+
+def test_a_subtitle_check_at_the_first_reading_is_refused(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """Twenty-eight days: the same request spent twice."""
+    env.setenv("YOUTUBE_SUBTITLES_FIRST_AGE_HOURS", "672")
+    with pytest.raises(
+        ValidationError, match="youtube_subtitles_second_age_days"
+    ):
+        build()
+
+
+def test_a_subtitle_check_an_hour_after_the_first_is_accepted(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_SUBTITLES_FIRST_AGE_HOURS", "671")
+    assert build().youtube_subtitles_first_age_hours == 671
+
+
+def test_the_subtitles_workload_loads_with_a_proxy_and_no_telegram(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """The job holds its exit's settings and no Telegram credential."""
+    env.delenv("TELEGRAM_API_ID")
+    env.delenv("TELEGRAM_API_HASH")
+    for key, value in PROXY_ENV.items():
+        env.setenv(key, value)
+    env.setenv("PROXY_PASSWORD", PROXY_PASSWORD)
+
+    settings = build()
+
+    assert settings.telegram_api_id is None
+    assert settings.telegram_api_hash is None
+    assert settings.proxy_host == "proxy.invalid"
+    assert settings.proxy_password is not None
+    assert settings.youtube_subtitles_daily_videos == 0

@@ -813,6 +813,31 @@ class Settings(BaseSettings):
     youtube_comments_second_age_days: int = Field(default=28, ge=1)
     youtube_comments_daily_units: int = Field(default=3_000, ge=1)
 
+    # --- video subtitles (`add-youtube-subtitles`) -----------------------
+    #
+    # Read from YouTube's site, not its API: no quota bounds the reading
+    # and no contract documents it, so the pass paces itself and the first
+    # sign that YouTube objects ends collection until a person resumes it
+    # (AGENTS.md, Architecture invariants). A video is read 48 hours after
+    # publication and checked at 28 days; both are the operator's to move.
+    youtube_subtitles_first_age_hours: int = Field(default=48, ge=1)
+    youtube_subtitles_second_age_days: int = Field(default=28, ge=1)
+    # What one run may read, what a day may, and what thirty days may
+    # transfer. A run of 150 at four requests every three and a half
+    # seconds is about 35 minutes, inside its deadline; twenty-four of
+    # them are above the ceiling agreed for the backfill. The day's and
+    # the month's are the role's to set, and the day's is zero by
+    # default: a fresh deployment reads nothing until the operator says
+    # how much.
+    youtube_subtitles_run_videos: int = Field(default=150, ge=0)
+    youtube_subtitles_daily_videos: int = Field(default=0, ge=0)
+    youtube_subtitles_monthly_gigabytes: int = Field(default=250, ge=1)
+    # The wait between any two requests. Under a second is no gap.
+    youtube_subtitles_gap_seconds: float = Field(default=3.0, ge=1.0)
+    # The backfill of videos past the poll loop's horizon, off until the
+    # role switches it on: the first days' readings are read first.
+    youtube_subtitles_backfill_enabled: bool = False
+
     # --- YouTube scoring ---------------------------------------------
     #
     # YouTube's own, apart from Telegram's: views accrue over days rather
@@ -1460,6 +1485,27 @@ class Settings(BaseSettings):
                 f"({self.youtube_comments_second_age_days}) does not lie "
                 "past youtube_comments_first_age_days "
                 f"({self.youtube_comments_first_age_days}): the second "
+                "reading would be taken before the first"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _youtube_subtitles_second_age_follows_the_first(self) -> Self:
+        """Refuse a subtitle check at or before the first reading.
+
+        The second reading exists for a track that appeared after the
+        first — a late transcript, one written by hand — and one taken at
+        the first reading's age asks for the same answer twice.
+        """
+        if (
+            self.youtube_subtitles_second_age_days * 24
+            <= self.youtube_subtitles_first_age_hours
+        ):
+            raise ValueError(
+                "youtube_subtitles_second_age_days "
+                f"({self.youtube_subtitles_second_age_days}) does not lie "
+                "past youtube_subtitles_first_age_hours "
+                f"({self.youtube_subtitles_first_age_hours}): the second "
                 "reading would be taken before the first"
             )
         return self

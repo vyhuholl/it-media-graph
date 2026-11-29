@@ -1,0 +1,34 @@
+---
+# One proxy's reading of the address the internet sees through it, kept with the
+# proxy's name beside it. Included in a loop by exit_check.yml, which holds the
+# reason and the assertions; the password is expanded by the pod's shell from its
+# environment, never an argument.
+
+- name: "Read the address through {{ __itgraph_exit.name }}"
+  ansible.builtin.include_tasks: one_shot.yml
+  vars:
+    __itgraph_shot:
+      name: "itgraph-check-{{ __itgraph_exit.probe }}"
+      labels: "{{ __itgraph_exit.labels }}"
+      deadline: 120
+      containers:
+        - name: itgraph
+          image: "{{ itgraph_image }}"
+          command:
+            - sh
+            - -c
+            - >-
+              ALL_PROXY="socks5://${PROXY_USERNAME}:${PROXY_PASSWORD}@${PROXY_HOST}:${PROXY_PORT}"
+              curl -fsS --max-time 20 https://api.ipify.org
+          envFrom:
+            - "{{ __itgraph_exit.env }}"
+          resources: "{{ __itgraph_job_resources }}"
+
+- name: "Keep the reading through {{ __itgraph_exit.name }}"
+  ansible.builtin.set_fact:
+    __itgraph_proxied: >-
+      {{ __itgraph_proxied | default([])
+         + [{'name': __itgraph_exit.name, 'exit': __itgraph_exit.exit,
+             'outbound': __itgraph_exit.outbound}
+            | combine(__itgraph_shot_result)] }}
+  no_log: true

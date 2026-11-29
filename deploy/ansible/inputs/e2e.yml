@@ -25,6 +25,9 @@ itgraph_reader_postgres_password: ""
 itgraph_proxy_password: fakeProxyPasswordSetEeeee
 itgraph_proxy_outbound:
   protocol: blackhole
+itgraph_proxy_password_youtube: fakeYoutubeProxyPasswordSetE2Eeee
+itgraph_proxy_outbound_youtube:
+  protocol: blackhole
 itgraph_youtube_api_key: ""
 itgraph_backup_offsite: none
 itgraph_restore_allowed: true

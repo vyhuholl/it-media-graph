@@ -1,19 +1,26 @@
-# The VPN exit, as a workload of the namespace. xray writes nothing: its
-# configuration is mounted read-only, and logs go to standard output. Nothing here
-# ever execs into it: a Go binary, which trips the server's AppArmor check.
+{#- The exits, as workloads of the namespace: one proxy for each, with a
+    configuration of its own (vars/main.yml, `__itgraph_proxies`). xray writes
+    nothing: its configuration is mounted read-only, and logs go to standard
+    output. Nothing here ever execs into it: a Go binary, which trips the
+    server's AppArmor check.
+
+    The first is the collector's; the second, where a YouTube key is configured,
+    the subtitles'. -#}
+{% for proxy in __itgraph_proxies_rendered %}
+---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: itgraph-proxy
+  name: {{ proxy.name | to_json }}
   namespace: {{ itgraph_namespace | to_json }}
 type: Opaque
 stringData:
-  config.json: {{ __itgraph_proxy_config | to_json | to_json }}
+  config.json: {{ proxy.config | to_json | to_json }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: itgraph-proxy
+  name: {{ proxy.name | to_json }}
   namespace: {{ itgraph_namespace | to_json }}
 spec:
   replicas: 1
@@ -21,12 +28,12 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: itgraph-proxy
+      app: {{ proxy.name | to_json }}
   template:
     metadata:
-      labels: {{ ({'app': 'itgraph-proxy'} | combine(__itgraph_may_reach_internet)) | to_json }}
+      labels: {{ ({'app': proxy.name} | combine(__itgraph_may_reach_internet)) | to_json }}
       annotations:
-        itgraph/config-checksum: {{ __itgraph_checksums.proxy | to_json }}
+        itgraph/config-checksum: {{ __itgraph_checksums[proxy.checksum] | to_json }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -59,17 +66,18 @@ spec:
       volumes:
         - name: config
           secret:
-            secretName: itgraph-proxy
+            secretName: {{ proxy.name | to_json }}
         - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: itgraph-proxy
+  name: {{ proxy.name | to_json }}
   namespace: {{ itgraph_namespace | to_json }}
 spec:
   type: ClusterIP
   selector:
-    app: itgraph-proxy
+    app: {{ proxy.name | to_json }}
   ports:
     - {port: 1080, targetPort: 1080}
+{% endfor %}

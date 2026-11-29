@@ -50,6 +50,16 @@ itgraph_youtube_backfill_enabled: true
 # before history is walked for its comments.
 itgraph_comments_backfill_enabled: false
 
+# The subtitles pass. It reads from YouTube's site, where no quota paces it,
+# so nothing is read until the operator says how much a day; a run then
+# stays inside what an hour holds, and thirty days have a budget of traffic.
+# The backfill of videos past the poll loop's horizon is off until the
+# first days have been read.
+itgraph_subtitles_daily_videos: 0
+itgraph_subtitles_run_videos: 150
+itgraph_subtitles_monthly_gigabytes: 250
+itgraph_subtitles_backfill_enabled: false
+
 # The schedules, in itgraph_timezone. A test holds them to the table in the
 # change's design, so a hand edit fails `make validate`.
 itgraph_detect_schedule: "2-59/15 * * * *"
@@ -82,3 +92,6 @@ itgraph_yt_offer_schedule: "0 11 * * *"
 # day, while walks were whole rounds of seeds. Now one is a seed or two at about
 # nine units, which the general pool's floor guards whatever the hour.
 itgraph_yt_backfill_schedule: "30 * * * *"
+# The subtitles pass, hourly at a minute no other job takes, so that a
+# day's ceiling is spent over the day and never in one run.
+itgraph_yt_subtitles_schedule: "7 * * * *"
