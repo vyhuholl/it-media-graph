@@ -68,8 +68,8 @@ Rules for every task:
 
 - [x] 10.1 `deploy/runbook.md` names what the server's repository needs: the vaulted outbound and password, the inventory's inputs with the ceiling at 0, the pin, a panel of runs by outcome, and two alert rules — `itgraph_youtube_subtitles_halted` at 1 for five minutes, and no complete subtitles run for three hours where the job is scheduled. Verify: a reader of the runbook can do each without this design.
 - [x] 10.2 `make validate` and `make test-e2e` are green with everything above.
-- [ ] 10.3 **(operator)** In the server's repository: the vault, the production inventory with `itgraph_subtitles_daily_videos: 0`, the example inventory, the pin at the tag.
-- [ ] 10.4 **(operator)** Deploy to the test environment, then to production: the migration's dump, the exit check passing on the second proxy, the job recording complete empty runs, and the collector's proxy not restarted. Verify: the deploy's own checks pass; its report names only the second proxy as restarted.
+- [x] 10.3 **(operator)** In the server's repository: the vault, the production inventory with `itgraph_subtitles_daily_videos: 0`, the example inventory, the pin at the tag.
+- [x] 10.4 **(operator)** Deploy to the test environment, then to production: the migration's dump, the exit check passing on the second proxy, the job recording complete empty runs, and the collector's proxy not restarted. Verify: the deploy's own checks pass; its report names only the second proxy as restarted.
 - [ ] 10.5 **(operator)** The first run by hand, `scripts/on-host.sh --subtitles yt subtitles --limit 3`: read the requests and bytes a video cost, the stored tracks by id, the two series. Verify: no bot check, the tracks are whole, and Open Questions 1 and 3 are answered with numbers.
 - [ ] 10.6 **(operator)** The ceiling at 500 for the first days — read the refusals, the failures, the bytes a video and the size on disk — then at 3,000, then the backfill switched on. Verify: the counts rise by no more than the ceilings, `itgraph_youtube_subtitles_halted` stays 0, and the short videos' yield is read before any minimum length is proposed.
 
