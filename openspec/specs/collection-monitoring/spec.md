@@ -63,6 +63,8 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 | `itgraph_youtube_last_complete_refresh_timestamp_seconds` | gauge | when the newest refresh that completed ended, 0 when none |
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | gauge | how long ago the oldest stored channel payload was read, `kind="channel"` only; absent when there is none |
 | `itgraph_youtube_rising_lookups_timestamp_seconds` | gauge | when the newest scheduled lookup pass ended, 0 when none |
+| `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | gauge | when the newest subtitles run that ended with that outcome — `complete`, `halted` or `failed` — ended, 0 when none |
+| `itgraph_youtube_subtitles_halted` | gauge | 1 while the newest ended subtitles run stopped on a bot check and has not been resumed, else 0 |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | gauge | the oldest alert of that platform's queue not delivered, held ones included, 0 when none |
 | `itgraph_alerts_failing{platform}` | gauge | undelivered alerts of that platform's queue past the failure-report attempts |
 | `itgraph_baselines_completed_timestamp_seconds{platform}` | gauge | that platform's newest completed baseline run, 0 when none |
@@ -153,6 +155,32 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 - **WHEN** a client scrapes
 - **THEN** `itgraph_youtube_rising_lookups_timestamp_seconds` is 06:00
 
+#### Scenario: Subtitles runs by outcome
+
+- **GIVEN** a subtitles run that completed this morning, one that failed at noon, and none that stopped on a bot check
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"}` is this morning's and `{outcome="failed"}` noon's
+- **AND** `{outcome="halted"}` is 0 and `itgraph_youtube_subtitles_halted` is 0
+
+#### Scenario: Subtitles halted
+
+- **GIVEN** a subtitles run that stopped on a bot check an hour ago and was not resumed, the newest to have ended
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="halted"}` is an hour ago
+- **AND** `itgraph_youtube_subtitles_halted` is 1
+
+#### Scenario: Subtitles resumed
+
+- **GIVEN** a subtitles run that stopped on a bot check, since resumed, and no run after it
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_subtitles_halted` is 0
+
+#### Scenario: No subtitles run
+
+- **GIVEN** no subtitles run recorded
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds` is 0 for each outcome, and `itgraph_youtube_subtitles_halted` is 0
+
 #### Scenario: Seeds awaiting their walk
 
 - **GIVEN** two seeds marked three hours and one hour ago, neither walked, and a seed whose walk is complete
@@ -210,7 +238,7 @@ No series SHALL carry a title, handle, description, channel id, video id or stat
 
 ### Requirement: The Exporter Reads Only Moments And Outcomes
 
-Of a YouTube alert, the exporter SHALL read only its moments and delivery state; of a baseline run of either platform, only when it completed and how many channels it counted; of a YouTube weekly list, only its language and its moments, and of a Telegram weekly list only its moments, and nothing of either's entries or second wind entries; of a refresh's record, only when it ended and how; of a resolution's record, only when it was made and by which command; of either platform's rising selection, only when a day was computed and when each offer was offered, delivered, decided and applied; of a scheduled lookup run, only its moments. Each limit SHALL be enforced by the database role it connects as.
+Of a YouTube alert, the exporter SHALL read only its moments and delivery state; of a baseline run of either platform, only when it completed and how many channels it counted; of a YouTube weekly list, only its language and its moments, and of a Telegram weekly list only its moments, and nothing of either's entries or second wind entries; of a refresh's record, only when it ended and how; of a resolution's record, only when it was made and by which command; of either platform's rising selection, only when a day was computed and when each offer was offered, delivered, decided and applied; of a scheduled lookup run, only its moments; of a subtitles run, only when it started and ended, how it ended and when it was resumed. Each limit SHALL be enforced by the database role it connects as.
 
 #### Scenario: The role cannot read what an alert is about
 
@@ -234,6 +262,12 @@ Of a YouTube alert, the exporter SHALL read only its moments and delivery state;
 
 - **GIVEN** the exporter's database role
 - **WHEN** it selects how many late readings a refresh found due or took, or its error
+- **THEN** the database refuses with a permission error
+
+#### Scenario: The role cannot read a subtitles run's counts
+
+- **GIVEN** the exporter's database role
+- **WHEN** it selects how many videos a subtitles run found due or read, or its requests, its bytes or its error
 - **THEN** the database refuses with a permission error
 
 #### Scenario: The role cannot read what a resolution found

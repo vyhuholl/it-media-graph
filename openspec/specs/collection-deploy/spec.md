@@ -120,12 +120,12 @@ Where an environment collects, every MTProto connection SHALL go through a proxy
 
 #### Scenario: Other traffic stays direct
 
-- **WHEN** the bot calls the Bot API, or a YouTube command makes a request
+- **WHEN** the bot calls the Bot API, or a YouTube command calls the Data API
 - **THEN** it does not go through the proxy
 
 ### Requirement: The Deploy Verifies The Exit
 
-Before reporting success, a deploy in an environment that collects SHALL check that the collector logged a proxied route since its last start, or, for a collector this run did not change and whose log no longer holds the line, that its environment names the proxy; and that the address the internet sees through the proxy differs from the one it sees directly. In an environment that does not collect, it SHALL check that a connection through the proxy fails. Any check failing SHALL fail the deploy.
+Before reporting success, a deploy in an environment that collects SHALL check that the collector logged a proxied route since its last start, or, for a collector this run did not change and whose log no longer holds the line, that its environment names the proxy; and that the address the internet sees through the proxy differs from the one it sees directly. Where a YouTube key is configured, it SHALL check the same of the second proxy, the one the subtitles leave by. In an environment that does not collect, it SHALL check that a connection through the proxy fails. Any check failing SHALL fail the deploy.
 
 #### Scenario: The collector connected directly
 
@@ -138,6 +138,19 @@ Before reporting success, a deploy in an environment that collects SHALL check t
 - **GIVEN** a proxy that accepts connections but sends them out from the host's own address
 - **WHEN** the deploy verifies
 - **THEN** it fails, saying the address seen through the proxy is the host's own
+
+#### Scenario: The second proxy that goes out directly
+
+- **GIVEN** an environment with a YouTube key
+- **AND** a second proxy that accepts connections but sends them out from the host's own address
+- **WHEN** the deploy verifies
+- **THEN** it fails, saying the address seen through the subtitles' proxy is the host's own
+
+#### Scenario: The second proxy is not asked where there is none
+
+- **GIVEN** an environment without a YouTube key
+- **WHEN** the deploy verifies
+- **THEN** it checks the collector's proxy alone
 
 #### Scenario: The collector has not connected
 
@@ -382,6 +395,12 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 - **THEN** it holds the database's URL, the Telegram API credentials and the proxy's settings
 - **AND** no bot token, B2 key, YouTube key or alert chat id
 
+#### Scenario: The subtitles job
+
+- **WHEN** the subtitles job's pod is rendered
+- **THEN** it holds the database's URL and the second proxy's settings
+- **AND** no Telegram API credential, no YouTube key, no bot token, no alert chat id and no password of the collector's proxy
+
 #### Scenario: A new bot token
 
 - **WHEN** the bot's token changes and the role runs
@@ -396,6 +415,11 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 - **WHEN** the password of the bot's database role changes and the role runs
 - **THEN** the bot restarts and the collector does not
+
+#### Scenario: A new config for the subtitles' exit
+
+- **WHEN** the second proxy's outbound or password changes and the role runs
+- **THEN** the second proxy restarts, and neither the collector nor its proxy does
 
 #### Scenario: The reader's password
 
@@ -421,7 +445,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 ### Requirement: Egress Is Denied Unless Named
 
-Every pod's outbound traffic SHALL be denied except what its workload needs. The collector SHALL reach DNS, the database and the proxy, and nothing else. Passes that make no request outside the cluster SHALL reach DNS and the database alone. Of the workloads, only the proxy, the bot, the YouTube collection jobs, the backup and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet; the YouTube scoring and baseline jobs SHALL NOT, and neither SHALL the selection where no key is.
+Every pod's outbound traffic SHALL be denied except what its workload needs. The collector SHALL reach DNS, the database and the proxy, and nothing else. The subtitles job SHALL reach DNS, the database and the second proxy, and nothing else; the second proxy, like the first, SHALL reach the internet. Passes that make no request outside the cluster SHALL reach DNS and the database alone. Of the workloads, only the proxy, the bot, the YouTube collection jobs, the backup and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet; the YouTube scoring and baseline jobs SHALL NOT, and neither SHALL the selection where no key is.
 
 #### Scenario: The collector going direct
 
@@ -433,6 +457,17 @@ Every pod's outbound traffic SHALL be denied except what its workload needs. The
 
 - **WHEN** a pod with the collector's labels connects to the proxy
 - **THEN** the connection is accepted
+
+#### Scenario: The subtitles job going direct
+
+- **GIVEN** a pod with the subtitles job's labels
+- **WHEN** it opens a connection to an address on the internet
+- **THEN** the connection does not leave the namespace
+
+#### Scenario: The subtitles job at the collector's proxy
+
+- **WHEN** a pod with the subtitles job's labels connects to the collector's proxy
+- **THEN** the connection does not leave the namespace
 
 #### Scenario: An analysis job
 
@@ -472,7 +507,7 @@ The database SHALL also be served at a fixed ClusterIP, given as an input, where
 
 ### Requirement: An Environment Says Whether It Collects
 
-Whether an environment runs the collector SHALL be an input with no default. Where it does not, the collector SHALL stay at zero replicas, the proxy's only outbound SHALL close every connection, and the role SHALL refuse any other outbound, a YouTube key and an off-site store. Where it does, the role SHALL refuse that outbound. No task of the role SHALL write a session.
+Whether an environment runs the collector SHALL be an input with no default. Where it does not, the collector SHALL stay at zero replicas, the proxy's only outbound SHALL close every connection, and the role SHALL refuse any other outbound for either proxy, a YouTube key and an off-site store. Where it does, the role SHALL refuse a closing outbound for either proxy. No task of the role SHALL write a session.
 
 #### Scenario: A test environment
 
@@ -484,6 +519,11 @@ Whether an environment runs the collector SHALL be an input with no default. Whe
 #### Scenario: The wrong outbound for the environment
 
 - **WHEN** the role is given a real outbound where collection is off, or the closing outbound where it is on
+- **THEN** it fails before changing anything
+
+#### Scenario: The wrong second outbound for the environment
+
+- **WHEN** the role is given a real second outbound where collection is off, or a closing second outbound where it is on
 - **THEN** it fails before changing anything
 
 #### Scenario: A key or a store where collection is off
@@ -844,3 +884,74 @@ The text embedding job SHALL be scheduled wherever the role runs, whether or not
 - **GIVEN** a host that was down overnight
 - **WHEN** it is back
 - **THEN** the missed embedding run starts, and embeds what arrived while it was off
+
+### Requirement: Subtitles Leave Through An Exit Of Their Own
+
+Where a YouTube key is configured, the namespace SHALL hold a second proxy for the subtitles beside the collector's: one outbound and no fallback, and a config of its own, so that the subtitles' route is changed, blanked or dropped without touching the collector's. Only the subtitles job SHALL reach it. When its exit cannot be reached, the pass SHALL fail rather than leave from the host's own address.
+
+#### Scenario: With a key and without one
+
+- **GIVEN** an environment with a YouTube key
+- **WHEN** the role has run
+- **THEN** the second proxy is there with the collector's beside it
+- **AND** in an environment without a key there is no second proxy
+
+#### Scenario: The subtitles job through its own proxy
+
+- **WHEN** a pod with the subtitles job's labels connects to the second proxy
+- **THEN** the connection is accepted
+
+#### Scenario: The subtitles job anywhere else
+
+- **WHEN** a pod with the subtitles job's labels opens a connection to the collector's proxy, or to an address on the internet
+- **THEN** the connection does not leave the namespace
+
+#### Scenario: The collector at the subtitles' proxy
+
+- **WHEN** a pod with the collector's labels connects to the second proxy
+- **THEN** the connection does not leave the namespace
+
+#### Scenario: The second exit is down
+
+- **GIVEN** a second proxy whose exit cannot be reached
+- **WHEN** the pass asks YouTube for a video
+- **THEN** it fails, and nothing reaches YouTube's site from the host's own address
+
+#### Scenario: Each proxy has one way out
+
+- **WHEN** either proxy's configuration is rendered
+- **THEN** it names exactly one outbound and no routing, and has no outbound that leaves from the host's own address
+
+### Requirement: Subtitles Run Hourly Where A Key Is Configured
+
+Where a YouTube key is configured, the role SHALL schedule `itgraph yt subtitles` hourly, with no retry and a deadline that ends a stuck run. Where none is, it SHALL schedule nothing of the kind, and no pod SHALL hold the second proxy's password.
+
+#### Scenario: A host with a key
+
+- **GIVEN** an environment with a YouTube key
+- **WHEN** the role has run
+- **THEN** the subtitles job is scheduled hourly
+- **AND** a run missed while the host was off starts when it is back
+
+#### Scenario: A host without a key
+
+- **GIVEN** an environment without a YouTube key
+- **WHEN** the role has run
+- **THEN** no subtitles job exists, and no pod holds the second proxy's password
+
+### Requirement: A Console Variant Reaches The Subtitles' Exit
+
+`scripts/on-host.sh --subtitles` SHALL run a command in a Job that reaches the database and the second proxy alone, holding the second proxy's settings and no Telegram credential.
+
+#### Scenario: The first run by hand
+
+- **GIVEN** an environment with a YouTube key
+- **WHEN** `scripts/on-host.sh --subtitles yt subtitles --limit 3` is run
+- **THEN** the command runs in a pod that can reach the second proxy and the database
+- **AND** the pod holds neither a Telegram API credential nor the collector's proxy password
+
+#### Scenario: A command that needs no Telegram credentials
+
+- **GIVEN** the console's subtitles variant, which holds none
+- **WHEN** `itgraph yt subtitles` starts in it
+- **THEN** its settings load

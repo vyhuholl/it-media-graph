@@ -56,7 +56,7 @@ The system SHALL run the refresh daily on the collection host without an operato
 
 ### Requirement: Nothing Is Removed By Age
 
-The system SHALL NOT remove YouTube data because of its age: channel and video payloads, readings, comment threads, lookups, featured readings, search runs and results, the walk's records, and video embeddings stay until YouTube stops returning the object or the operator removes them. An answer that decides what to ask YouTube next — a lookup, a featured reading, a search run and its results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); an older one is kept unread and replaced when asked again.
+The system SHALL NOT remove YouTube data because of its age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, the walk's records, and video embeddings stay until YouTube stops returning the object or the operator removes them. An answer that decides what to ask YouTube next — a lookup, a featured reading, a search run and its results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); an older one is kept unread and replaced when asked again.
 
 #### Scenario: An old payload is kept
 
@@ -75,6 +75,12 @@ The system SHALL NOT remove YouTube data because of its age: channel and video p
 - **GIVEN** a video whose comment threads were read 60 days ago
 - **WHEN** any YouTube command runs
 - **THEN** the threads are still there
+
+#### Scenario: An old subtitle track is kept
+
+- **GIVEN** a video whose subtitle track was read 60 days ago
+- **WHEN** any YouTube command runs
+- **THEN** the track is still there
 
 #### Scenario: An old lookup is kept and not read
 
@@ -177,13 +183,13 @@ A review file holds collected channel data. Its header SHALL say to delete it on
 
 ### Requirement: Videos That Disappear
 
-The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
+The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle track and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
 
 #### Scenario: A deleted or private video
 
-- **GIVEN** a tracked video with readings and comment threads
+- **GIVEN** a tracked video with readings, comment threads and a subtitle track
 - **WHEN** a request for it is answered without it
-- **THEN** its payload, every reading of it, its comment threads and its embedding are removed
+- **THEN** its payload, every reading of it, its comment threads, its subtitle track and its embedding are removed
 
 #### Scenario: One missing video in a batch
 
@@ -392,7 +398,7 @@ Every run of `itgraph yt refresh` SHALL record when it started and ended, how it
 
 ### Requirement: Data From YouTube Is Stored Once
 
-The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
+The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, a video's subtitle track as its row of lines, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
 
 #### Scenario: The title lives in the payload alone
 
@@ -424,6 +430,12 @@ The system SHALL store data read from the API in one place: a channel's and a vi
 - **THEN** it holds the thread's id, its place in YouTube's order, and its comments — each its text, its dates, its like count and whether the video's channel wrote it
 - **AND** no title or description of the video, and nothing about an author
 
+#### Scenario: A subtitle row holds lines only
+
+- **WHEN** a subtitle track is stored
+- **THEN** the row holds the video's id, the track's language, whether it was written by hand, the time of the reading, and the lines — each its text, its start and its duration
+- **AND** no title or description of the video, no address of the track, and nothing about a channel
+
 #### Scenario: A lookup holds a channel id only
 
 - **WHEN** a lookup is stored
@@ -445,7 +457,7 @@ The system SHALL store data read from the API in one place: a channel's and a vi
 
 - **WHEN** a search's results are stored
 - **THEN** each holds its run, its position and a channel id
-- **AND** no title, description or video id
+- **AND** no title, description, thumbnail, channel title, publication time or video id
 
 #### Scenario: Removing a run removes its results
 
