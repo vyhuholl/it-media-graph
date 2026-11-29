@@ -875,6 +875,129 @@ class MessageMetric(Base):
         )
 
 
+class CommentThread(Base):
+    """A post seen with comments, and how far its comments have been read.
+
+    The comments schedule, as ``PollState`` is the polls': one row per
+    post, written where the loop learns that the post has comments and
+    read on every idle turn — so whether a post is due is one indexed
+    row, never a scan of the raw layer. The two pairs of columns are the
+    record of each of the two readings, a reading that stored nothing
+    included; a reading taken at or after the second age fills both.
+
+    ``last_attempt_at`` holds a failure that was nobody's refusal back
+    for an hour, as a walk is held, so one unreachable post is not asked
+    for on every tick.
+    """
+
+    __tablename__ = "tg_comment_threads"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["channel_id", "msg_id"],
+            ["tg_raw_messages.channel_id", "tg_raw_messages.msg_id"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_tg_comment_threads_published_at", "published_at"),
+    )
+
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    msg_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The newest count a reading reported, kept so a post whose comments
+    # are all gone is not asked for.
+    newest_comments: Mapped[int] = mapped_column(Integer)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_stored: Mapped[int | None] = mapped_column(Integer)
+    second_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    second_stored: Mapped[int | None] = mapped_column(Integer)
+
+    def __repr__(self) -> str:
+        return f"CommentThread(channel_id={self.channel_id}, msg_id={self.msg_id})"
+
+
+class RawComment(Base):
+    """One comment of a post's thread, as it stood at one reading.
+
+    A reading, as ``MessageMetric`` is: never updated, so a thread read
+    twice keeps both its readings and the top is worked out from the
+    newest. The key ends in ``read_at`` for that reason — the same
+    comment, read again, is another row. The payload is a ``Message``
+    that has had what names a person removed, as a post's is; the id of
+    the comment it answers is in it, under ``reply_to``.
+
+    The foreign key onto ``tg_raw_messages`` makes a comment of a message
+    the raw layer does not hold impossible, so it references that table's
+    primary key and costs no index of its own.
+    """
+
+    __tablename__ = "tg_raw_comments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["channel_id", "msg_id"],
+            ["tg_raw_messages.channel_id", "tg_raw_messages.msg_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    msg_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    # An id in the discussion chat, where comments are messages.
+    comment_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    read_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), primary_key=True
+    )
+
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+    def __repr__(self) -> str:
+        return (
+            f"RawComment(channel_id={self.channel_id}, msg_id={self.msg_id}, "
+            f"comment_id={self.comment_id})"
+        )
+
+
+class UnreadableChat(Base):
+    """A channel whose discussion chat refused to be read, and why.
+
+    Written once, on the first refusal, and never asked again: a private
+    group that will not show its thread to this account will not on the
+    next post either, and asking every post of it spends requests to
+    learn the same answer. ``reason`` is the error's class name and
+    nothing of the chat's. Nothing joins anything to make the list
+    shorter.
+    """
+
+    __tablename__ = "tg_unreadable_chats"
+
+    channel_id: Mapped[int] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    refused_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(Text)
+
+    def __repr__(self) -> str:
+        return f"UnreadableChat(channel_id={self.channel_id})"
+
+
 class BackfillState(Base):
     """How far history collection got on one channel, and why it stopped.
 
@@ -2187,6 +2310,66 @@ class YtRawVideoStat(Base):
         )
 
 
+class YtRawCommentThread(Base):
+    """A video's comment thread as its newest reading held it.
+
+    Kept the way YouTube's raw layer keeps everything: replaced by a
+    later read and gone with the video. One row per thread — its
+    top-level comment with the replies the page carried — because that is
+    the unit YouTube ranks and shows. ``position`` is its place in
+    YouTube's relevance order at that reading. The payload has had every
+    author removed and carries, in each comment, whether the video's own
+    channel wrote it.
+    """
+
+    __tablename__ = "yt_raw_comment_threads"
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    thread_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+    def __repr__(self) -> str:
+        return f"YtRawCommentThread(video_id={self.video_id!r})"
+
+
+class YtCommentRead(Base):
+    """A video's two readings of its comments, and what each held.
+
+    ``CommentThread``'s shape for YouTube: one row per video, each reading
+    in a pair of columns of its own. ``stored`` is how many threads the
+    reading kept; ``total`` is how many YouTube said the video has — the
+    count the worked-out top is a share of, which is a comment reading's
+    to hold and is copied nowhere else. A reading taken at or after the
+    second age fills both.
+    """
+
+    __tablename__ = "yt_comment_reads"
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    first_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_stored: Mapped[int | None] = mapped_column(Integer)
+    first_total: Mapped[int | None] = mapped_column(Integer)
+    second_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    second_stored: Mapped[int | None] = mapped_column(Integer)
+    second_total: Mapped[int | None] = mapped_column(Integer)
+
+    def __repr__(self) -> str:
+        return f"YtCommentRead(video_id={self.video_id!r})"
+
+
 class YtRawLookup(Base):
     """Which channel YouTube said a linked name belongs to, and when.
 
@@ -2542,6 +2725,12 @@ class YtRefreshRun(Base):
     )
     late_due: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     late_read: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    comments_due: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
+    comments_read: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
     error: Mapped[str | None] = mapped_column(Text)
 
     def __repr__(self) -> str:

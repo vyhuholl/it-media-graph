@@ -142,6 +142,49 @@ class FakeChannel:
             self.username = username
 
 
+class FakeDiscussionPeer:
+    """The ``peer_id`` of a thread's root message: the discussion chat."""
+
+    def __init__(self, channel_id: int) -> None:
+        self.channel_id = channel_id
+
+
+class FakeDiscussionMessage:
+    """The lowest-id message of a discussion answer: the thread's root.
+
+    Only what the read reads: the id, and the chat its peer names.
+    """
+
+    def __init__(self, msg_id: int, chat_id: int) -> None:
+        self.id = msg_id
+        self.chat_id = chat_id
+        self.peer_id = FakeDiscussionPeer(chat_id)
+
+
+class FakeDiscussion:
+    """The answer to ``messages.getDiscussionMessage``.
+
+    The chats are real Telethon ``Channel`` objects, so the read can
+    match on ``.id`` and turn one into an input peer exactly as it does
+    against the API.
+    """
+
+    def __init__(
+        self,
+        messages: list[FakeDiscussionMessage],
+        chats: list[Any],
+    ) -> None:
+        self.messages = messages
+        self.chats = chats
+
+
+class FakeReplies:
+    """One page of ``messages.getReplies``, newest first."""
+
+    def __init__(self, messages: list[FakeHistoryMessage]) -> None:
+        self.messages = messages
+
+
 class FakeSession:
     """The session file's entity cache, and nothing else.
 
@@ -437,7 +480,14 @@ class FakeTelegramClient:
         hangs: bool = False,
         hang_on_window: set[int] | None = None,
         disconnect_after: int | None = None,
+        discussions: dict[int, dict[int, FakeDiscussionMessage]] | None = None,
+        threads: dict[int, dict[int, list[FakeHistoryMessage]]] | None = None,
     ) -> None:
+        # The comments read: each post's thread root in its discussion
+        # chat, and each discussion chat's thread as pages of history —
+        # newest first, read backwards from an offset like the real one.
+        self.discussions = discussions or {}
+        self.threads = threads or {}
         # What a raised FloodWaitError names as its cause. `None` is the
         # shape a rate limit that named no request has; a test that cares
         # about the recorded method passes a real one.
@@ -633,6 +683,59 @@ class FakeTelegramClient:
 
     async def __call__(self, request: Any) -> Any:
         self.requests.append(request)
+        name = type(request).__name__
+
+        if name == "GetDiscussionMessageRequest":
+            # The caller names the post's channel; the answer names the
+            # discussion chat, the way Telegram answers it.
+            channel_id = request.peer.channel_id
+            seconds = self.flood_on_request.get(channel_id)
+            if (
+                seconds is not None
+                and channel_id not in self._flooded_requests
+            ):
+                self._flooded_requests.add(channel_id)
+                raise FloodWaitError(
+                    request=self.flood_request, capture=seconds
+                )
+            error = self.raises_for.get(channel_id, self.raises)
+            if error is not None:
+                raise error
+            root = self.discussions.get(channel_id, {}).get(request.msg_id)
+            if root is None:
+                raise LookupError(
+                    f"no discussion for {channel_id}/{request.msg_id}"
+                )
+            chat = TLChannel(
+                id=root.chat_id,
+                access_hash=-root.chat_id,
+                title=f"fake chat {root.chat_id}",
+                photo=None,
+                date=None,
+            )
+            return FakeDiscussion(messages=[root], chats=[chat])
+
+        if name == "GetRepliesRequest":
+            channel_id = request.peer.channel_id
+            seconds = self.flood_on_request.get(channel_id)
+            if (
+                seconds is not None
+                and channel_id not in self._flooded_requests
+            ):
+                self._flooded_requests.add(channel_id)
+                raise FloodWaitError(
+                    request=self.flood_request, capture=seconds
+                )
+            error = self.raises_for.get(channel_id, self.raises)
+            if error is not None:
+                raise error
+            thread = self.threads.get(channel_id, {}).get(request.msg_id, [])
+            if request.offset_id:
+                older = [m for m in thread if m.id < request.offset_id]
+            else:
+                older = list(thread)
+            return FakeReplies(messages=older[: request.limit])
+
         # `request.channel` is the input peer the caller passed straight
         # through. Keying on `.id` would accept a resolved entity too,
         # and accepting one is what production must no longer do.

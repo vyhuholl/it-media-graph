@@ -45,6 +45,11 @@ itgraph_youtube_alert_spike_z: 3.0
 # nothing walks unattended and the refresh keeps no past upload current.
 itgraph_youtube_backfill_enabled: true
 
+# The backfill of older posts' comment threads, off until it is switched on
+# by hand: the first days' readings are read and their counts agreed with
+# before history is walked for its comments.
+itgraph_comments_backfill_enabled: false
+
 # The schedules, in itgraph_timezone. A test holds them to the table in the
 # change's design, so a hand edit fails `make validate`.
 itgraph_detect_schedule: "2-59/15 * * * *"

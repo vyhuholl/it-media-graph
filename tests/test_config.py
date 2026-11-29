@@ -402,6 +402,57 @@ def test_a_weekly_interval_under_a_day_is_refused(
         build()
 
 
+def test_the_comment_settings_default_load(env: pytest.MonkeyPatch) -> None:
+    settings = build()
+    assert settings.comments_first_age_hours == 48
+    assert settings.comments_second_age_days == 7
+    assert settings.youtube_comments_first_age_days == 7
+    assert settings.youtube_comments_second_age_days == 28
+    assert settings.comments_backfill_enabled is False
+    assert settings.comments_backfill_daily_reads == 2_000
+    assert settings.youtube_comments_daily_units == 3_000
+    assert settings.comments_share == 0.25
+    assert settings.comments_floor == 10
+    assert settings.comments_cap == 50
+
+
+def test_a_telegram_second_reading_before_the_first_is_refused(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """One day is 24 hours, not past the 48 the first reading waits for."""
+    env.setenv("COMMENTS_SECOND_AGE_DAYS", "1")
+    with pytest.raises(ValidationError, match="comments_first_age_hours"):
+        build()
+
+
+def test_a_youtube_second_reading_at_the_first_is_refused(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_COMMENTS_SECOND_AGE_DAYS", "7")
+    with pytest.raises(
+        ValidationError, match="youtube_comments_first_age_days"
+    ):
+        build()
+
+
+def test_a_floor_above_the_cap_is_refused(env: pytest.MonkeyPatch) -> None:
+    env.setenv("COMMENTS_FLOOR", "60")
+    with pytest.raises(ValidationError, match="comments_cap"):
+        build()
+
+
+def test_a_share_above_one_is_refused(env: pytest.MonkeyPatch) -> None:
+    env.setenv("COMMENTS_SHARE", "1.5")
+    with pytest.raises(ValidationError, match="comments_share"):
+        build()
+
+
+def test_a_cap_past_the_api_page_is_refused(env: pytest.MonkeyPatch) -> None:
+    env.setenv("COMMENTS_CAP", "120")
+    with pytest.raises(ValidationError, match="comments_cap"):
+        build()
+
+
 def test_the_youtube_schedule_defaults_load(env: pytest.MonkeyPatch) -> None:
     """Seventeen readings from an hour to four weeks, inside 29 days."""
     settings = build()

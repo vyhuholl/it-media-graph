@@ -1121,6 +1121,9 @@ async def test_late_readings_are_booked_to_the_general_pool(
                 select(YtRequest.pool, YtRequest.command, YtRequest.method)
             )
         )
+    # The late readings alone: the seeded video is 60 days old, and past
+    # the horizon a video's comments wait for the comments backfill,
+    # which is off here — the walk's switch opens the walk, not them.
     assert booked == [(YtQuotaPool.GENERAL, YtCommand.REFRESH, "videos.list")]
 
 

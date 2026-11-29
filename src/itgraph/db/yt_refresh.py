@@ -25,6 +25,8 @@ async def record_run(
     outcome: YtPassOutcome,
     late_due: int,
     late_read: int,
+    comments_due: int,
+    comments_read: int,
     error: str | None,
 ) -> None:
     session.add(
@@ -34,6 +36,8 @@ async def record_run(
             outcome=outcome,
             late_due=late_due,
             late_read=late_read,
+            comments_due=comments_due,
+            comments_read=comments_read,
             error=error,
         )
     )

@@ -6,6 +6,7 @@ bodies, so `itgraph --help` works on a machine with no `.env` yet.
 
 import asyncio
 import logging
+import re
 from collections.abc import Coroutine, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
@@ -1038,6 +1039,157 @@ def bot() -> None:
             await telegram.session.close()
             await database.dispose()
         typer.echo(stats.line())
+
+    _run(run())
+
+
+_TG_LINK = re.compile(r"^(?:https?://)?t\.me/(?:c/)?([A-Za-z0-9_]+)/(-?\d+)$")
+# A bare video id is a link's short form: eleven characters is the shape
+# the reference states, and no Telegram name can be mistaken for it.
+_YT_LINK = re.compile(
+    r"^(?:https?://)?(?:www\.)?"
+    r"(?:youtube\.com/watch\?v=|youtu\.be/)?"
+    r"([0-9A-Za-z_-]{11})$"
+)
+
+
+def _parse_ref(ref: str) -> tuple[str, str, int]:
+    """A t.me link or a YouTube link or bare video id, as the kind names it."""
+    youtube = _YT_LINK.fullmatch(ref.strip())
+    if youtube:
+        return "youtube", youtube.group(1), 0
+    telegram = _TG_LINK.fullmatch(ref.strip())
+    if telegram:
+        channel, msg_id = telegram.groups()
+        return "telegram", channel, int(msg_id)
+    raise typer.BadParameter(
+        "name a post by its t.me link or a video by its YouTube link or id"
+    )
+
+
+def _short(moment: str | datetime | None) -> str:
+    if moment is None:
+        return "?"
+    if isinstance(moment, datetime):
+        return moment.strftime("%Y-%m-%d")
+    return str(moment)[:10]
+
+
+def _when(moment: datetime | None) -> str:
+    return moment.strftime("%Y-%m-%d %H:%M UTC") if moment else "?"
+
+
+@app.command()
+def comments(
+    ref: Annotated[
+        str,
+        typer.Argument(help="A t.me link, or a YouTube link or video id."),
+    ],
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="How many comments to print, instead of the worked-out number.",
+        ),
+    ] = None,
+) -> None:
+    """Print a post's or a video's top comments, from the newest reading.
+
+    The number is the rule's — a share of the item's own comment count,
+    clamped — unless --limit says otherwise, and the order is Telegram's
+    (reactions, then the older) or YouTube's own relevance. Reaches
+    nothing beyond the database: no request to either platform, no unit,
+    no lease. Says so where nothing has been read yet.
+    """
+    kind, channel_ref, msg_id = _parse_ref(ref)
+
+    from itgraph.db.comments import load_post_comments
+    from itgraph.db.session import Database
+    from itgraph.db.yt_comments import load_video_comments
+
+    async def run() -> None:
+        database = Database()
+        try:
+            async with database.session() as session:
+                if kind == "youtube":
+                    yt_top = await load_video_comments(
+                        session, video_id=channel_ref, limit=limit
+                    )
+                    if yt_top is None or yt_top.read_at is None:
+                        typer.echo(
+                            "nothing read yet: no comments of this video "
+                            "have been read"
+                        )
+                        return
+                    typer.echo(
+                        f"{yt_top.channel} - {_short(yt_top.published_at)}"
+                        f" - {yt_top.total} thread(s),"
+                        f" read {_when(yt_top.read_at)}"
+                    )
+                    for thread in yt_top.threads:
+                        mark = (
+                            " [the video's channel]"
+                            if thread.by_video_owner
+                            else ""
+                        )
+                        typer.echo(
+                            f"  {_short(thread.date)}  {thread.likes:>5}"
+                            f"  {thread.text}{mark}"
+                        )
+                        for reply in thread.replies:
+                            reply_mark = (
+                                " [the video's channel]"
+                                if reply.by_video_owner
+                                else ""
+                            )
+                            typer.echo(
+                                f"      {_short(reply.date)}"
+                                f"  {reply.likes:>5}  {reply.text}{reply_mark}"
+                            )
+                else:
+                    if channel_ref.isdigit():
+                        channel_id = int(channel_ref)
+                    else:
+                        from sqlalchemy import select as sql_select
+
+                        named = (
+                            await session.execute(
+                                sql_select(Channel.tg_id).where(
+                                    Channel.username == channel_ref
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if named is None:
+                            typer.echo(
+                                f"no channel named {channel_ref} in the "
+                                "inventory"
+                            )
+                            return
+                        channel_id = named
+                    tg_top = await load_post_comments(
+                        session,
+                        channel_id=channel_id,
+                        msg_id=msg_id,
+                        limit=limit,
+                    )
+                    if tg_top is None or tg_top.read_at is None:
+                        typer.echo(
+                            "nothing read yet: no comments of this post "
+                            "have been read"
+                        )
+                        return
+                    typer.echo(
+                        f"{tg_top.channel} - {_short(tg_top.published_at)}"
+                        f" - {tg_top.total} comment(s),"
+                        f" read {_when(tg_top.read_at)}"
+                    )
+                    for line in tg_top.comments:
+                        typer.echo(
+                            f"  {_short(line.date)}  {line.reactions:>4}"
+                            f"  {line.text}"
+                        )
+        finally:
+            await database.dispose()
 
     _run(run())
 

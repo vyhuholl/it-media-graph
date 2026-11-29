@@ -1976,3 +1976,57 @@ async def test_a_wait_naming_no_request_still_holds_resolution(
             text("SELECT method FROM tg_flood_events")
         )
     assert method == "unknown"
+
+
+async def comment_rows(database: Database) -> list[tuple[Any, ...]]:
+    async with database.session() as session:
+        result = await session.execute(
+            text(
+                "SELECT channel_id, msg_id, newest_comments, "
+                "first_read_at IS NULL FROM tg_comment_threads "
+                "ORDER BY msg_id"
+            )
+        )
+        return [tuple(row) for row in result.all()]
+
+
+async def test_a_poll_puts_a_commented_post_into_the_comments_schedule(
+    database: Database,
+) -> None:
+    await seed(database, FIRST)
+    client = client_for(
+        {FIRST: [fresh(10, 5, views=100, comments=4)]},
+    )
+
+    stats = await watch(client, database, max_cycles=1)
+
+    assert stats.polled == 1
+    assert await comment_rows(database) == [(FIRST, 10, 4, True)]
+
+
+async def test_a_later_poll_raises_the_stored_count(
+    database: Database,
+) -> None:
+    post = fresh(10, 5, views=100, comments=4)
+    await seed(database, FIRST)
+    await watch(client_for({FIRST: [post]}), database, max_cycles=1)
+
+    post.comments = 9
+    async with database.session() as session:
+        await session.execute(
+            text("UPDATE tg_poll_state SET due_at = now() - interval '1 hour'")
+        )
+    await watch(client_for({FIRST: [post]}), database, max_cycles=1)
+
+    assert await comment_rows(database) == [(FIRST, 10, 9, True)]
+
+
+async def test_a_reading_at_zero_comments_leaves_no_row(
+    database: Database,
+) -> None:
+    await seed(database, FIRST)
+    client = client_for({FIRST: [fresh(10, 5, views=100)]})
+
+    await watch(client, database, max_cycles=1)
+
+    assert await comment_rows(database) == []

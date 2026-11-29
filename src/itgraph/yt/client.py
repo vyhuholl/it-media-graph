@@ -75,6 +75,7 @@ KEY_HEADER = "x-goog-api-key"
 COSTS: Mapping[str, int] = {
     "channels.list": 1,
     "channelSections.list": 1,
+    "commentThreads.list": 1,
     "playlistItems.list": 1,
     "search.list": 1,
     "videos.list": 1,

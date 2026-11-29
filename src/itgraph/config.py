@@ -252,6 +252,26 @@ class Settings(BaseSettings):
     # days apart, to take the last reading.
     watch_late_horizon_days: float = Field(default=35.0, gt=0)
 
+    # Comments (`add-top-comments`): a post's thread is read twice, 48
+    # hours and 7 days after publication — measured, 96% of a post's
+    # comments at a month are there by 48 hours and 99.5% by the week —
+    # and never again. The loop takes them when no channel is due.
+    comments_first_age_hours: int = Field(default=48, ge=1)
+    comments_second_age_days: int = Field(default=7, ge=1)
+    # The backfill of older threads, off until it is switched on: one
+    # bounded seeding page of the raw layer an idle turn, and no more
+    # than this many thread reads a day, so a backfill never crowds a
+    # poll.
+    comments_backfill_enabled: bool = False
+    comments_backfill_daily_reads: int = Field(default=2_000, ge=1)
+    # How many comments the worked-out top holds: a share of the item's
+    # own comment count, clamped into these. On YouTube the share is of
+    # the thread count, and what is collected reaches the cap and no
+    # further — 100 is the API's page.
+    comments_share: float = Field(default=0.25, gt=0.0, le=1.0)
+    comments_floor: int = Field(default=10, ge=1)
+    comments_cap: int = Field(default=50, ge=1, le=100)
+
     # A channel with nothing live is checked on an interval derived from
     # its own posting rate — the mean gap between its posts, divided by
     # this. Above 1 so a channel is checked several times per expected
@@ -782,6 +802,16 @@ class Settings(BaseSettings):
     # 2026-11's stock. 120 days is the settled window's upper edge.
     youtube_late_daily_until_days: int = Field(default=120, ge=1)
     youtube_late_weekly_interval_days: int = Field(default=7, ge=1)
+
+    # A video's comments (`add-top-comments`) are read by the daily
+    # refresh, 7 and 28 days after publication — measured, ~95% of a
+    # video's comments at a month are there by day 14 — one request a
+    # video, at most `comments_cap` threads, from the general pool under
+    # this ceiling: the watch reserve has no room, and what the ceiling
+    # leaves waits for the next day.
+    youtube_comments_first_age_days: int = Field(default=7, ge=1)
+    youtube_comments_second_age_days: int = Field(default=28, ge=1)
+    youtube_comments_daily_units: int = Field(default=3_000, ge=1)
 
     # --- YouTube scoring ---------------------------------------------
     #
@@ -1392,6 +1422,61 @@ class Settings(BaseSettings):
                 "youtube_watch_horizon_days "
                 f"({self.youtube_watch_horizon_days}): no past upload would "
                 "be read daily"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _telegram_comments_second_age_follows_the_first(self) -> Self:
+        """Refuse a second comment reading before the first could happen.
+
+        A reading taken before its age is an extra request for what the
+        first reading was to hold, and one the schedule would then never
+        take again.
+        """
+        if self.comments_second_age_days * 24 <= self.comments_first_age_hours:
+            raise ValueError(
+                "comments_second_age_days "
+                f"({self.comments_second_age_days}) does not lie past "
+                "comments_first_age_hours "
+                f"({self.comments_first_age_hours}): the second reading "
+                "would be taken before the first"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _youtube_comments_second_age_follows_the_first(self) -> Self:
+        """Refuse a second comment reading at or before the first.
+
+        Two readings of the same video at the same age are one request
+        spent twice; the whole point of the second is the comments that
+        arrive after the first.
+        """
+        if (
+            self.youtube_comments_second_age_days
+            <= self.youtube_comments_first_age_days
+        ):
+            raise ValueError(
+                "youtube_comments_second_age_days "
+                f"({self.youtube_comments_second_age_days}) does not lie "
+                "past youtube_comments_first_age_days "
+                f"({self.youtube_comments_first_age_days}): the second "
+                "reading would be taken before the first"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _comments_floor_fits_under_the_cap(self) -> Self:
+        """Refuse a floor the cap can never reach.
+
+        The top is the count clamped into the floor and the cap; a floor
+        above the cap clamps every count past the cap down to the cap and
+        back up to the floor, and no thread ever shows its floor.
+        """
+        if self.comments_floor > self.comments_cap:
+            raise ValueError(
+                f"comments_floor ({self.comments_floor}) is above "
+                f"comments_cap ({self.comments_cap}): no top could reach "
+                "its floor"
             )
         return self
 

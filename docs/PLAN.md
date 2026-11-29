@@ -30,7 +30,7 @@ The corollary is worth stating separately: **anything derivable can be deferred 
   - `entities`: `MessageEntityMention` (@channel), `MessageEntityTextUrl`/`Url` → `t.me/...` — the mention graph.
   - `reactions.results`, `views`, `forwards` — metrics. Note that `forwards` counts every forward anywhere, including into private chats, so it measures reach beyond the observed graph. The two numbers answer different questions and both are worth keeping.
   - `replies.channel_id` — id of the linked discussion group.
-- **Comments**: a channel has a linked chat; `GetDiscussionMessageRequest` plus iteration over replies. By volume this is 10–100× the posts — a separate phase.
+- **Comments** (`add-top-comments`, 2026-11-29): a post's thread is read whole through the discussion chat — `GetDiscussionMessageRequest` on the post, then pages of `getReplies` — and every comment is stored as text with its date, its reactions and the id of the comment it answers, and nothing about who wrote it. All of them, not a top: the top is worked out from what was read, a share of the post's own comment count clamped, ordered by reactions and then the older comment, so a group without reactions yields its earliest. Each post is read twice, 48 hours and 7 days after publication — measured, 96% of a post's comments at a month are there by 48 hours and 99.5% by the week — and never again. The loop reads them when no channel is due; a chat that refuses is recorded and never asked again, and nothing is ever joined. The commenter-overlap graph these could once have fed remains a later phase, and would need hashed identities to start.
 - Treat FloodWait as normal, not as an error: exponential backoff, a persistent per-channel `offset_id` cursor so a backfill is resumable.
 - **Not every request is priced the same, and the difference decides the shape of the tooling.** `messages.getHistory` is cheap: it rate-limits per burst, and a wait is measured in seconds. Two others carry a *per-day* quota, where waiting does not help because the limit counts calls rather than measuring their rate:
   - `contacts.resolveUsername` — the tightest of them, empirically a couple of hundred a day, and it has no batch form. Telethon's own `get_entity` docstring warns that flood waits start "around 50 usernames in a short period". `itgraph resolve` and `itgraph add` spend it, and since `tg-rising-candidates` the poll loop too, for the head of the rising ranking alone and within a cap of ten resolutions in a rolling day that every command's resolutions count against. A `ResolveUsernameRequest` recorded under any other command is a regression, and under `watch` it is one past the cap.
@@ -204,7 +204,7 @@ Alert delivery: a dedicated aiogram bot, in its own process, reading an alert ta
 
 ## Digests
 
-Once post-level virality exists, a periodic summary of what circulated and how it was received is the first output a person would read rather than query. This is where an LLM earns its place: input is a handful of top posts plus a sample of the discussion, output is a few paragraphs.
+Once post-level virality exists, a periodic summary of what circulated and how it was received is the first output a person would read rather than query. This is where an LLM earns its place: input is a handful of top posts plus a sample of the discussion, output is a few paragraphs. The sample exists since `add-top-comments`: every post and video now carries its top comments as stored text — `itgraph comments` prints one — and a digest reads them from the database rather than asking any platform for them.
 
 Two constraints decide when this becomes feasible. It needs an API budget — a chat subscription is not a batch inference plan — so it stays small and periodic rather than continuous. And summarizing comments means sending user-written text to a third party, which the legal note below governs: strip identifiers first, summarize the discussion rather than the people.
 
@@ -392,7 +392,7 @@ Decided by the operator on 2026-11-01: the 500 counts English seeds only. 123 at
 
 Telegram's ranking thins after its top, so at its English yield the rest adds a few dozen English seeds; the English 500 rests on YouTube's own queues, search above all. At an English yield of 0.3–0.5 across them: 750–1,250 candidates, 8–13 rounds. After each round, `discovered_via × status × lang` is recorded here as aggregates.
 
-The critical path is 1 → 2 → weeks of snapshots → 7; changes 3–5, 4a among them, fill that wait, and 6 fits anywhere before 7. Calibration follows scoring as its own change, as `calibrate-virality-scoring` did. Comments (`commentThreads`) stay out, for the same reasons as on Telegram: the heaviest phase and the first to carry personal data.
+The critical path is 1 → 2 → weeks of snapshots → 7; changes 3–5, 4a among them, fill that wait, and 6 fits anywhere before 7. Calibration follows scoring as its own change, as `calibrate-virality-scoring` did. Comments were the last platform-wide exclusion to fall (`add-top-comments`, 2026-11-29): a video's comment threads are read with the daily refresh, twice, at 7 and 28 days — measured, ~95% of a video's comments at a month are there by day 14 — the first page of threads in YouTube's own relevance order, under a ceiling of its own in the general pool.
 
 ### X, and why it waits
 

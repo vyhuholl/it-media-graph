@@ -10,7 +10,9 @@ The exception is ``without_people``. A post carries people who never
 chose to be in this database — the latest commenters, the top paid
 reactors, the name signed under it — and nothing here reads any of them.
 They are removed before anything is stored, and a migration removed them
-once from what was stored before. Channels stay wherever they appear: a
+once from what was stored before. A comment stored from a post's thread
+passes through the same rule: its author is one of those people, and
+what the comment answers is not. Channels stay wherever they appear: a
 channel commenting under a post is the graph this project studies.
 """
 

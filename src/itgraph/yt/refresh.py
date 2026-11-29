@@ -44,11 +44,17 @@ from itgraph.config import settings
 from itgraph.db.models import YtCommand, YtPassOutcome
 from itgraph.db.session import Database
 from itgraph.db.yt_channels import due_for_refresh, mark_gone, store_payloads
+from itgraph.db.yt_comments import (
+    due_videos,
+    record_video_read,
+    store_threads,
+)
 from itgraph.db.yt_quota import (
     PoolSpentError,
     QuotaError,
     QuotaExhaustedError,
     check_not_exhausted,
+    method_units_booked,
 )
 from itgraph.db.yt_refresh import record_run
 from itgraph.db.yt_sections import sections_due, store_sections
@@ -66,7 +72,13 @@ from itgraph.yt import videos as yt_videos
 from itgraph.yt.backfill import Clock
 from itgraph.yt.channels import IDS_PER_CALL, by_ids
 from itgraph.yt.client import YouTube
-from itgraph.yt.errors import MissingKeyError, YtError
+from itgraph.yt.comments import (
+    COMMENTS_DISABLED,
+    VideoComments,
+    read_video_comments,
+)
+from itgraph.yt.errors import ApiError, MissingKeyError, YtError
+from itgraph.yt_quota import quota_day
 from itgraph.yt_schedule import late_reading_due
 
 __all__ = ["RefreshSummary", "refresh_channels", "run_refresh"]
@@ -98,6 +110,8 @@ class RefreshSummary:
     past_removed: int = 0
     late_due: int = 0
     late_read: int = 0
+    comments_due: int = 0
+    comments_read: int = 0
     stopped: QuotaError | YtError | None = None
     attempted: bool = True
 
@@ -118,6 +132,9 @@ class RefreshSummary:
             line += (
                 f"; late readings due {self.late_due}, read {self.late_read}"
             )
+        line += (
+            f"; comments due {self.comments_due}, read {self.comments_read}"
+        )
         return line
 
     @property
@@ -191,6 +208,8 @@ async def refresh_channels(
         )
     if summary.stopped is None and settings.youtube_backfill_enabled:
         await _late_readings(youtube, database, summary, moment)
+    if summary.stopped is None:
+        await _read_comments(youtube, database, summary, moment)
 
     logger.info("refresh: %s", summary.line())
     return summary
@@ -231,6 +250,8 @@ async def run_refresh(
             outcome=summary.outcome,
             late_due=summary.late_due,
             late_read=summary.late_read,
+            comments_due=summary.comments_due,
+            comments_read=summary.comments_read,
             error=None if summary.stopped is None else str(summary.stopped),
         )
     logger.info("refresh run: %s", summary.outcome.value)
@@ -351,3 +372,84 @@ async def _late_readings(
         summary.past_removed += len(removed)
         for video_id in removed:
             logger.info("YouTube no longer returns %s", video_id)
+
+
+async def _read_comments(
+    youtube: YouTube,
+    database: Database,
+    summary: RefreshSummary,
+    now: datetime,
+) -> None:
+    """Read the comments of every video whose two ages have come round.
+
+    Last, after the late readings: one request a video, the general
+    pool's, under its own ceiling measured in booked units — what it
+    leaves is due again tomorrow, and the record says how many were due
+    and how many were read. Each video is committed before the next, so
+    a run stopped part way keeps what it read.
+
+    A video YouTube no longer returns is removed as any other request
+    removes it; one whose comments are turned off is recorded as an
+    empty reading, which spends its age the same way a read does.
+    """
+    # The day the ledger books under, not the pass's `now`: the client
+    # books against the real clock, so the ceiling reads the same day
+    # back.
+    day = quota_day(datetime.now(UTC))
+    ceiling = settings.youtube_comments_daily_units
+    async with database.session() as session:
+        due = await due_videos(session, now=now, limit=100_000)
+    summary.comments_due = len(due)
+
+    for video in due:
+        async with database.session() as session:
+            booked = await method_units_booked(
+                session, method="commentThreads.list", day=day
+            )
+        if booked >= ceiling:
+            logger.info(
+                "comments ceiling reached at %d of %d due",
+                summary.comments_read,
+                summary.comments_due,
+            )
+            return
+
+        read_at = now
+        try:
+            found = await read_video_comments(
+                youtube,
+                video_id=video.video_id,
+                cap=settings.comments_cap,
+            )
+        except ApiError as error:
+            if error.reason != COMMENTS_DISABLED:
+                summary.stopped = error
+                return
+            found = VideoComments(threads=[], total=0)
+        except (QuotaError, YtError) as exc:
+            summary.stopped = exc
+            return
+
+        if found is None:
+            async with database.session() as session:
+                removed = await remove_videos(session, [video.video_id])
+            for video_id in removed:
+                logger.info("YouTube no longer returns %s", video_id)
+            continue
+
+        async with database.session() as session:
+            await store_threads(
+                session,
+                video_id=video.video_id,
+                threads=found.threads,
+                read_at=read_at,
+            )
+            await record_video_read(
+                session,
+                video_id=video.video_id,
+                published_at=video.published_at,
+                read_at=read_at,
+                stored=len(found.threads),
+                total=found.total,
+            )
+        summary.comments_read += 1

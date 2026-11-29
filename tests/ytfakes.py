@@ -232,10 +232,15 @@ class FakeYouTube:
         videos: list[dict[str, Any]] | None = None,
         sections: dict[str, dict[str, Any]] | None = None,
         searches: dict[tuple[str, str], list[str]] | None = None,
+        comment_threads: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.sections = dict(sections or {})
         # (query, type) -> the channel of each result, in order.
         self.searches = dict(searches or {})
+        # video id -> the body commentThreads.list answers. A video with
+        # no body answers none, as a video whose comments are closed does
+        # not answer threads.
+        self.comment_threads = dict(comment_threads or {})
         self.channels = {resource["id"]: resource for resource in resources}
         self.legacy = {
             name.lower(): id_ for name, id_ in (legacy or {}).items()
@@ -286,6 +291,14 @@ class FakeYouTube:
             return httpx.Response(
                 200, json=self.sections.get(params.get("channelId", ""), {})
             )
+        if self.method(request) == "commentThreads":
+            video = params.get("videoId", "")
+            body = self.comment_threads.get(video)
+            if body is None:
+                return httpx.Response(
+                    200, json={"items": [], "pageInfo": {"totalResults": 0}}
+                )
+            return httpx.Response(200, json=body)
         if self.method(request) == "playlistItems":
             playlist = params.get("playlistId", "")
             if playlist not in self.uploads:

@@ -86,6 +86,7 @@ __itgraph_config: >-
        'POSTGRES_CONTAINER': '',
        'TELEGRAM_SESSION': itgraph_session_path,
        'YOUTUBE_BACKFILL_ENABLED': itgraph_youtube_backfill_enabled | bool | string | lower,
+       'COMMENTS_BACKFILL_ENABLED': itgraph_comments_backfill_enabled | bool | string | lower,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_telegram_api} if itgraph_telegram_api | length > 0 else {}) }}
 
 # Each Secret's keys, read by what names it. Each workload holds only its own.

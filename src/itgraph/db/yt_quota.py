@@ -204,6 +204,27 @@ async def pool_spent(
     return spent or 0
 
 
+async def method_units_booked(
+    session: AsyncSession, *, method: str, day: date
+) -> int:
+    """What one method has booked this quota day, retries included.
+
+    A ceiling that counted only completed requests would let a method
+    whose requests keep failing spend without end: the ledger's booked
+    units are what the pool runs out of, and what a ceiling measures.
+    """
+    return (
+        await session.scalar(
+            select(func.coalesce(func.sum(YtRequest.units), 0)).where(
+                YtRequest.day == day,
+                YtRequest.method == method,
+                YtRequest.pool == YtQuotaPool.GENERAL,
+            )
+        )
+        or 0
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Booking:
     """Units booked for one request, and the journal row that says so."""

@@ -14,10 +14,12 @@ from typing import Any
 import pytest
 from people_cases import (
     ALL,
+    CASES,
     OTHER_USER,
     Case,
     fields_naming_people,
     peer_channel,
+    peer_user,
     post,
 )
 from sqlalchemy import select, text
@@ -36,6 +38,7 @@ from itgraph.db.models import (
 )
 from itgraph.db.raw import store_messages
 from itgraph.db.session import Database
+from itgraph.derive.comments import telegram_order
 from itgraph.derive.edges import derive_graph
 from itgraph.derive.metrics import counters_of
 from itgraph.derive.references import extract_references
@@ -216,3 +219,85 @@ async def test_the_derivation_pass_writes_the_same(
         UNKNOWN_HANDLE,
     }
     assert as_cleared == as_received
+
+
+def a_comment(
+    number: int,
+    *,
+    date: str,
+    reactions: int = 0,
+    answers: int | None = None,
+) -> dict[str, Any]:
+    """A comment in a discussion chat, as Telethon writes one."""
+    fields: dict[str, Any] = {
+        "peer_id": peer_channel(1000000099),
+        "id": number,
+        "date": date,
+        "message": f"a fake comment {number}",
+        "from_id": peer_user(),
+    }
+    if reactions:
+        fields["reactions"] = {
+            "_": "MessageReactions",
+            "results": [
+                {
+                    "_": "ReactionCount",
+                    "reaction": {"_": "ReactionEmoji", "emoticon": "x"},
+                    "count": reactions,
+                    "chosen_order": None,
+                }
+            ],
+            "min": None,
+            "can_see_list": None,
+            "reactions_as_tags": None,
+            "recent_reactions": [],
+            "top_reactors": [],
+        }
+    if answers is not None:
+        fields["reply_to"] = {
+            "_": "MessageReplyHeader",
+            "reply_to_scheduled": None,
+            "forum_topic": None,
+            "quote_text": None,
+            "quote_entities": [],
+            "quote_offset": None,
+            "reply_to_msg_id": answers,
+            "reply_to_peer_id": None,
+            "reply_from": None,
+            "reply_media": None,
+            "reply_to_top_id": None,
+        }
+    return post(**fields)
+
+
+def test_the_top_of_a_thread_is_the_same_from_a_cleared_payload() -> None:
+    """personal-data, "Nothing Derived Depends On A Person".
+
+    The order reads reactions, date and id — none of them names a
+    person — so what the author's fields were cannot move it. Proof the
+    thread ranks to something: its most-reacted comment is first.
+    """
+    received = {
+        700: a_comment(
+            700, date="2026-11-05T09:05:00+00:00", reactions=2, answers=690
+        ),
+        701: a_comment(701, date="2026-11-05T09:06:00+00:00", reactions=5),
+        702: a_comment(702, date="2026-11-05T09:04:00+00:00", reactions=2),
+    }
+    cleared = {
+        comment_id: without_people(payload)
+        for comment_id, payload in received.items()
+    }
+    assert telegram_order(received) == [701, 702, 700]
+    assert telegram_order(cleared) == telegram_order(received)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in CASES if case.name == "a comment answering another"],
+    ids=["a comment answering another"],
+)
+def test_a_stored_comment_ranks_as_it_was_received(case: Case) -> None:
+    received = {case.received["id"]: case.received}
+    cleared = {case.cleared["id"]: case.cleared}
+    assert telegram_order(received) == telegram_order(cleared)

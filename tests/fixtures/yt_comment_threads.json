@@ -1,0 +1,108 @@
+{
+  "video_id": "fakeVid0001",
+  "video_channel_id": "UCfake000000000000000000",
+  "threads": [
+    {
+      "kind": "youtube#commentThread",
+      "etag": "fake-etag-thread-a",
+      "id": "UgzfakeComment0001",
+      "snippet": {
+        "channelId": "UCfake000000000000000000",
+        "videoId": "fakeVid0001",
+        "topLevelComment": {
+          "kind": "youtube#comment",
+          "etag": "fake-etag-comment-a",
+          "id": "UgzfakeComment0001",
+          "snippet": {
+            "channelId": "UCfake000000000000000000",
+            "videoId": "fakeVid0001",
+            "textDisplay": "the top comment, by a stranger",
+            "authorDisplayName": "A Fake Stranger",
+            "authorProfileImageUrl": "https://example.org/fake/stranger.png",
+            "authorChannelUrl": "https://www.youtube.com/channel/UCfake111111111111111111",
+            "authorChannelId": {"value": "UCfake111111111111111111"},
+            "likeCount": 720,
+            "publishedAt": "2026-11-05T09:00:00Z",
+            "updatedAt": "2026-11-05T09:00:00Z",
+            "canRate": true,
+            "viewerRating": "none"
+          }
+        },
+        "totalReplyCount": 2,
+        "isPublic": true
+      },
+      "replies": {
+        "comments": [
+          {
+            "kind": "youtube#comment",
+            "etag": "fake-etag-reply-a",
+            "id": "UgzfakeComment0001.fakeReply0001",
+            "snippet": {
+              "channelId": "UCfake000000000000000000",
+              "videoId": "fakeVid0001",
+              "textDisplay": "a reply by another stranger",
+              "authorDisplayName": "Another Fake Stranger",
+              "authorProfileImageUrl": "https://example.org/fake/another.png",
+              "authorChannelUrl": "https://www.youtube.com/channel/UCfake111111111111111111",
+              "authorChannelId": {"value": "UCfake111111111111111111"},
+              "likeCount": 36,
+              "publishedAt": "2026-11-05T09:05:00Z",
+              "updatedAt": "2026-11-05T09:05:00Z",
+              "canRate": true,
+              "viewerRating": "none"
+            }
+          },
+          {
+            "kind": "youtube#comment",
+            "etag": "fake-etag-reply-b",
+            "id": "UgzfakeComment0001.fakeReply0002",
+            "snippet": {
+              "channelId": "UCfake000000000000000000",
+              "videoId": "fakeVid0001",
+              "textDisplay": "the author's own reply",
+              "authorDisplayName": "The Fake Video Owner",
+              "authorProfileImageUrl": "https://example.org/fake/owner.png",
+              "authorChannelUrl": "https://www.youtube.com/channel/UCfake000000000000000000",
+              "authorChannelId": {"value": "UCfake000000000000000000"},
+              "likeCount": 44,
+              "publishedAt": "2026-11-05T09:07:00Z",
+              "updatedAt": "2026-11-05T09:07:00Z",
+              "canRate": true,
+              "viewerRating": "none"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "youtube#commentThread",
+      "etag": "fake-etag-thread-b",
+      "id": "UgzfakeComment0002",
+      "snippet": {
+        "channelId": "UCfake000000000000000000",
+        "videoId": "fakeVid0001",
+        "topLevelComment": {
+          "kind": "youtube#comment",
+          "etag": "fake-etag-comment-b",
+          "id": "UgzfakeComment0002",
+          "snippet": {
+            "channelId": "UCfake000000000000000000",
+            "videoId": "fakeVid0001",
+            "textDisplay": "a thread of one, by a stranger",
+            "authorDisplayName": "A Fake Stranger",
+            "authorProfileImageUrl": "https://example.org/fake/stranger.png",
+            "authorChannelUrl": "https://www.youtube.com/channel/UCfake111111111111111111",
+            "authorChannelId": {"value": "UCfake111111111111111111"},
+            "likeCount": 3,
+            "publishedAt": "2026-11-05T10:00:00Z",
+            "updatedAt": "2026-11-05T10:00:00Z",
+            "canRate": true,
+            "viewerRating": "none"
+          }
+        },
+        "totalReplyCount": 0,
+        "isPublic": true
+      }
+    }
+  ]
+}

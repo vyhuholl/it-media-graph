@@ -5,7 +5,9 @@
 --
 -- People are looked for by type, anywhere in a payload, not at a list of paths: a
 -- list of paths missed the paid reactors once. The types are those of the rule in
--- `tg/payload.py`, which the collector applies, and a test holds them to it.
+-- `tg/payload.py`, which the collector applies, and a test holds them to it. The
+-- last entry is YouTube's kind of the same rule — the author of a comment, held
+-- by its four fields, which the comment request's own test keeps nulled.
 DO $readback$
 DECLARE
   found text[] := '{}';
@@ -61,9 +63,17 @@ DECLARE
      $p$$.** ? (@.post_author != null || @.from_name != null || @.saved_from_name != null)$p$],
     ['lists of user ids',
      $p$$.** ? ((@.winners.type() == "array" && exists(@.winners[0]))
-        || (@.recent_requesters.type() == "array" && exists(@.recent_requesters[0])))$p$]
+        || (@.recent_requesters.type() == "array" && exists(@.recent_requesters[0])))$p$],
+    ['YouTube comment authors',
+     $p$$.** ? (@.authorDisplayName != null || @.authorProfileImageUrl != null
+        || @.authorChannelUrl != null || @.authorChannelId != null)$p$]
   ];
-  payloads constant text[][] := ARRAY[['posts', 'tg_raw_messages'], ['channel payloads', 'tg_raw_channels']];
+  payloads constant text[][] := ARRAY[
+    ['posts', 'tg_raw_messages'],
+    ['comments', 'tg_raw_comments'],
+    ['YouTube comment threads', 'yt_raw_comment_threads'],
+    ['channel payloads', 'tg_raw_channels']
+  ];
   counted bigint;
 BEGIN
   FOR i IN 1 .. array_length(checks, 1) LOOP

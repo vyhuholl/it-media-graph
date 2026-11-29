@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +69,14 @@ from itgraph.db.backfill import (
     record_failure,
     record_skip,
     seeds_awaiting_walk,
+)
+from itgraph.db.comments import (
+    backfill_reads_today,
+    due_posts,
+    note_readings,
+    record_attempt,
+    seed_into_schedule,
+    seeding_page,
 )
 from itgraph.db.metrics import latest_observations, store_metrics
 from itgraph.db.models import CollectionCommand, FailureKind
@@ -102,6 +110,7 @@ from itgraph.tg.backfill import (
     fetch_window,
     walk_page,
 )
+from itgraph.tg.comments import read_thread
 from itgraph.tg.errors import WatchStalled
 from itgraph.tg.floods import FloodRecorder
 from itgraph.tg.pacing import channel_gap, pace
@@ -192,6 +201,14 @@ class WatchStats:
     # waits on resolution that held it (polls and walks went on).
     resolutions: int = 0
     resolution_holds: int = 0
+    # The comments turn, said apart like the walk's: threads read (a
+    # refusal is a read — it spent the turn and answered), what they
+    # stored, chats recorded as unreadable, and reads that failed
+    # otherwise than by refusal.
+    comments_reads: int = 0
+    comments_stored: int = 0
+    comments_refusals: int = 0
+    comments_failed: int = 0
 
     def line(self) -> str:
         line = (
@@ -229,6 +246,15 @@ class WatchStats:
             line += (
                 f"; resolution held by {self.resolution_holds} rate limit(s)"
             )
+        if self.comments_reads:
+            line += (
+                f"; comments read in {self.comments_reads} thread(s), "
+                f"{self.comments_stored} stored"
+            )
+        if self.comments_refusals:
+            line += f", {self.comments_refusals} chat(s) unreadable"
+        if self.comments_failed:
+            line += f"; {self.comments_failed} comment read(s) failed"
         return line
 
 
@@ -244,6 +270,20 @@ class WalkAttempt:
 
     walked: bool = False
     concluded: bool = True
+    halt: FloodWaitTooLong | None = None
+
+
+@dataclass(slots=True)
+class CommentsAttempt:
+    """What one turn at reading a thread amounted to.
+
+    ``read`` is true when the turn took a thread, however it ended —
+    stored, refused, failed — so the loop counts the turn as progress
+    and answers only for the outcome. ``halt`` is a rate limit too long
+    to sleep off, which holds the whole schedule as a poll's does.
+    """
+
+    read: bool = False
     halt: FloodWaitTooLong | None = None
 
 
@@ -307,6 +347,7 @@ async def poll_channel(
     payloads: dict[int, dict[str, Any]] = {}
     readings: dict[int, Counters] = {}
     past: dict[int, tuple[datetime, Counters]] = {}
+    commented: dict[int, tuple[datetime, int]] = {}
     newest_id: int | None = None
 
     for message in window:
@@ -317,6 +358,12 @@ async def poll_channel(
         counters = counters_of(payload)
         if counters is None:
             continue
+        # A post the reading showed with comments joins the comments
+        # schedule here, where the count is known: a row of its own, so
+        # an idle turn is one indexed lookup rather than a scan of the
+        # raw layer. A count at zero upserts nothing.
+        if counters.comments is not None:
+            commented[message.id] = (message.date, counters.comments)
         # A post inside the horizon is read on every poll. An older one
         # is in the window because the window is sized in messages rather
         # than in time, and it is still moving — a median ×1.12 between
@@ -339,6 +386,7 @@ async def poll_channel(
         observed_at=now,
         counters=readings,
     )
+    await note_readings(session, channel_id=channel.tg_id, readings=commented)
 
     if newest_id is not None:
         await advance_newest(session, channel.tg_id, newest_id)
@@ -553,6 +601,9 @@ async def _cycles(
     # read from the record: a wait whose request Telegram did not name is
     # recorded under no method the record's question asks about.
     rising_held_until: datetime | None = None
+    # The same for the comments turn: a rate limit met reading a thread
+    # holds it apart, polls and walks being another method's.
+    comments_held_until: datetime | None = None
 
     while not stop.is_set():
         if max_cycles is not None and stats.cycles >= max_cycles:
@@ -610,6 +661,34 @@ async def _cycles(
             if walk.walked:
                 if walk.concluded:
                     progress.made()
+                continue
+            comments = await _comments_once(
+                client,
+                database,
+                stats=stats,
+                recorder=recorder,
+                now=now,
+                held_until=comments_held_until,
+            )
+            if comments.halt is not None:
+                # A wait on the replies method slides the polls and holds
+                # the walk, as any wait on their shared family does; the
+                # comments turn is held apart on top of that.
+                await _postpone(
+                    database, comments.halt, walker=walker, stats=stats
+                )
+                comments_held_until = comments.halt.resume_after
+                progress.made()
+                continue
+            if comments.read:
+                # A thread a tick, as a poll takes a channel: the read's
+                # own requests are gapped inside `read_thread`, and this
+                # gaps the reads. Without it a backfill would run its
+                # day's threads back to back — measured against the
+                # gaps, five a minute, several times the account's usual
+                # pace for hours on end.
+                progress.made()
+                await _sleep(stop, settings.watch_tick_seconds)
                 continue
             rising_held = (
                 rising_held_until is not None and now < rising_held_until
@@ -833,6 +912,119 @@ async def _set_aside(
         await session.commit()
     walker.not_before[seed.tg_id] = walker.clock() + WALK_RETRY_SECONDS
     walker.current = None
+
+
+# How many old posts one seeding turn offers the schedule. Bounded, so
+# the raw-layer scan the backfill needs is paid in slices, and small,
+# so a seeding turn stays a turn.
+SEEDING_PAGE = 200
+
+
+def _backfill_boundary(now: datetime) -> datetime:
+    """The publication date that separates a tracked post from a backfill one."""
+    return now - timedelta(days=settings.watch_late_horizon_days)
+
+
+async def _comments_once(
+    client: TelegramClient,
+    database: Database,
+    *,
+    stats: WatchStats,
+    recorder: FloodRecorder,
+    now: datetime,
+    held_until: datetime | None,
+) -> CommentsAttempt:
+    """Read one due thread, when there was nothing else to do.
+
+    The turn that follows the walk's: one post whose comments have
+    fallen due, newest first. With the backfill on, a turn that finds
+    nothing due first seeds the schedule from the raw layer — one
+    bounded page, so the scan is paid in slices — and then reads from
+    what it seeded. Old posts' reads stop at
+    ``comments_backfill_daily_reads`` for the day, so a backfill
+    never crowds the polls out of the day's patience.
+
+    Every failure is contained here, as a poll's is: none of them is
+    the loop's. A refusal is an answer, not a failure — the chat is
+    recorded and the channel's posts are never asked for again.
+    """
+    if held_until is not None and now < held_until:
+        return CommentsAttempt()
+
+    async with database.session() as session:
+        due = await due_posts(session, now=now, limit=1)
+        if not due and settings.comments_backfill_enabled:
+            page = await seeding_page(session, limit=SEEDING_PAGE)
+            if await seed_into_schedule(session, page):
+                due = await due_posts(session, now=now, limit=1)
+
+    if not due:
+        return CommentsAttempt()
+    post = due[0]
+
+    if settings.comments_backfill_enabled and (
+        post.published_at < _backfill_boundary(now)
+    ):
+        async with database.session() as session:
+            reads = await backfill_reads_today(
+                session, older_than=_backfill_boundary(now), now=now
+            )
+        if reads >= settings.comments_backfill_daily_reads:
+            return CommentsAttempt()
+
+    try:
+        async with database.session() as session:
+            outcome = await read_thread(
+                client, session, post=post, recorder=recorder, now=now
+            )
+    except PeerNotCached as exc:
+        logger.info("comments of %d/%d: %s", post.channel_id, post.msg_id, exc)
+        await _hold_post(database, post, now)
+        stats.comments_failed += 1
+        return CommentsAttempt(read=True)
+    except FloodWaitTooLong as exc:
+        return CommentsAttempt(read=True, halt=exc)
+    except RequestTimedOut as exc:
+        logger.warning(
+            "comments of %d/%d: %s", post.channel_id, post.msg_id, exc
+        )
+        await _hold_post(database, post, now)
+        stats.comments_failed += 1
+        await _drop_connection(client)
+        return CommentsAttempt(read=True)
+    except (RPCError, OSError, ValueError, TypeError) as exc:
+        kind = classify(exc)
+        logger.warning(
+            "comments of %d/%d failed (%s): %s",
+            post.channel_id,
+            post.msg_id,
+            kind.value,
+            exc,
+        )
+        await _hold_post(database, post, now)
+        stats.comments_failed += 1
+        return CommentsAttempt(read=True)
+
+    # A refusal is an answer, not a read: said apart, so "read in N
+    # threads" stays a number about threads that were read.
+    if outcome.refused:
+        stats.comments_refusals += 1
+    else:
+        stats.comments_reads += 1
+    stats.comments_stored += outcome.stored
+    return CommentsAttempt(read=True)
+
+
+async def _hold_post(database: Database, post: Any, now: datetime) -> None:
+    """Hold one post's comments for an hour, in a session of its own.
+
+    Its own, because the read's transaction rolled back with the failure
+    that got here.
+    """
+    async with database.session() as session:
+        await record_attempt(
+            session, channel_id=post.channel_id, msg_id=post.msg_id, at=now
+        )
 
 
 class _Progress:

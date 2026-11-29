@@ -592,6 +592,15 @@ Any seed whose history walk is incomplete is walked by `watch` itself — whethe
 
 A new seed receives its graph edges on the next `derive` (every 15 minutes), which processes new rows like any others. In the loop's summary line, walking is reported separately: `walked 3 page(s), 214 messages, 1 walk(s) complete`, plus `, 1 set aside for an hour` if any were deferred.
 
+### Reading comments
+
+When no poll is overdue and no seed walk has a page due, the loop reads the comments of one post whose thread has fallen due — the third idle turn, after the walk's page and the rising resolution. A post joins the comments schedule where the poll learns it has comments (a snapshot with a comment count above zero), so the turn is one indexed lookup rather than a scan of the raw layer.
+
+A post's thread is read whole — through its discussion chat, two requests of our own, each through the same flood handling as every other request — and read twice: 48 hours and 7 days after publication (`COMMENTS_FIRST_AGE_HOURS`, `COMMENTS_SECOND_AGE_DAYS`), then never. Measured, 96% of a post's comments at a month are there by 48 hours and 99.5% by the week. Every comment is stored as text with its date, its reactions and the id of the comment it answers, and nothing about who wrote it — the author is removed before storage, exactly as a post's own signatories are. A chat that refuses to show its thread is recorded in `tg_unreadable_chats` and none of that channel's posts is asked again; nothing is ever joined.
+
+- **The backfill.** Posts that no poll ever saw with comments — history before the release, and the recent posts of channels too busy for any poll window to reach — never joined the schedule. With `COMMENTS_BACKFILL_ENABLED` on, the idle turn first seeds the schedule from the raw layer — one bounded page a turn — and reads what it seeded newest-first, at most `COMMENTS_BACKFILL_DAILY_READS` (2,000) readings a day.
+- **Rate limits.** A long `FloodWait` on a thread holds the whole schedule, as on a poll. A transient failure holds the post for an hour. The summary line reports the turn separately: `; comments read in 3 thread(s), 412 stored`, `, 1 chat(s) unreadable`.
+
 ### Resolving rising candidates
 
 When no poll is overdue and no seed walk has a page due, the loop resolves the head of the [rising ranking](#rising-candidates) — one candidate at a time, using the same steps as `resolve`: a channel known only by ID is resolved by ID, a name from the mentions queue by username. A username that turns out to be a channel is created as `candidate` (`discovered_via = mention`), and the next `derive` turns its sources into edges. Failures are recorded in the same place `resolve` uses, and the loop does not retry them.
@@ -1204,6 +1213,14 @@ uv run itgraph yt refresh
 # due 0, refreshed 0, gone 0, back 0; featured lists due 0, read 0; past uploads due 3, refreshed 3, removed 0, readings 3; late readings due 412, read 412
 ```
 
+#### Reading comments
+
+After the late readings, `refresh` reads the comments of every video whose ages have come round — 7 and 28 days after publication (`YOUTUBE_COMMENTS_FIRST_AGE_DAYS`, `YOUTUBE_COMMENTS_SECOND_AGE_DAYS`), then never. One `commentThreads.list` per video: the first page of threads in YouTube's own relevance order, at most `COMMENTS_CAP` (50) threads. Threads are stored whole — the top-level comment and the replies the page carried — and replaced by the next read; the video's raw layer is refreshed, not frozen, as everywhere on YouTube.
+
+The step spends from the general pool under its own ceiling, `YOUTUBE_COMMENTS_DAILY_UNITS` (3,000), measured in booked units — retries included — so a run that keeps failing cannot spend without end. What the ceiling leaves is due again the next day. A video YouTube no longer returns is removed here as any other request removes it; a video whose comments are turned off is recorded as an empty reading.
+
+The summary line carries the step: `; comments due 180, read 130`, and the run's record counts both.
+
 Every `refresh` run is logged in `yt_refresh_runs`: start and end timestamps, outcome (`complete`, `exhausted`, `pool_spent`, `failed`), and how many late readings were due vs fetched. A run without an API key records `failed`, and one on a day YouTube already declared exhausted records `exhausted`; neither makes a single request. A run killed mid-flight leaves no row and therefore does not count as complete — backing `itgraph_youtube_last_complete_refresh_timestamp_seconds`.
 
 In logs, `refresh` writes channel IDs only: cluster job logs (`kubectl logs`) persist on their own schedule, and channel titles do not belong there.
@@ -1696,3 +1713,20 @@ ROLLBACK;
 ```
 
 **Never scheduled.** The reports, their `--add` flags, mention lookups, and search are human-reviewed round steps; search also reads your query file and spends its own bucket. Manifest tests verify no CronJob runs them. The sole automatic part is featured lists inside overnight `yt refresh`. Logs record IDs and counts only: search queries and handles never enter logs.
+
+
+## Top comments: `comments`
+
+Every post's and every video's comments are collected (see [Reading comments](#reading-comments) and the refresh's step of the same name), and the top of a thread is worked out from what was stored — never stored as a ranking:
+
+- **How many.** A share of the item's own comment count, clamped: `ceil(COMMENTS_SHARE * C)` between `COMMENTS_FLOOR` (10) and `COMMENTS_CAP` (50). A thread of four comments is its own top; a video with 800 threads tops out at 50, which is also all that is collected.
+- **What order.** Telegram: reactions, then the older comment — so a group without reactions yields its earliest comments, which is what every reader of the thread saw. YouTube: YouTube's own relevance order, as the reading stored it.
+- **What is printed.** The channel and date, the count and when it was read, then each comment with its date, its reactions or likes and its text in full; a YouTube thread's replies are indented under it, the video's channel's own replies marked.
+
+```bash
+uv run itgraph comments "https://t.me/some_channel/1234"
+uv run itgraph comments "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+uv run itgraph comments "https://t.me/some_channel/1234" --limit 3
+```
+
+The command reaches nothing beyond the database: no request to either platform, no quota unit, no session lease. Where nothing has been read yet it says so — readings accumulate from the release onward, and the backfill switch fills older posts when it is turned on.

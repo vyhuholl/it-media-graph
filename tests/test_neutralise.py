@@ -13,6 +13,7 @@ statement ever named fails it too.
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -23,10 +24,16 @@ from sqlalchemy.engine import make_url
 
 from itgraph.db.models import Base
 from itgraph.db.session import Database
+from itgraph.yt.comments import AUTHOR_FIELDS, strip_authors
 
 FILES = ANSIBLE_DIR / "itgraph" / "files"
 NEUTRALISE = (FILES / "neutralise.sql").read_text()
 READBACK = (FILES / "readback.sql").read_text()
+FIXTURE: dict[str, Any] = json.loads(
+    (
+        Path(__file__).parent / "fixtures" / "yt_comment_threads.json"
+    ).read_text()
+)
 
 NOW = datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
 SEED_FROM_SUBSCRIPTIONS = 1
@@ -685,6 +692,111 @@ async def test_youtube_data_in_a_copy_passes_the_read_back(
         await connection.execute(READBACK)
     finally:
         await connection.close()
+
+
+def comment_case() -> Case:
+    return next(
+        case for case in CASES if case.name == "a comment answering another"
+    )
+
+
+async def seed_comments(
+    connection: Any, payloads: list[dict[str, Any]]
+) -> None:
+    """A post and what its thread's read stored of it, as the loop does."""
+    await connection.execute(
+        "INSERT INTO tg_channels (tg_id, status, discovered_via) "
+        "VALUES (4, 'seed', 'manual')"
+    )
+    await connection.execute(
+        "INSERT INTO tg_raw_messages (channel_id, msg_id, payload) "
+        "VALUES (4, 10, $1::jsonb)",
+        json.dumps({"id": 10, "_": "Message", "message": "a post"}),
+    )
+    for number, payload in enumerate(payloads, start=700):
+        await connection.execute(
+            "INSERT INTO tg_raw_comments (channel_id, msg_id, comment_id, "
+            "read_at, payload) VALUES (4, 10, $1, $2, $3::jsonb)",
+            number,
+            NOW,
+            json.dumps(payload),
+        )
+
+
+async def test_a_comment_that_names_someone_fails_the_read_back(
+    database: Database, database_url: str
+) -> None:
+    connection = await connect(database_url)
+    try:
+        await seed_comments(connection, [comment_case().received])
+        with pytest.raises(asyncpg.RaiseError, match="users in comments: 1"):
+            await connection.execute(READBACK)
+    finally:
+        await connection.close()
+
+
+async def test_a_comment_cleared_by_the_revision_passes_the_read_back(
+    database: Database, database_url: str
+) -> None:
+    """The revision's own SQL clears a comment exactly as the rule does."""
+    connection = await connect(database_url)
+    try:
+        await seed_comments(connection, [comment_case().received])
+        for statement in RULE.FUNCTIONS:
+            await connection.execute(statement)
+        await connection.execute(
+            "UPDATE tg_raw_comments SET payload = "
+            "pg_temp.itgraph_without_people(payload) "
+            f"WHERE jsonb_path_exists(payload, '{RULE.NAMES_SOMEONE}')"
+        )
+        await connection.execute(READBACK)
+    finally:
+        await connection.close()
+
+
+async def test_a_youtube_thread_names_its_authors_until_the_rule_runs(
+    database: Database, database_url: str
+) -> None:
+    connection = await connect(database_url)
+    try:
+        await connection.execute(
+            f"INSERT INTO yt_raw_videos (video_id, payload, fetched_at, "
+            f"discovered_at, discovered_via) "
+            f"VALUES ('{FAKE_VIDEO}', '{{}}', $1, $1, 'count')",
+            NOW,
+        )
+        for position, thread in enumerate(FIXTURE["threads"]):
+            await connection.execute(
+                "INSERT INTO yt_raw_comment_threads (video_id, thread_id, "
+                "position, read_at, payload) "
+                "VALUES ($1, $2, $3, $4, $5::jsonb)",
+                FAKE_VIDEO,
+                thread["id"],
+                position,
+                NOW,
+                json.dumps(thread),
+            )
+        with pytest.raises(
+            asyncpg.RaiseError,
+            match="YouTube comment authors in YouTube comment threads: 2",
+        ):
+            await connection.execute(READBACK)
+        for thread in FIXTURE["threads"]:
+            await connection.execute(
+                "UPDATE yt_raw_comment_threads SET payload = $3::jsonb "
+                "WHERE video_id = $1 AND thread_id = $2",
+                FAKE_VIDEO,
+                thread["id"],
+                json.dumps(strip_authors(thread)),
+            )
+        await connection.execute(READBACK)
+    finally:
+        await connection.close()
+
+
+def test_the_read_back_holds_the_authors_fields_to_the_rule() -> None:
+    for field in AUTHOR_FIELDS:
+        assert field in READBACK, field
 
 
 def test_every_note_a_person_wrote_is_neutralised() -> None:

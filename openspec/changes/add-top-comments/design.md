@@ -50,7 +50,7 @@ Every key cascades from the raw row it derives from — `tg_raw_messages` for th
 
 *Why here.* The count is known at this point and nowhere cheaper. Asking the raw layer instead means a scan of 314k payloads, or of the readings, every idle minute, to find a few hundred posts.
 
-*The backfill.* Posts older than the loop's late horizon were never polled at their age and have no reading. While `comments_backfill_enabled` is on, the idle turn first seeds the schedule from the raw layer: one bounded page of seed posts older than the horizon whose payload's thread header carries a count, newest first, that have no row yet. One page per turn, so the scan is paid in slices.
+*The backfill.* Posts no poll ever saw with comments — the history before the release, and the recent posts of channels too busy for any poll window to reach — have no schedule row. While `comments_backfill_enabled` is on, the idle turn first seeds the schedule from the raw layer: one bounded page of seed posts whose payload's thread header carries a count, of any age, newest first, that have no row yet. One page per turn, so the scan is paid in slices. Only readings of posts past the late horizon count against the day's limit: a younger one is a tracked post's read, which no limit bounds.
 
 ### Decision 3: What is due, and in what order
 
@@ -61,7 +61,7 @@ A Telegram post is due when its channel is a seed and not in `tg_unreadable_chat
 
 Due posts are taken newest first — which is also the backfill's order. A reading taken at or after the second age counts for both, so a post the loop finds late is read once.
 
-A YouTube video is due on the same shape with `youtube_comments_first_age_days` (7) and `youtube_comments_second_age_days` (28), its count being the newest reading's comments, or the payload's `commentCount` where no reading is held, and its window `youtube_watch_horizon_days`. The refresh asks once a day and takes them newest first until the ceiling.
+A YouTube video is due on the same shape with `youtube_comments_first_age_days` (7) and `youtube_comments_second_age_days` (28), its count being the newest reading's comments, or the payload's `commentCount` where no reading is held. The backfill off, nothing past `youtube_watch_horizon_days` is due; on, every stored video of a seed is, whatever its age. It is the comments switch that decides, on both platforms alike — not the history walk's, which keeps uploads fresh and says nothing about their comments. The refresh asks once a day and takes them newest first until the ceiling.
 
 *Why newest first.* A late reading is worth more than an old one, and a backfill that runs out of patience should have covered the recent past.
 
@@ -70,7 +70,7 @@ A YouTube video is due on the same shape with `youtube_comments_first_age_days` 
 The idle turn takes the channel's peer from the session alone (`cached_peer`, as a poll does) and then issues, each after a gap and each wrapped in `waiting_out_floods` with the loop's recorder:
 
 1. `GetDiscussionMessageRequest(peer, msg_id)` — the root is the lowest-id message of the answer, the chat the one `Channel` in its `chats` whose id the root's `peer_id` names;
-2. pages of `GetRepliesRequest(peer=chat, msg_id=root, offset_id=…, limit=100)`, the first from `offset_id = 0`, each next from the lowest id the page before returned, until a page comes back short.
+2. pages of `GetRepliesRequest(peer=chat, msg_id=root, offset_id=…, limit=100)`, the first from `offset_id = 0`, each next from the lowest id and its date — the offsets Telethon's own iterator sets — until a page comes back short. A page that does not move past the offset, or a read that passes the count the schedule last saw by more than two pages, ends the read with a warning: the bound is what keeps a misunderstood offset from asking for one thread forever.
 
 *Why not Telethon's `iter_messages(peer, reply_to=post)`.* Its iterator issues its own pages, so a page could not be sent through `waiting_out_floods`: a `FloodWaitError` met mid-thread would surface where `classify` files it as a transient failure — the exact mistake that helper's docstring warns against. Our own requests also hand back the discussion chat, and store the whole thread in one transaction once it is read.
 
@@ -124,7 +124,7 @@ The mark is `by_video_owner`, a key of the project's own in each comment's snipp
 ## Risks / Trade-offs
 
 - [The server may refuse a non-member in a private discussion group, closing 268 of 439 channels.] → The refusal is one recorded row and no further requests; the first day of readings gives the real coverage, and nothing is reworked if it is the public 167 alone.
-- [`messages.getReplies` and `messages.getDiscussionMessage` have not been asked at this rate before.] → One thread per idle moment after a gap, every request through `waiting_out_floods`, a halt that slides the whole schedule, the backfill under `comments_backfill_daily_requests` (2,000), and the method of any wait in `tg_flood_events`.
+- [`messages.getReplies` and `messages.getDiscussionMessage` have not been asked at this rate before.] → One thread per idle moment after a gap, every request through `waiting_out_floods`, a halt that slides the whole schedule, the backfill under `comments_backfill_daily_reads` (2,000), and the method of any wait in `tg_flood_events`.
 - [The backfill's seeding scans the raw layer.] → One bounded page a turn, and only while the backfill is on.
 - [Storage: ≈1.1 GB for Telegram's public history and ≈0.45 GB a year, about 1.4 times that if private chats read; under 0.5 GB of YouTube threads.] → Bounded by the top-50 threads a video; the full dumps grow with it; the operator sees the size after the first backfill day.
 - [`GetRepliesRequest` pagination as understood here could be wrong.] → Pinned by a fake with 250 comments over three pages, and checked on the first production day against the thread's own count before the backfill is switched on.
@@ -148,7 +148,7 @@ Chosen in this design, not by the operator:
 - The four refusal classes, the hour before a transient failure is retried, and a post gone recorded as an empty reading (Decision 5).
 - `by_video_owner` as a key inside each comment's snippet, and `channelId` as the id the author's mark is compared with (Decision 7).
 - The ledger, not a count of reads, as what the ceiling measures (Decision 8).
-- `comments_backfill_daily_requests` at 2,000, and the switch as the only setting the role names (Decision 11).
+- `comments_backfill_daily_reads` at 2,000, and the switch as the only setting the role names (Decision 11).
 - What `itgraph comments` prints.
 
 ## Open Questions

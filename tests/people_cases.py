@@ -461,6 +461,103 @@ CASES: tuple[Case, ...] = (
             ],
         },
     ),
+    Case(
+        "a comment answering another",
+        post(
+            peer_id=peer_channel(1000000099),
+            id=700,
+            message="a comment that answers another",
+            from_id=peer_user(),
+            reply_to={
+                "_": "MessageReplyHeader",
+                "reply_to_scheduled": None,
+                "forum_topic": None,
+                "quote_text": "the comment being answered",
+                "quote_entities": [],
+                "quote_offset": None,
+                "reply_to_msg_id": 690,
+                "reply_to_peer_id": None,
+                "reply_from": {
+                    "_": "MessageFwdHeader",
+                    "date": "2026-11-05T09:01:00+00:00",
+                    "from_id": peer_user(OTHER_USER),
+                    "from_name": "Another Fake",
+                    "channel_post": None,
+                    "post_author": None,
+                },
+                "reply_media": None,
+                "reply_to_top_id": None,
+            },
+            reactions={
+                "_": "MessageReactions",
+                "results": [
+                    {
+                        "_": "ReactionCount",
+                        "reaction": {"_": "ReactionEmoji", "emoticon": "x"},
+                        "count": 2,
+                        "chosen_order": None,
+                    }
+                ],
+                "min": None,
+                "can_see_list": None,
+                "reactions_as_tags": None,
+                "recent_reactions": [
+                    {
+                        "_": "MessagePeerReaction",
+                        "peer_id": peer_user(),
+                        "date": None,
+                        "reaction": {"_": "ReactionEmoji", "emoticon": "x"},
+                        "big": None,
+                        "unread": None,
+                        "my": None,
+                    }
+                ],
+                "top_reactors": [],
+            },
+        ),
+        post(
+            peer_id=peer_channel(1000000099),
+            id=700,
+            message="a comment that answers another",
+            from_id=None,
+            reply_to={
+                "_": "MessageReplyHeader",
+                "reply_to_scheduled": None,
+                "forum_topic": None,
+                "quote_text": "the comment being answered",
+                "quote_entities": [],
+                "quote_offset": None,
+                "reply_to_msg_id": 690,
+                "reply_to_peer_id": None,
+                "reply_from": {
+                    "_": "MessageFwdHeader",
+                    "date": "2026-11-05T09:01:00+00:00",
+                    "from_id": None,
+                    "from_name": None,
+                    "channel_post": None,
+                    "post_author": None,
+                },
+                "reply_media": None,
+                "reply_to_top_id": None,
+            },
+            reactions={
+                "_": "MessageReactions",
+                "results": [
+                    {
+                        "_": "ReactionCount",
+                        "reaction": {"_": "ReactionEmoji", "emoticon": "x"},
+                        "count": 2,
+                        "chosen_order": None,
+                    }
+                ],
+                "min": None,
+                "can_see_list": None,
+                "reactions_as_tags": None,
+                "recent_reactions": [],
+                "top_reactors": [],
+            },
+        ),
+    ),
 )
 
 
