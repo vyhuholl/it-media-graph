@@ -49,7 +49,11 @@ DECLARE
     ['unapplied YouTube rising decisions',
      $q$SELECT count(*) FROM yt_rising_offers WHERE decided_at IS NOT NULL AND applied_at IS NULL$q$],
     ['open day summary markers',
-     $q$SELECT count(*) FROM bot_daily_summaries WHERE sent_at IS NULL$q$]
+     $q$SELECT count(*) FROM bot_daily_summaries WHERE sent_at IS NULL$q$],
+    ['recorded alert message ids',
+     $q$SELECT count(*) FROM tg_alerts WHERE message_id IS NOT NULL$q$],
+    ['recorded YouTube alert message ids',
+     $q$SELECT count(*) FROM yt_alerts WHERE message_id IS NOT NULL$q$]
   ];
   -- What names a person, by type, in either kind of payload.
   people constant text[][] := ARRAY[

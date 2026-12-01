@@ -24,6 +24,14 @@ window begins, one recap of every alert it was sent directly in the day
 that has just ended — silent on a day nothing was, counted nowhere, and
 recorded in the database so a restart does not repeat it.
 
+**And the top comments under an alert** (`alert-comment-followups`): once
+the first reading of an alerted post's or video's comments is in, one
+message with their top, replying to the message that carried the alert —
+its own, or the digest's part. Not an alert, so neither capped nor
+digested nor in the day summary, and sent only outside quiet hours; each
+marked on the alert it answers as it goes, so no post or video is answered
+twice.
+
 **And the weekly lists** of both platforms — one per YouTube topic and
 week, and Telegram's one a week to the chat's Telegram topic: not
 alerts, so neither capped nor held for the digest, but sent only
@@ -163,7 +171,7 @@ logger = logging.getLogger(__name__)
 # messages the reader scrolls past.
 BATCH = 10
 
-type Queues = Sequence[tuple[Queue[Any], Sequence[Destination]]]
+type Queues = Sequence[tuple[Queue[Any, Any], Sequence[Destination]]]
 
 
 class Sender:
@@ -182,11 +190,16 @@ class Sender:
         preview: bool = True,
         preview_url: str | None = None,
         keyboard: Keyboard | None = None,
-    ) -> None:
-        """Send ``text`` to the destination; ``preview=False`` shows no
-        link preview, for a message of many links. ``preview_url`` names
-        the link to preview, and ``keyboard`` the buttons under the
-        message — a rising offer's card alone has either."""
+        reply_to: int | None = None,
+    ) -> int:
+        """Send ``text`` to the destination, and return the id of the
+        message sent: what an answer to it replies to, and what an
+        alert's row keeps. ``preview=False`` shows no link preview, for a
+        message of many links. ``preview_url`` names the link to preview,
+        and ``keyboard`` the buttons under the message — a rising offer's
+        card alone has either. ``reply_to`` is the message this one
+        answers: an alert's, under which the top comments of its post go.
+        """
         raise NotImplementedError
 
 
@@ -201,6 +214,7 @@ class BotStats:
     lists: int = 0
     offers: int = 0
     summaries: int = 0
+    followups: int = 0
     # When each destination's digest last went out, by its key. In memory:
     # a bot that restarts sends its next digest at the next hour, not at
     # once, so restarting is not a way to make it repeat itself.
@@ -216,6 +230,8 @@ class BotStats:
             line += f", {self.offers} rising offer(s)"
         if self.summaries:
             line += f", {self.summaries} day summary(s)"
+        if self.followups:
+            line += f", {self.followups} top-comment follow-up(s)"
         if self.failed:
             line += f", {self.failed} failed"
         return line
@@ -227,7 +243,7 @@ def configured_queues() -> Queues:
     YouTube's only where its chat is configured: without it no YouTube
     alert is sent, and one raised waits, counted as undelivered.
     """
-    queues: list[tuple[Queue[Any], Sequence[Destination]]] = []
+    queues: list[tuple[Queue[Any, Any], Sequence[Destination]]] = []
     telegram = telegram_destination(settings)
     if telegram is not None:
         queues.append((TelegramQueue(), [telegram]))
@@ -273,6 +289,11 @@ async def deliver_once(
             await _maybe_digest(
                 database, queue, destination, sender, stats, now=moment
             )
+            # After the digest, so an alert it has just carried is
+            # answered in the same pass as every other.
+            await _deliver_top_comments(
+                database, queue, destination, sender, stats, now=moment
+            )
             await maybe_summary(
                 database, queue, destination, sender, stats, now=moment
             )
@@ -296,7 +317,7 @@ async def deliver_once(
 
 async def _deliver_due(
     database: Database,
-    queue: Queue[Any],
+    queue: Queue[Any, Any],
     destination: Destination,
     sender: Sender,
     stats: BotStats,
@@ -348,7 +369,7 @@ async def _deliver_due(
                 )
                 continue
             try:
-                await sender.send(text, destination=destination)
+                message_id = await sender.send(text, destination=destination)
             except Exception as exc:
                 # Deliberately everything. A send failing for any reason
                 # must leave the alert outstanding rather than take the
@@ -377,6 +398,7 @@ async def _deliver_due(
                     destination,
                     delivery="direct",
                     at=datetime.now(UTC),
+                    message_id=message_id,
                 )
             stats.sent += 1
             sent_today += 1
@@ -391,7 +413,7 @@ async def _deliver_due(
 
 async def _maybe_digest(
     database: Database,
-    queue: Queue[Any],
+    queue: Queue[Any, Any],
     destination: Destination,
     sender: Sender,
     stats: BotStats,
@@ -442,7 +464,7 @@ async def _maybe_digest(
         if number == 0:
             ids += gone
         try:
-            await sender.send(part.text, destination=destination)
+            message_id = await sender.send(part.text, destination=destination)
         except Exception as exc:
             logger.warning(
                 "could not deliver part %d of %d of %s's digest",
@@ -465,11 +487,67 @@ async def _maybe_digest(
                 destination,
                 delivery="digest",
                 at=datetime.now(UTC),
+                message_id=message_id,
             )
         stats.digested += len(ids)
 
     if complete:
         stats.last_digest_at[destination.key] = now
+
+
+async def _deliver_top_comments(
+    database: Database,
+    queue: Queue[Any, Any],
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+    *,
+    now: datetime,
+) -> None:
+    """Answer with the top comments of its post or video every alert of
+    this destination that is due one.
+
+    Not an alert: sent only outside quiet hours, as the weekly lists are,
+    and counted nowhere but the bot's own line. At most ``BATCH`` a pass,
+    the reading that has waited longest first. Each is marked on the alert
+    it answers once sent, so a restart answers nothing twice.
+
+    A send that fails is logged and counted, and the pass goes on to the
+    next: the order of these carries no meaning, unlike a list's, so one
+    post's failure must not hold another's. It stays due and is tried on
+    the next pass. What renders to no comment — a thread emptied by a
+    later reading before the bot came — is marked and sends nothing.
+    """
+    if destination.is_quiet(now):
+        return
+    async with database.session() as session:
+        due = await queue.followups(session, destination, limit=BATCH)
+    for item in due:
+        text = await queue.top_comments(database, item)
+        try:
+            if text is not None:
+                await sender.send(
+                    text,
+                    destination=destination,
+                    preview=False,
+                    reply_to=item.message_id,
+                )
+        except Exception:
+            # Everything, as for an alert: a message that cannot be sent
+            # waits, and the bot goes on.
+            logger.warning(
+                "could not answer %s alert %d with the top comments of "
+                "its post or video",
+                queue.platform.value,
+                item.alert_id,
+                exc_info=True,
+            )
+            stats.failed += 1
+            continue
+        async with database.session() as session:
+            await queue.answered(session, item, at=datetime.now(UTC))
+        if text is not None:
+            stats.followups += 1
 
 
 class WeeklyPending(Protocol):

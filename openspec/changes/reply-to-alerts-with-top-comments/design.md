@@ -49,7 +49,7 @@ Of a post's or video's alerts that were sent — on their own or in a digest —
 
 A post or video is due when a reading of its first stage stored at least one comment, an alert of Decision 2 exists, and no alert of that post or video carries `comments_sent_at`. The moment is written on the alert answered, in a transaction of its own after the send; a post is answered once any of its alerts says so, so a later alert about the same post — a digest's, or a band crossed late — sends no second message.
 
-A reading that stored nothing is never due: there is nothing to say, and the mark would be its only write. A reading found late, which fills both stages, is the first. An alert delivered after the reading — a digest's, or one raised late — is answered on the pass after it is delivered. What is sent is the top as the loader works it out when the message goes out: the first reading's, unless the second has replaced it before the bot came, which on YouTube it has.
+A reading that stored nothing is never due: there is nothing to say, and the mark would be its only write. A reading found late, which fills both stages, is the first. An alert delivered after the reading — a digest's, or one raised late — is answered in the pass that delivered it, as every other is. What is sent is the top as the loader works it out when the message goes out: the first reading's, unless the second has replaced it before the bot came, which on YouTube it has.
 
 *The query.* One statement per queue, driven by the alerts — a table that grows by about three thousand rows a year on Telegram and a few hundred on YouTube — and landing on the schedule row by primary key: never a scan of the comments. `DISTINCT ON` the post or video with Decision 2's order picks the alert; a `NOT EXISTS` over the post's or video's alerts applies the once. YouTube's is filtered by the destination's route, so each topic takes its own.
 
@@ -93,7 +93,7 @@ https://t.me/{username}/{post}
 
 ### Decision 8: What fits one message
 
-Comments whole and in order, added while the message with them stays within Telegram's limit, counted as `units` counts it — in UTF-16 code units, with the markup in. The last line's room is reserved always; the line, «…и ещё K из топа не вошли», is written when any were left out. A comment that alone is longer than the room left is cut at its end with an ellipsis: a YouTube comment may be 10,000 characters, and one in the stored readings is longer than a message.
+Comments whole and in order, added while the message with them stays within Telegram's limit, counted as `units` counts it — in UTF-16 code units, with the markup in. The last line's room is reserved while a comment is packed; the line, «…из топа не показано ещё K комментариев», is written when any were left out — a form that reads the same for 1, 22 and 37. The first comment that does not fit whole is cut at its end with an ellipsis, and the ones after it are left out: a YouTube comment may be 10,000 characters, and one in the stored readings is longer than a message.
 
 *A comment without text where no link exists* — a channel without a username — is left out and counted with the rest.
 

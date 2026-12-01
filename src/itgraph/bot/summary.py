@@ -46,7 +46,8 @@ class SummarySender(Protocol):
         *,
         destination: Destination,
         preview: bool = True,
-    ) -> None: ...
+    ) -> int:
+        """The id of the message sent; a summary asks nothing of it."""
 
 
 class SummaryStats(Protocol):
@@ -114,7 +115,7 @@ def day_window(
 
 async def maybe_summary(
     database: Database,
-    queue: Queue[Any],
+    queue: Queue[Any, Any],
     destination: Destination,
     sender: SummarySender,
     stats: SummaryStats,

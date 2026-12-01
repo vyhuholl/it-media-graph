@@ -499,6 +499,7 @@ async def test_delivery_is_recorded(database: Database) -> None:
             [claimed[0].id],
             delivery=AlertDelivery.DIRECT,
             at=NOW,
+            message_id=7001,
         )
 
     async with database.session() as session:
@@ -686,7 +687,11 @@ async def test_folds_are_settled_only_once_their_head_is_delivered(
 
     async with database.session() as session:
         await mark_delivered(
-            session, [head], delivery=AlertDelivery.DIRECT, at=NOW
+            session,
+            [head],
+            delivery=AlertDelivery.DIRECT,
+            at=NOW,
+            message_id=7001,
         )
         settled = await settle_folds(session, at=NOW)
 
@@ -696,6 +701,12 @@ async def test_folds_are_settled_only_once_their_head_is_delivered(
         POST + 1: "folded",
         POST + 2: "folded",
     }
+    # The head was one message; a fold was told through it, and has none.
+    async with database.session() as session:
+        carried = await session.scalars(
+            text("SELECT message_id FROM tg_alerts WHERE delivery = 'folded'")
+        )
+    assert set(carried) == {None}
 
 
 async def test_settled_folds_do_not_count_towards_the_cap(
@@ -705,7 +716,11 @@ async def test_settled_folds_do_not_count_towards_the_cap(
     head = await seed_series(database)
     async with database.session() as session:
         await mark_delivered(
-            session, [head], delivery=AlertDelivery.DIRECT, at=NOW
+            session,
+            [head],
+            delivery=AlertDelivery.DIRECT,
+            at=NOW,
+            message_id=7001,
         )
         await settle_folds(session, at=NOW)
         sent = await count_delivered_since(

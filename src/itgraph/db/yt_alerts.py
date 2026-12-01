@@ -181,11 +181,14 @@ async def mark_delivered(
     route: YtAlertRoute,
     delivery: YtAlertDelivery,
     at: datetime,
+    message_id: int,
 ) -> None:
-    """Record that these alerts reached a topic, and which.
+    """Record that these alerts reached a topic, and which, and by which
+    message.
 
     After the send, in a transaction of its own: Telegram's ordering and
-    Telegram's reasons (``db/alerts.mark_delivered``).
+    Telegram's reasons (``db/alerts.mark_delivered``), the id of the
+    message that carried them included.
     """
     if not alert_ids:
         return
@@ -193,7 +196,11 @@ async def mark_delivered(
         update(YtAlert)
         .where(YtAlert.id.in_(alert_ids))
         .values(
-            delivered_at=at, delivery=delivery, route=route, last_error=None
+            delivered_at=at,
+            delivery=delivery,
+            route=route,
+            last_error=None,
+            message_id=message_id,
         )
     )
 

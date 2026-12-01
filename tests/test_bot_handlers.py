@@ -388,9 +388,33 @@ async def test_alerts_are_sent_without_buttons_to_their_topic() -> None:
     assert getattr(sent, "chat_id", None) == CHAT
     assert getattr(sent, "message_thread_id", None) == TOPIC_EN
     assert getattr(sent, "reply_markup", None) is None
+    # An alert answers nothing: the reply is the top comments' to ask for.
+    assert getattr(sent, "reply_parameters", None) is None
     # An alert keeps its link's preview: YouTube's own card.
     options = getattr(sent, "link_preview_options", None)
     assert getattr(options, "is_disabled", None) is False
+
+
+async def test_the_top_comments_answer_the_alerts_message() -> None:
+    """Under the message that carried the alert — and still sent when
+    that message is gone: an alert the operator deleted by hand must not
+    make every attempt fail."""
+    bot = offline_bot()
+    session: OfflineSession = bot.session  # type: ignore[assignment]
+
+    sent_id = await BotSender(bot).send(
+        "the top comments", destination=YOUTUBE_EN, preview=False, reply_to=2
+    )
+
+    (sent,) = session.calls
+    reply = getattr(sent, "reply_parameters", None)
+    assert getattr(reply, "message_id", None) == 2
+    assert getattr(reply, "allow_sending_without_reply", None) is True
+    options = getattr(sent, "link_preview_options", None)
+    assert getattr(options, "is_disabled", None) is True
+    # The offline session answers every send with this id: what came back
+    # is the API's own answer, for the alert's row to keep.
+    assert sent_id == 2
 
 
 async def test_a_list_is_sent_without_a_link_preview() -> None:

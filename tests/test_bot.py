@@ -44,7 +44,8 @@ class Recorder(Sender):
 
     ``fail_on`` fails the sends of those numbers, counted from one, and
     lets the rest through: a digest's second part failing is a case of
-    its own.
+    its own. Each send answers with an id as Telegram does — the call's
+    number, so that no two messages share one.
     """
 
     def __init__(
@@ -55,11 +56,12 @@ class Recorder(Sender):
         self.fail_on = fail_on
         self.calls = 0
 
-    async def send(self, text: str, *, destination: Destination) -> None:
+    async def send(self, text: str, *, destination: Destination) -> int:
         self.calls += 1
         if self.fail or self.calls in self.fail_on:
             raise RuntimeError("telegram is unreachable")
         self.messages.append((text, destination))
+        return self.calls
 
 
 @pytest.fixture(autouse=True)
@@ -372,6 +374,62 @@ async def test_the_message_goes_to_the_configured_chat(
 
     ((_, destination),) = sender.messages
     assert (destination.chat_id, destination.topic_id) == (CHAT, TOPIC)
+
+
+async def test_an_alert_keeps_the_id_of_the_message_that_carried_it(
+    database: Database,
+) -> None:
+    """What the top comments of its post are answered under. One message
+    went out — the head's — and the folds were told through it."""
+    await seed_series(database)
+    sender = Recorder()
+
+    await deliver_once(database, sender, BotStats(), now=NOW)
+
+    assert len(sender.messages) == 1
+    async with database.session() as session:
+        carried = dict(
+            (
+                await session.execute(
+                    text("SELECT msg_id, message_id FROM tg_alerts")
+                )
+            ).all()
+        )
+    assert carried == {POST: 1, POST + 1: None, POST + 2: None}
+
+
+async def test_every_alert_of_a_digest_part_keeps_that_parts_id(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part is one message, and each alert it carried is answered under
+    that message."""
+    await seed(database)
+    monkeypatch.setattr(settings, "watch_timezone", "UTC")
+    monkeypatch.setattr(settings, "alert_quiet_from_hour", 2)
+    monkeypatch.setattr(settings, "alert_quiet_to_hour", 7)
+    monkeypatch.setattr(settings, "alert_digest_hour", 9)
+    night = NOW.replace(hour=3)
+    await raise_spikes(database, count=30, raised_at=night)
+    sender = Recorder()
+    for _ in range(3):
+        await deliver_once(database, sender, BotStats(), now=night)
+
+    await deliver_once(database, sender, BotStats(), now=NOW.replace(hour=9))
+
+    assert len(sender.messages) > 1
+    async with database.session() as session:
+        carried = (
+            await session.execute(
+                text("SELECT msg_id, message_id FROM tg_alerts")
+            )
+        ).all()
+    assert len(carried) == 30
+    for msg_id, message_id in carried:
+        # The recorder's ids are its calls' numbers, from one.
+        assert (
+            f"https://t.me/example_{PUBLISHER}/{msg_id}"
+            in (sender.messages[message_id - 1][0])
+        )
 
 
 async def test_a_failed_send_leaves_the_alert_outstanding(

@@ -39,6 +39,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     LinkPreviewOptions,
     Message,
+    ReplyParameters,
 )
 
 from itgraph.bot.app import Sender
@@ -136,13 +137,18 @@ class BotSender(Sender):
         preview: bool = True,
         preview_url: str | None = None,
         keyboard: Keyboard | None = None,
-    ) -> None:
+        reply_to: int | None = None,
+    ) -> int:
         # No buttons under an alert: feedback was asked of every alert
         # from the first one, pressed once in three months, and removed.
         # A rising offer's card carries the buttons that review it. The
         # preview through `link_preview_options`, which replaced
         # `disable_web_page_preview` in Bot API 7.0.
-        await self._bot.send_message(
+        #
+        # A reply is asked for by the top comments under an alert, and
+        # allowed to go without it: an alert the operator deleted by hand
+        # must not make every attempt fail for as long as its post is due.
+        message = await self._bot.send_message(
             destination.chat_id,
             text,
             message_thread_id=destination.topic_id,
@@ -151,7 +157,15 @@ class BotSender(Sender):
                 is_disabled=not preview, url=preview_url
             ),
             reply_markup=markup(keyboard) if keyboard is not None else None,
+            reply_parameters=(
+                ReplyParameters(
+                    message_id=reply_to, allow_sending_without_reply=True
+                )
+                if reply_to is not None
+                else None
+            ),
         )
+        return message.message_id
 
 
 def markup(keyboard: Keyboard) -> InlineKeyboardMarkup:

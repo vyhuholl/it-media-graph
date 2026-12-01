@@ -1578,6 +1578,14 @@ class Alert(Base):
     its row the next pass would raise it as a new head. The bot never
     sends a fold; it counts them into the head's message and marks them
     ``FOLDED`` once the head has gone out.
+
+    **The bot keeps two facts of its own on the row.** ``message_id`` is
+    the message that carried the alert — its own, or the digest's part —
+    written as the alert is marked delivered, because a reply needs the id
+    of the message it answers and the Bot API gives a bot no way to read
+    one back. ``comments_sent_at`` is when the alert was answered with the
+    top comments of its post. Neither is what will be shown: an id and a
+    moment, like ``delivered_at``.
     """
 
     __tablename__ = "tg_alerts"
@@ -1658,6 +1666,17 @@ class Alert(Base):
     # worth of them never stands at the head of what the direct path
     # claims — before this column, ten did and blocked every direct send.
     held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # Null for a fold, for one never sent, and for every alert sent before
+    # the id was kept.
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+    # Written on the alert that was answered, and on no other: a post
+    # with it on any of its alerts is an answered post, so a later alert
+    # about it sends no second message.
+    comments_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     last_error: Mapped[str | None] = mapped_column(Text)
@@ -2997,6 +3016,13 @@ class YtAlert(Base):
     )
     route: Mapped[YtAlertRoute | None] = mapped_column(
         _pg_enum(YtAlertRoute, "yt_alert_route")
+    )
+    # The bot's, as Telegram's ``Alert`` keeps them: the message that
+    # carried the alert, and when it was answered with its video's top
+    # comments.
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    comments_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
     )
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     last_error: Mapped[str | None] = mapped_column(Text)

@@ -303,7 +303,7 @@ class RefusesTopic(Recorder):
     async def send(self, text: str, *, destination: Destination) -> None:
         if destination.topic_id == self.topic:
             raise RuntimeError("Bad Request: message thread not found")
-        await super().send(text, destination=destination)
+        return await super().send(text, destination=destination)
 
 
 async def test_a_refused_topic_fails_and_goes_nowhere_else(
@@ -595,6 +595,75 @@ async def test_a_youtube_digest_names_youtube_on_every_entry(
     assert message.count("https://www.youtube.com/watch?v=") == 3
 
 
+async def test_an_alert_keeps_the_id_of_the_message_that_carried_it(
+    database: Database,
+) -> None:
+    """What the top comments of its video are answered under: each alert,
+    the message that went to its own topic."""
+    async with database.session() as session:
+        en = await seed_channel(session, 1, lang=YtLang.EN, fetched_at=NOW)
+        ru = await seed_channel(session, 2, lang=YtLang.RU, fetched_at=NOW)
+        await seed_alert(session, channel_id=en, video=1, now=NOW)
+        await seed_alert(session, channel_id=ru, video=2, now=NOW)
+    sender = Recorder()
+
+    await deliver(database, sender)
+
+    assert [destination.topic_id for _, destination in sender.messages] == [
+        TOPIC_EN,
+        TOPIC_RU,
+    ]
+    async with database.session() as session:
+        carried = dict(
+            (
+                await session.execute(
+                    text("SELECT video_id, message_id FROM yt_alerts")
+                )
+            ).all()
+        )
+    # The recorder's ids are its calls' numbers: the English topic's
+    # message went first.
+    assert carried == {fake_video(1): 1, fake_video(2): 2}
+
+
+async def test_every_alert_of_a_digest_part_keeps_that_parts_id(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part is one message, and each alert it carried is answered under
+    that message."""
+    monkeypatch.setattr(settings, "youtube_alert_digest_hour", 9)
+    async with database.session() as session:
+        channel = await seed_channel(
+            session, 1, lang=YtLang.EN, fetched_at=NOW
+        )
+        for video in range(1, 31):
+            alert = await seed_alert(
+                session,
+                channel_id=channel,
+                video=video,
+                now=NOW,
+                title="A fake video's long title, to fill a digest part ",
+            )
+            await session.execute(
+                text("UPDATE yt_alerts SET held_at = :at WHERE id = :id"),
+                {"at": NOW, "id": alert},
+            )
+    sender = Recorder()
+
+    await deliver(database, sender, now=NOW.replace(hour=9, minute=5))
+
+    assert len(sender.messages) > 1
+    async with database.session() as session:
+        carried = (
+            await session.execute(
+                text("SELECT video_id, message_id FROM yt_alerts")
+            )
+        ).all()
+    assert len(carried) == 30
+    for video, message_id in carried:
+        assert f"watch?v={video}" in sender.messages[message_id - 1][0]
+
+
 async def test_the_counts_shown_are_the_newest_stored(
     database: Database,
 ) -> None:
@@ -652,6 +721,10 @@ async def test_an_alert_row_holds_nothing_youtube_said(
         "attempts",
         "last_error",
         "folded_into",
+        # The bot's: the message that carried the alert, and when it was
+        # answered with the video's top comments — an id and a moment.
+        "message_id",
+        "comments_sent_at",
     }
 
 

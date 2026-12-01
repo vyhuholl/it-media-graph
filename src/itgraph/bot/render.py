@@ -21,17 +21,27 @@ be refused by Telegram — on every retry, for as long as the alert lived.
 not is sent in parts (``digest_parts``): Telegram takes "1-4096
 characters" and refused the whole digest when one ran longer. A day
 summary goes the same way (``summary_parts``), and everything in it but
-the header is escaped plain text.
+the header is escaped plain text. The top comments under an alert go as
+one message too, and never as parts: the first comment that does not fit
+is cut, the rest are left out and counted (``_packed``).
 """
 
 import html
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from itgraph.db.models import AlertKind, YtAlertKind, YtAlertRoute, YtMetric
 from itgraph.derive.yt_videos import Counters
+
+if TYPE_CHECKING:
+    # Under `TYPE_CHECKING` so that importing the renderer pulls in no
+    # settings: `itgraph.config` validates the environment as it loads,
+    # and the wording stays importable on a machine without a `.env`.
+    from itgraph.db.comments import PostTop
+    from itgraph.db.yt_comments import VideoTop
 
 __all__ = [
     "MESSAGE_LIMIT",
@@ -47,10 +57,12 @@ __all__ = [
     "render_cascade",
     "render_spike",
     "render_tg_summary_entry",
+    "render_tg_top_comments",
     "render_tg_weekly_entry",
     "render_weekly_entry",
     "render_youtube",
     "render_yt_summary_entry",
+    "render_yt_top_comments",
     "summary_header",
     "summary_parts",
     "tg_weekly_empty",
@@ -1105,3 +1117,194 @@ def render_yt_revival(
         what += f"; ещё {view.others} видео канала разогнались"
     lines.append(what)
     return _fit("\n".join(lines))
+
+
+# --- the top comments under an alert ---------------------------------------
+#
+# The message that answers an alert once the first reading of its post's
+# or video's comments is in (alert-comment-followups). It names the post
+# or the video and links to it, then each comment of the top in the top's
+# order with its count. Always one message: the first comment that does
+# not fit is cut, the ones after it are left out and counted — never a
+# second message, which would stand in the topic as a message of its own.
+
+TOP_HEADING = "<b>Топ комментариев</b>"
+
+# A blank line between comments, as Telegram counts it.
+_BLANK = 2
+
+
+def _counted(count: int) -> str:
+    """A comment's count before it, where it has one. Nothing at zero: in a
+    quarter of Telegram's tops no comment carries a reaction, and a `0👍`
+    on every line would say ten times what one line could."""
+    return f"{_count(count)}👍 " if count > 0 else ""
+
+
+def _left_out(left: int) -> str:
+    """The line that says how many of the top were not shown."""
+    tail = left % 100
+    if 11 <= tail <= 14:
+        noun = "комментариев"
+    else:
+        noun = {
+            1: "комментарий",
+            2: "комментария",
+            3: "комментария",
+            4: "комментария",
+        }.get(left % 10, "комментариев")
+    return f"…из топа не показано ещё {left} {noun}"
+
+
+# The room the last line takes with the blank line before it, at its
+# longest: held while a comment is packed, so that writing the line cannot
+# overflow the message.
+_LAST_LINE_ROOM = _BLANK + units(_left_out(14))
+
+
+@dataclass(frozen=True, slots=True)
+class _Comment:
+    """One comment as the message shows it: its count, then its text in
+    italics — or, where it has no text, the link to it, not in italics."""
+
+    count: int
+    text: str
+    link: str | None
+
+    def whole(self) -> str:
+        if self.text:
+            return f"{_counted(self.count)}<i>{_escape(self.text)}</i>"
+        return f"{_counted(self.count)}{self.link}"
+
+    def cut(self, room: int) -> str | None:
+        """The comment with its text cut at its end, as long as the room
+        takes; ``None`` where not the cut mark itself would fit. A comment
+        shown by its link is never cut.
+
+        The text is cut before it is escaped — an entity split in two
+        would not read back as one — and the longest prefix whose escaped
+        form fits is found by halving.
+        """
+        if not self.text:
+            return None
+
+        def sized(prefix: int) -> int:
+            shown = (
+                f"{_counted(self.count)}<i>{_escape(self.text[:prefix])}…</i>"
+            )
+            return units(shown)
+
+        if sized(0) > room:
+            return None
+        low, high = 0, len(self.text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if sized(middle) <= room:
+                low = middle
+            else:
+                high = middle - 1
+        kept = _escape(self.text[:low].rstrip())
+        return f"{_counted(self.count)}<i>{kept}…</i>"
+
+
+def _packed(head: str, comments: Sequence[_Comment], left_out: int = 0) -> str:
+    """``head`` — the heading and its link — then the comments, whole and
+    in order, as many as one message takes.
+
+    The first that does not fit whole is cut to the room left; the rest
+    are left out, together with those ``left_out`` names — comments that
+    could not be shown at all — and the last line counts them. The last
+    line's room is held while a comment is packed, unless nothing can be
+    left out after it.
+    """
+    shown: list[str] = []
+    used = units(head)
+    left = left_out + len(comments)
+    for index, comment in enumerate(comments):
+        following = len(comments) - index - 1
+        room = MESSAGE_LIMIT - used - _BLANK
+        if following or left_out:
+            room -= _LAST_LINE_ROOM
+        whole = comment.whole()
+        if units(whole) <= room:
+            shown.append(whole)
+            used += _BLANK + units(whole)
+            left -= 1
+            continue
+        cut = comment.cut(room)
+        if cut is not None:
+            shown.append(cut)
+            left -= 1
+        break
+    text = "\n\n".join([head, *shown])
+    if left:
+        text += "\n\n" + _left_out(left)
+    return text
+
+
+def render_tg_top_comments(
+    top: PostTop,
+    *,
+    channel_title: str | None,
+    channel_username: str | None,
+    msg_id: int,
+) -> str:
+    """The top comments of a post, as the message that answers its alert.
+
+    The channel as an alert names it, and the link to the post where the
+    channel has a username. Each comment in the top's order with its
+    reactions and its text; one without text is a link to the comment, and
+    where the channel has no username there is no link to give, so it is
+    left out and counted.
+    """
+    link = post_link(channel_username, msg_id)
+    lines = [
+        f"👄 {TOP_HEADING} к посту {_who(channel_title, channel_username)}"
+    ]
+    if link:
+        lines.append(link)
+    comments: list[_Comment] = []
+    left_out = 0
+    for line in top.comments:
+        if line.text.strip():
+            comments.append(_Comment(line.reactions, line.text, None))
+        elif link:
+            comments.append(
+                _Comment(
+                    line.reactions, "", f"{link}?comment={line.comment_id}"
+                )
+            )
+        else:
+            left_out += 1
+    return _packed("\n".join(lines), comments, left_out)
+
+
+def render_yt_top_comments(
+    top: VideoTop,
+    *,
+    title: str | None,
+    channel_title: str | None,
+    video_id: str,
+) -> str:
+    """The top comments of a video, as the message that answers its alert.
+
+    The video and its channel as an alert names them — «без названия»
+    where the video has no title — and the link to the video. Each
+    thread's top-level comment in YouTube's order with its likes and its
+    text; one without text is a link to the thread. No reply of a thread
+    and no mark of the video's author.
+    """
+    about = _escape(title) if title else "без названия"
+    if channel_title:
+        about += f" — {_escape(channel_title)}"
+    link = f"https://www.youtube.com/watch?v={video_id}"
+    comments = [
+        _Comment(
+            thread.likes,
+            thread.text,
+            None if thread.text.strip() else f"{link}&lc={thread.thread_id}",
+        )
+        for thread in top.threads
+    ]
+    head = "\n".join([f"👄 {TOP_HEADING} к видео {about}", link])
+    return _packed(head, comments)

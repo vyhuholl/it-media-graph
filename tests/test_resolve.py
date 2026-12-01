@@ -772,10 +772,21 @@ async def test_a_person_leaves_a_row_naming_nothing(
     }
     async with inventory.session() as session:
         row = (
-            await session.execute(text("SELECT r::text FROM tg_resolutions r"))
-        ).scalar_one()
-    assert "someone" not in row
-    assert "999" not in row
+            await session.execute(
+                text(
+                    "SELECT command::text, kind::text, outcome::text, "
+                    "pg_typeof(requested_at)::text FROM tg_resolutions"
+                )
+            )
+        ).one()
+    # The whole row: three enums and a moment. Not a search of the row's
+    # text for the id — the moment's microseconds spelled `999` once.
+    assert tuple(row) == (
+        "resolve",
+        "username",
+        "not_channel",
+        "timestamp with time zone",
+    )
 
 
 async def test_a_halt_is_journaled_as_failed(

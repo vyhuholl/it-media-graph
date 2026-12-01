@@ -1089,6 +1089,63 @@ status_answered() {
 until_true 60 '/status in the English topic was not answered there' status_answered
 ok '/status in a topic is answered in that topic, about YouTube'
 
+# --- the top comments under an alert ------------------------------------------------
+
+say 'an alerted post is answered with the top comments of its thread'
+# Two posts of a channel of the suite's own, their threads read. The first was alerted
+# about by a message the bot remembers; the second by one sent before messages were
+# remembered. Seeded with the bot stopped, so that its first pass sees the rows.
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
+kubectl -n "$namespace" wait --for-delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO tg_channels (tg_id, username, title, discovered_via, status, kind)
+	VALUES (9900000003, 'fake_e2e_followups', 'A synthetic channel', 'manual', 'seed', 'personal');
+	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
+	SELECT 9900000003, msg, jsonb_build_object('_', 'Message', 'id', msg, 'message', 'A synthetic post ' || msg,
+	         'date', to_char((now() - interval '3 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
+	FROM (VALUES (9101), (9102)) v(msg);
+	INSERT INTO tg_comment_threads (channel_id, msg_id, published_at, newest_comments, first_read_at, first_stored)
+	SELECT 9900000003, msg, now() - interval '3 days', 2, now(), 2 FROM (VALUES (9101), (9102)) v(msg);
+	INSERT INTO tg_raw_comments (channel_id, msg_id, comment_id, read_at, payload)
+	SELECT t.channel_id, t.msg_id, t.msg_id * 10 + n, t.first_read_at,
+	       jsonb_build_object('_', 'Message', 'id', t.msg_id * 10 + n, 'message', 'A synthetic comment, number ' || n,
+	         'date', to_char((now() - interval '2 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'),
+	         'reactions', jsonb_build_object('results', jsonb_build_array(
+	           jsonb_build_object('reaction', jsonb_build_object('emoticon', '👍'), 'count', count))))
+	FROM tg_comment_threads t, (VALUES (1, 5), (2, 1)) v(n, count) WHERE t.msg_id = 9101;
+	INSERT INTO tg_raw_comments (channel_id, msg_id, comment_id, read_at, payload)
+	SELECT t.channel_id, t.msg_id, 91021, t.first_read_at,
+	       jsonb_build_object('_', 'Message', 'id', 91021, 'message', 'A synthetic comment, never shown')
+	FROM tg_comment_threads t WHERE t.msg_id = 9102;
+	INSERT INTO tg_alerts (kind, channel_id, msg_id, band, value, raised_at, delivered_at, delivery, message_id)
+	VALUES ('views_spike', 9900000003, 9101, 1, 4.2, now() - interval '2 days', now() - interval '2 days', 'direct', 700001),
+	       ('views_spike', 9900000003, 9102, 1, 4.2, now() - interval '2 days', now() - interval '2 days', 'direct', NULL)" >/dev/null
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
+followup_sent() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303"
+		and (.fields.text | test("^👄 <b>Топ комментариев</b> к посту A synthetic channel\nhttps://t.me/fake_e2e_followups/9101\n")))] | length == 1' >/dev/null
+}
+until_true 120 'the alerted post was not answered with the top comments of its thread' followup_sent
+telegram_calls >"$work/followups.txt"
+jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303"
+	and (.fields.text | test("^👄 <b>Топ комментариев</b> к посту A synthetic channel\nhttps://t.me/fake_e2e_followups/9101\n\n"))
+	and (.fields.text | test("5👍 <i>A synthetic comment, number 1</i>\n\n1👍 <i>A synthetic comment, number 2</i>$"))
+	and ((.fields.reply_parameters // "") | test("\"message_id\": ?700001"))
+	and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1' "$work/followups.txt" >/dev/null ||
+	fail "the top comments did not answer the alert's message in the Telegram topic, without a preview: $(jq -c -s '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303")] | map({reply: .fields.reply_parameters, preview: .fields.link_preview_options, text: (.fields.text // "" | .[0:120])})' "$work/followups.txt")"
+[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND comments_sent_at IS NOT NULL")" = 1 ] ||
+	fail 'the answered alert is not marked, or the other one is'
+[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND msg_id = 9102 AND comments_sent_at IS NOT NULL")" = 0 ] ||
+	fail 'a post whose alert kept no message was answered'
+# A few polls on, and nothing more: once per post.
+sleep 6
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | test("Топ комментариев")))] | length')" = 1 ] ||
+	fail 'the top comments were sent more than once'
+ok "an alerted post is answered once with the top comments of its thread, under its message, without a preview"
+psql_in "$namespace" "DELETE FROM tg_raw_messages WHERE channel_id = 9900000003; DELETE FROM tg_channels WHERE tg_id = 9900000003" >/dev/null
+
 kubectl -n "$namespace" set env deployment/itgraph-bot ALERT_QUIET_FROM_HOUR- ALERT_QUIET_TO_HOUR- \
 	YOUTUBE_ALERT_QUIET_FROM_HOUR- YOUTUBE_ALERT_QUIET_TO_HOUR- YOUTUBE_ALERT_DIGEST_HOUR- ALERT_POLL_SECONDS- >/dev/null
 telegram_control reset

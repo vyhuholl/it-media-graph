@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -132,6 +132,103 @@ def test_database_url() -> URL:
     if not name.endswith("_test"):  # pragma: no cover - defensive
         raise RuntimeError(f"refusing to use database {name!r} for tests")
     return url.set(database=name)
+
+
+@pytest.fixture(scope="module")
+def migrated_database() -> Iterator[Callable[..., URL]]:
+    """A database the migrations built, of the module's own.
+
+    What a role module puts under test is what the revisions grant, and
+    the suite's shared schema comes from `create_all`, which grants
+    nothing. Called as ``migrated_database("followups")`` it names the
+    database after the module, keeping the worker's own prefix and the
+    `_test` ending; a second argument sows rows, as the owner, before the
+    first test sees it. One database per suffix, dropped when the module
+    ends. Module-scoped, as the copies it replaces were.
+    """
+
+    built: dict[str, URL] = {}
+
+    async def recreate(url: URL, create: bool) -> None:
+        name = url.database
+        assert name is not None and name.endswith("_test")
+        admin = create_async_engine(
+            url.set(database=MAINTENANCE_DATABASE),
+            isolation_level="AUTOCOMMIT",
+        )
+        try:
+            async with admin.connect() as conn:
+                await conn.execute(
+                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+                )
+                if create:
+                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
+        finally:
+            await admin.dispose()
+
+    async def sow(url: URL, script: str) -> None:
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as conn:
+                for statement in filter(
+                    None, (s.strip() for s in script.split(";"))
+                ):
+                    await conn.execute(text(statement))
+        finally:
+            await engine.dispose()
+
+    def build(suffix: str, seed: str = "") -> URL:
+        if suffix not in built:
+            base = test_database_url()
+            assert base.database is not None
+            url = base.set(
+                database=f"{base.database.removesuffix('_test')}_{suffix}_test"
+            )
+            try:
+                asyncio.run(recreate(url, create=True))
+            except (OSError, SQLAlchemyError) as exc:
+                pytest.skip(f"Postgres is not reachable: {exc}")
+            done = alembic(url, "upgrade", "head")
+            assert done.returncode == 0, done.stdout + done.stderr
+            if seed:
+                asyncio.run(sow(url, seed))
+            built[suffix] = url
+        return built[suffix]
+
+    yield build
+
+    for url in built.values():
+        asyncio.run(recreate(url, create=False))
+
+
+async def run_as(url: URL, script: str, *, role: str | None = None) -> None:
+    """Statements in one transaction, as ``role`` if given; rolled back
+    when a role is given, so a test leaves the rows as they were."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            transaction = await conn.begin()
+            if role:
+                await conn.execute(text(f"SET LOCAL ROLE {role}"))
+            for statement in filter(
+                None, (s.strip() for s in script.split(";"))
+            ):
+                await conn.execute(text(statement))
+            if role:
+                await transaction.rollback()
+            else:
+                await transaction.commit()
+    finally:
+        await engine.dispose()
+
+
+async def scalar_at(url: URL, query: str) -> object:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return await conn.scalar(text(query))
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture(autouse=True)

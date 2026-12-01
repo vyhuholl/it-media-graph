@@ -312,14 +312,21 @@ async def mark_delivered(
     *,
     delivery: AlertDelivery,
     at: datetime,
+    message_id: int,
 ) -> None:
-    """Record that these alerts reached the operator.
+    """Record that these alerts reached the operator, and by which message.
 
     Called **after** the send, in a transaction of its own, and that
     ordering is the whole of the delivery guarantee. Marking first would
     lose an alert whenever the send failed after the commit; marking
     inside the same transaction as the send would hold a row lock across
     a network call. So: claim, commit, send, mark.
+
+    ``message_id`` is the message that carried them: an alert's own, or
+    the digest's part that held several. Once the post's comments are read
+    the bot answers that message with their top, and the Bot API gives a
+    bot no way to find a message again — so a delivery recorded without
+    the id would lose its follow-up in silence. Required for that reason.
 
     The residual failure is a process that dies between the send and this
     write, which delivers one message twice. That is at-least-once, and
@@ -332,7 +339,12 @@ async def mark_delivered(
     await session.execute(
         update(Alert)
         .where(Alert.id.in_(alert_ids))
-        .values(delivered_at=at, delivery=delivery, last_error=None)
+        .values(
+            delivered_at=at,
+            delivery=delivery,
+            last_error=None,
+            message_id=message_id,
+        )
     )
 
 
