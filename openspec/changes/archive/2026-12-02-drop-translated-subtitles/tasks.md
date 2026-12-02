@@ -26,13 +26,13 @@
 ## 6. Integration
 
 - [x] 6.1 `make validate` green on the final code. Verify: its output.
-- [x] 6.2 `uv run openspec validate drop-translated-subtitles --strict`. Verify: its output.
+- [x] 6.2 `openspec validate drop-translated-subtitles --strict`. Verify: its output.
 
 ## 7. Operator steps
 
-- [ ] 7.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production. No revision runs.
-- [ ] 7.2 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --resume`, then `--subtitles yt subtitles --limit 3`, then `yt subtitles <id>` for each video read — the first is the video the halt stopped on: its Russian track and no English (design.md, Migration Plan).
-- [ ] 7.3 **(operator)** Over the first days: `yt_subtitle_runs` shows complete runs and no halted one after the resume; `itgraph_youtube_subtitles_halted` is 0.
+- [x] 7.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production. No revision runs.
+- [x] 7.2 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --resume`, then `--subtitles yt subtitles --limit 3`, then `yt subtitles <id>` for each video read — the first is the video the halt stopped on: its Russian track and no English (design.md, Migration Plan).
+- [x] 7.3 **(operator)** Over the first days: `yt_subtitle_runs` shows complete runs and no halted one after the resume; `itgraph_youtube_subtitles_halted` is 0.
 
 ## Workflow follow-up
 
