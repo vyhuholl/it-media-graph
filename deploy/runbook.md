@@ -52,9 +52,9 @@ Before tagging, run `make test-e2e`: the role on a throwaway k3d cluster with fu
 The operator deploys by running the infrastructure repository's main playbook at a pinned release: test environment first, then production, and only after passing test. The role:
 
 1. validates inputs before changing anything;
-2. takes a namespace lock: a second run waits, and a lock older than an hour is treated as left behind by a crashed run;
+2. takes a namespace lock: a second run waits, and a lock older than two hours is treated as left behind by a crashed run;
 3. inspects database state. If channels exist while columns reference nonexistent types, or if state cannot be read, it halts without touching anything;
-4. if the database pod changes, the schema lags behind, or the database owner password changed, stops writers: suspends CronJobs, waits for running jobs to finish, scales down the collector and bot;
+4. if the database pod changes, the schema lags behind, or the database owner password changed, stops writers: suspends CronJobs, waits for running jobs to end — for at most the first hour of the run — and scales down the collector and bot;
 5. applies manifests, checks egress and each proxy's exit, brings up the database, migrates, starts workloads, and watches them settle for a minute;
 6. last, applies the `restricted` label and writes the report.
 
@@ -75,6 +75,15 @@ ssh YOU@HOST 'sudo k3s kubectl -n itgraph patch cronjob NAME --type=merge -p "{\
 ```
 
 If the collector was stopped manually (`scripts/on-host.sh --loop stop`), the role refuses to proceed and says so: finish your command and start it yourself first.
+
+### A job the run cannot outwait
+
+A run that stops writers waits for every running Job until it ends, by itself or at its deadline — the subtitles pass for up to 55 minutes — and never kills one. It never waits past the first hour of its lock: the lock lives two hours, and its second is for the rest of the run. To not wait the hour out, interrupt the run; what an interrupted run leaves behind is cleared as above. A Job still running then, or one still running past its deadline, stops the run, naming it and how to stop it by hand: nothing is stopped, and the schedules are back as they were. Read what the Job was doing, then wait for it or stop it, and run again:
+
+```bash
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph get jobs'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph delete job NAME'
+```
 
 A workload given a new template by this run that fails to come up is rolled back to its previous template. A workload that the run merely stopped and restarted is not rolled back: rolling back would send it to a template older than the one that had been running.
 

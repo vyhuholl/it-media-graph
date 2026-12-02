@@ -570,13 +570,26 @@ Applied to a namespace made by the previous deploy path, the role SHALL keep eve
 
 ### Requirement: Writers Stop Before The Database Changes
 
-When a run changes the database's pod or its owner's password, or migrates the schema, it SHALL first stop the collector and the bot gracefully, suspend the scheduled jobs and wait for running ones to end, and SHALL afterwards put the schedules back as it found them, whatever the outcome. An operator's console Job is not waited for: it sleeps for hours, whether or not a command is running in it.
+When a run changes the database's pod or its owner's password, or migrates the schema, it SHALL first suspend the scheduled jobs and wait for running ones to end, then stop the collector and the bot gracefully, and SHALL afterwards put the schedules back as it found them, whatever the outcome. It SHALL wait for each Job until it ends, by itself or at its deadline, and SHALL never kill one. The wait SHALL NOT outlast the first hour of the run's lock, which leaves the lock an hour more for the rest of the run before a second run takes it over: a Job still running then, or still running past its deadline, SHALL stop the run, and the failure SHALL name the Job and say how to stop it by hand. An operator's console Job is not waited for: it sleeps for hours, whether or not a command is running in it.
 
 #### Scenario: The database's template changes
 
-- **GIVEN** a run that will restart the database
+- **GIVEN** a run that will restart the database, and a Job running when it suspends the schedules
 - **WHEN** the database's pod is replaced
-- **THEN** no collector or bot pod exists, and no Job of the namespace is running but an operator's console
+- **THEN** that Job had ended by itself, and no Job of the namespace is running but an operator's console
+- **AND** no collector or bot pod exists
+
+#### Scenario: A job that outlives the lock's hour
+
+- **GIVEN** a Job still running an hour after the run took its lock, whatever its deadline
+- **WHEN** the run has waited that hour
+- **THEN** it fails naming the Job and how to stop it by hand
+
+#### Scenario: A job past its deadline
+
+- **GIVEN** a Job still running once its deadline has passed
+- **WHEN** the run has waited as long as the deadline lets it
+- **THEN** it fails naming the Job and how to stop it by hand
 
 #### Scenario: Nothing about the database changes
 

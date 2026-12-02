@@ -348,10 +348,12 @@ def lock_rules(
 
 
 FROZEN = {"__itgraph_lock_now": "2026-11-06T12:00:00.000000Z"}
+# The same moment, as the lock's: a run that has just taken it.
+LOCKED = {**FROZEN, "__itgraph_locked_at": FROZEN["__itgraph_lock_now"]}
 
 
-def test_a_lock_an_hour_old_is_taken_over(tmp_path: Path) -> None:
-    run = run_role(tmp_path, "lock", rules=lock_rules(3600), extra=FROZEN)
+def test_a_lock_two_hours_old_is_taken_over(tmp_path: Path) -> None:
+    run = run_role(tmp_path, "lock", rules=lock_rules(7200), extra=FROZEN)
 
     assert not run.failed, run.output
     assert len(run.called("delete", "lease")) == 1
@@ -360,7 +362,7 @@ def test_a_lock_an_hour_old_is_taken_over(tmp_path: Path) -> None:
 
 def test_a_lock_a_second_younger_is_waited_for(tmp_path: Path) -> None:
     run = run_role(
-        tmp_path, "lock", rules=lock_rules(3599, then_free=True), extra=FROZEN
+        tmp_path, "lock", rules=lock_rules(7199, then_free=True), extra=FROZEN
     )
 
     assert not run.failed, run.output
@@ -368,6 +370,22 @@ def test_a_lock_a_second_younger_is_waited_for(tmp_path: Path) -> None:
     assert len(run.called("get", "lease")) == 2
     assert run.called("delete", "lease") == []
     assert len(run.called("create")) == 1
+
+
+def test_a_lock_outliving_an_hour_given_as_text_is_taken_over(
+    tmp_path: Path,
+) -> None:
+    # A number given on the command line arrives as text. The life is still that
+    # hour and one more: 3620 seconds, and this lock is ten past it.
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(3630),
+        extra={**FROZEN, "__itgraph_jobs_wait": "20"},
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("delete", "lease")) == 1
 
 
 def test_losing_the_race_for_the_lock_changes_nothing_else(
@@ -575,10 +593,25 @@ SCHEDULES = {
 }
 
 
+def job_line(
+    name: str,
+    started: str = "",
+    deadline: int | None = None,
+    *,
+    running: bool = False,
+) -> str:
+    """A Job as the role reads it: its name, when it started, its deadline in seconds, its conditions."""
+    conditions = "" if running else "SuccessCriteriaMet,Complete"
+    return f"{name} {started} {deadline if deadline is not None else ''} {conditions}\n"
+
+
 def stopping_rules() -> list[dict[str, Any]]:
     return [
         rule("get cronjobs", json.dumps(SCHEDULES)),
-        rule("get jobs", "itgraph-detect-1 Complete\n"),
+        rule(
+            "get jobs",
+            job_line("itgraph-detect-1", "2026-11-06T11:50:00Z", 3000),
+        ),
         rule("get deployment itgraph-watch", "deployment.apps/itgraph-watch"),
         rule("get deployment itgraph-bot", ""),
         rule("get pods -l app=itgraph-watch", ""),
@@ -588,7 +621,7 @@ def stopping_rules() -> list[dict[str, Any]]:
 def test_writers_stop_and_a_suspended_schedule_is_left_alone(
     tmp_path: Path,
 ) -> None:
-    run = run_role(tmp_path, "quiesce", rules=stopping_rules())
+    run = run_role(tmp_path, "quiesce", rules=stopping_rules(), extra=LOCKED)
 
     assert not run.failed, run.output
     patched = [call["args"] for call in run.called("patch")]
@@ -604,23 +637,135 @@ def test_writers_stop_and_a_suspended_schedule_is_left_alone(
     assert "itgraph-watch" in scaled["args"]
     assert "--replicas=0" in scaled["args"]
     # The console's own Job is no writer to wait for.
-    [jobs] = run.called("get", "jobs")
-    assert "itgraph/console!=true" in jobs["args"]
+    assert all(
+        "itgraph/console!=true" in call["args"]
+        for call in run.called("get", "jobs")
+    )
 
 
 def test_a_running_job_is_waited_for(tmp_path: Path) -> None:
+    started = "2026-11-06T11:59:30Z"
     run = run_role(
         tmp_path,
         "quiesce",
         rules=[
             rule("get cronjobs", json.dumps({"items": []})),
-            rule("get jobs", "itgraph-detect-1 \n", times=1),
-            rule("get jobs", "itgraph-detect-1 Complete\n"),
+            rule(
+                "get jobs",
+                job_line("itgraph-detect-1", started, 3000, running=True),
+                times=1,
+            ),
+            rule("get jobs", job_line("itgraph-detect-1", started, 3000)),
         ],
+        extra=LOCKED,
     )
 
     assert not run.failed, run.output
+    # Asked until it has ended.
     assert len(run.called("get", "jobs")) == 2
+
+
+def test_a_job_is_asked_about_for_as_long_as_its_deadline_allows(
+    tmp_path: Path,
+) -> None:
+    # Asked more times than a run once gave every Job alike: this one's deadline
+    # lets it run for 55 minutes, and it ends on the sixty-third ask.
+    started = "2026-11-06T11:57:00Z"
+    run = run_role(
+        tmp_path,
+        "quiesce",
+        rules=[
+            rule("get cronjobs", json.dumps({"items": []})),
+            rule(
+                "get jobs",
+                job_line(
+                    "itgraph-yt-subtitles-1", started, 3300, running=True
+                ),
+                times=62,
+            ),
+            rule(
+                "get jobs", job_line("itgraph-yt-subtitles-1", started, 3300)
+            ),
+        ],
+        extra=LOCKED,
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("get", "jobs")) == 63
+
+
+@pytest.mark.parametrize(
+    ("name", "started_ago", "deadline"),
+    [
+        ("itgraph-embed-backfill", 60, 43200),
+        ("itgraph-by-hand", 60, None),
+        ("itgraph-pending", None, None),
+    ],
+)
+def test_a_job_still_running_when_the_hour_is_up_stops_it_naming_it(
+    tmp_path: Path, name: str, started_ago: int | None, deadline: int | None
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    # The clock runs for real and the hour is two seconds, the delay one: with no
+    # delay the asks would outpace the clock, and the count would end the loop.
+    taken = datetime.now(UTC)
+    started = (
+        (taken - timedelta(seconds=started_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if started_ago is not None
+        else ""
+    )
+    run = run_role(
+        tmp_path,
+        "quiesce",
+        rules=[
+            rule("get jobs", job_line(name, started, deadline, running=True)),
+            *stopping_rules(),
+        ],
+        extra={
+            "__itgraph_locked_at": taken.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "__itgraph_jobs_wait": 2,
+            "__itgraph_jobs_delay": 1,
+        },
+    )
+
+    assert run.failed
+    assert name in run.output, run.output
+    assert "still running an hour after this run took its lock" in run.output
+    assert f"delete job {name}" in run.output
+    # A person decides about it, knowing what it was doing: nothing is stopped.
+    assert run.called("scale") == []
+
+
+def test_a_job_still_running_past_its_deadline_stops_it_naming_it(
+    tmp_path: Path,
+) -> None:
+    # Its deadline, and the margin past it, fell three minutes before the frozen moment.
+    run = run_role(
+        tmp_path,
+        "quiesce",
+        rules=[
+            rule(
+                "get jobs",
+                job_line(
+                    "itgraph-yt-refresh-1",
+                    "2026-11-06T11:50:00Z",
+                    300,
+                    running=True,
+                ),
+            ),
+            *stopping_rules(),
+        ],
+        extra=LOCKED,
+    )
+
+    assert run.failed
+    assert (
+        "itgraph-yt-refresh-1 is still running past its deadline, where Kubernetes "
+        "should have ended it"
+    ) in run.output, run.output
+    assert "delete job itgraph-yt-refresh-1" in run.output
+    assert run.called("scale") == []
 
 
 def test_the_schedules_go_back_as_they_were_found(tmp_path: Path) -> None:

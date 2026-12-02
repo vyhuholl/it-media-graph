@@ -222,6 +222,30 @@ uids() { # <namespace> the long-running pods' uids
 		-o jsonpath='{range .items[*]}{.metadata.name}={.metadata.uid}{"\n"}{end}' | sort
 }
 
+# A Job of the application's image, under what restricted asks and reaching nothing,
+# that sleeps for a time under a deadline.
+sleeping_job() { # <namespace> <name> <deadline seconds> <seconds to sleep>
+	kubectl -n "$1" delete job "$2" --ignore-not-found >/dev/null
+	jq -n --arg ns "$1" --arg image "$image" --arg name "$2" --argjson deadline "$3" --arg command "sleep $4" '
+		{apiVersion: "batch/v1", kind: "Job", metadata: {name: $name, namespace: $ns},
+		 spec: {backoffLimit: 0, activeDeadlineSeconds: $deadline,
+		   template: {spec: {restartPolicy: "Never", automountServiceAccountToken: false,
+		     securityContext: {runAsNonRoot: true, runAsUser: 3000, runAsGroup: 3000, seccompProfile: {type: "RuntimeDefault"}},
+		     containers: [{name: "sleep", image: $image, command: ["sh", "-c", $command],
+		       securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}}}' |
+		kubectl create -f - >/dev/null
+	local tries=0
+	until [ -n "$(kubectl -n "$1" get job "$2" -o 'jsonpath={.status.startTime}')" ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 30 ] || fail "job $2 never started"
+		sleep 2
+	done
+}
+
+suspensions() { # <namespace> what each schedule is set to
+	kubectl -n "$1" get cronjobs -o json | jq -r '.items[] | "\(.metadata.name)=\(.spec.suspend // false)"' | sort
+}
+
 # --- a fresh install -------------------------------------------------------------
 
 say 'a check on a new cluster says what it leaves out, and changes nothing'
@@ -1205,13 +1229,46 @@ volumes_before="$(kubectl -n "$takeover" get pvc -o jsonpath='{range .items[*]}{
 rows_before="$(psql_in "$takeover" 'SELECT count(*) FROM raw_messages')"
 allow_stub "$takeover"
 
-say 'the role takes it over'
+say 'a Job still running when its hour is up stops the run, naming it'
+sleeping_job "$takeover" e2e-still-running 7200 7200
+legacy_pods() { # the previous path's long-running pods, by uid
+	kubectl -n "$takeover" get pods -l 'app in (itgraph-bot,itgraph-console,itgraph-postgres,itgraph-watch)' \
+		-o jsonpath='{range .items[*]}{.metadata.name}={.metadata.uid}{"\n"}{end}' | sort
+}
+pods_before="$(legacy_pods)"
+schedules_before="$(suspensions "$takeover")"
+# The hour a run may wait, for this run alone: twenty seconds, three asks.
+role main -e itgraph_namespace="$takeover" -e itgraph_postgres_access_ip=10.43.0.251 -e __itgraph_jobs_wait=20 >"$work/unwaited.log" 2>&1 &&
+	fail 'a run went on past a Job still running when its hour was up'
+grep -q 'e2e-still-running' "$work/unwaited.log" || fail 'the run did not name the Job still running'
+grep -q 'still running an hour after this run took its lock' "$work/unwaited.log" || fail 'the run did not say why it stopped waiting'
+grep -q 'delete job e2e-still-running' "$work/unwaited.log" || fail 'the run did not say how to stop the Job'
+[ "$(legacy_pods)" = "$pods_before" ] || fail 'a run stopped for a Job still running replaced a workload'
+[ "$(suspensions "$takeover")" = "$schedules_before" ] || fail 'a run stopped for a Job still running left a schedule suspended'
+[ -z "$(kubectl -n "$takeover" get lease itgraph-deploy -o name --ignore-not-found)" ] || fail 'the lock was left held'
+ok 'a Job still running an hour after the lock stops the run, which names it and stops nothing'
+kubectl -n "$takeover" delete job e2e-still-running >/dev/null
+
+say 'the role takes it over, outwaiting a Job that is running'
+sleeping_job "$takeover" e2e-slow 300 90
 role main -e itgraph_namespace="$takeover" -e itgraph_postgres_access_ip=10.43.0.251 >"$work/takeover.log" 2>&1 || {
 	tail -60 "$work/takeover.log" >&2
 	kubectl -n "$takeover" get pods >&2 || true
 	fail 'the role could not take over'
 }
 ok 'the role takes over a namespace the previous path made'
+
+# The Job was running when the run came to it, so the run asked again; and the
+# database was replaced once the Job had ended by itself.
+grep -qE 'RETRYING: .*itgraph : Wait for the running jobs' "$work/takeover.log" || fail 'the run did not wait for the running Job'
+[ "$(kubectl -n "$takeover" get job e2e-slow -o 'jsonpath={.status.conditions[?(@.type=="Complete")].status}')" = True ] ||
+	fail 'the running Job was not left to end by itself'
+ended="$(kubectl -n "$takeover" get job e2e-slow -o 'jsonpath={.status.completionTime}')"
+replaced="$(kubectl -n "$takeover" get pod -l app=itgraph-postgres -o 'jsonpath={.items[0].metadata.creationTimestamp}')"
+jq -en --arg ended "$ended" --arg replaced "$replaced" '($ended | fromdate) <= ($replaced | fromdate)' >/dev/null ||
+	fail "the database was replaced at $replaced, before the Job ended at $ended"
+ok 'a running Job is outwaited before the database is replaced'
+kubectl -n "$takeover" delete job e2e-slow >/dev/null
 
 [ "$(kubectl -n "$takeover" exec statefulset/itgraph-postgres -c postgres -- id -u)" = 999 ] || fail 'the database is not uid 999'
 ok 'Postgres runs as uid 999 on files a root-started image wrote'

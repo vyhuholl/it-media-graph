@@ -1,14 +1,49 @@
 ---
+# How long a run may wait for the Jobs running when it stops the writers, in seconds,
+# counted from its lock: what is still running after it stops the run.
+__itgraph_jobs_wait: 3600
+
 # How long the namespace's lock holds before a run takes it over, in seconds:
-# well above the longest run, a restore with its trials included.
-__itgraph_lock_life: 3600
+# the hour a run may wait for Jobs, and well above the rest of the longest run,
+# a restore with its trials included. Given on the command line, the hour is text.
+__itgraph_lock_life: "{{ (__itgraph_jobs_wait | int) + 3600 }}"
 
 # How often a run waiting on that lock looks again, in seconds.
 __itgraph_lock_poll: 10
 
 # The clock the lock reads, in the Lease's own format. Read anew at each use; a
 # test gives it a fixed moment, so the lock's boundary is checked exactly.
-__itgraph_lock_now: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%S.%fZ') }}"
+__itgraph_lock_clock: '%Y-%m-%dT%H:%M:%S.%fZ'
+__itgraph_lock_now: "{{ now(utc=true).strftime(__itgraph_lock_clock) }}"
+
+# How Kubernetes writes the moment a Job started.
+__itgraph_started_clock: '%Y-%m-%dT%H:%M:%SZ'
+
+# How long past a Job's deadline a run still looks for it to end, in seconds:
+# the condition is written at the deadline, and its pod then has its grace to go.
+__itgraph_jobs_margin: 120
+
+# How often a run waiting for the Jobs looks again, in seconds.
+__itgraph_jobs_delay: 10
+
+# What is read of the namespace's Jobs, a line each: its name, when it started,
+# its deadline in seconds, and the conditions it has.
+__itgraph_job_states: '{range .items[*]}{.metadata.name}{" "}{.status.startTime}{" "}{.spec.activeDeadlineSeconds}{" "}{.status.conditions[*].type}{"\n"}{end}'
+# An operator's console Job is left out: it sleeps for hours on a command.
+__itgraph_job_lines: "{{ __itgraph_in_namespace + ['get', 'jobs', '-l', 'itgraph/console!=true', '-o', 'jsonpath=' ~ __itgraph_job_states] }}"
+
+# Of the Jobs the last read found still running, those past their deadline and the
+# margin: where Kubernetes should have ended them, and where the run stops waiting.
+__itgraph_jobs_overdue: >-
+  {%- set moment = __itgraph_lock_now | to_datetime(__itgraph_lock_clock) -%}
+  {%- set overdue = [] -%}
+  {%- for line in __itgraph_jobs.stdout_lines if line is not search('Complete|Failed') -%}
+  {%-   set name, started, deadline, _ = line.split(' ') -%}
+  {%-   set past = ((moment - (started | to_datetime(__itgraph_started_clock))).total_seconds() | int > (deadline | int) + __itgraph_jobs_margin)
+                   if started and deadline else false -%}
+  {%-   set _ = overdue.append(name) if past -%}
+  {%- endfor -%}
+  {{ overdue }}
 
 # In a variable: a `\n` written inside a block scalar's Jinja stays a backslash.
 __itgraph_document_separator: "\n---\n"
