@@ -1,6 +1,6 @@
 # IT-media graph
 
-*[Читать на русском](README.ru.md)*
+**English** | [Русский](README.ru.md)
 
 Analytics over IT Telegram channels: who reposts, mentions, and comments on whom.
 

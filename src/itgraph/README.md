@@ -1,10 +1,10 @@
 # itgraph
 
-*[Читать на русском](README.ru.md)*
+**English** | [Русский](README.ru.md)
 
 CLI tool for collecting and curating a database of IT Telegram channels: inventory, history download into the raw layer, and the repost and mention graph.
 
-All commands are run from the repository root. Project overview — in the [root README](../../README.md), module map — in [CLAUDE.md](CLAUDE.md).
+All commands are run from the repository root. Project overview — in the [root README](../../README.md).
 
 Workflow: `login` → `dump-dialogs` / `add` → `mark` → `backfill` → `metadata` → `derive` ↔ `resolve` → `affiliates` / `family`.
 
