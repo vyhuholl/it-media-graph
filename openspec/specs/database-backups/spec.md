@@ -182,7 +182,7 @@ After loading, the restore SHALL compare every table's row count with the rows t
 
 ### Requirement: A Restored Copy Acts On Nobody
 
-After a restore, nothing in the copy SHALL cause a message to anyone but the environment's own chat, or a request to Telegram, YouTube or B2. Every alert, every weekly list of either platform, every second wind entry and every rising offer of either platform not yet delivered in the dump SHALL be marked delivered before the bot starts, every rising offer's decision not yet applied SHALL be closed unapplied, and the restore's read-back SHALL fail if one remains.
+After a restore, nothing in the copy SHALL cause a message to anyone but the environment's own chat, or a request to Telegram, YouTube or B2. Every alert, every weekly list of either platform, every second wind entry and every rising offer of either platform not yet delivered in the dump SHALL be marked delivered before the bot starts, every rising offer's decision not yet applied SHALL be closed unapplied, and the restore's read-back SHALL fail if one remains. Every recorded id of a message that carried an alert SHALL be cleared before the bot starts as well, and the read-back SHALL fail while one remains.
 
 #### Scenario: An undelivered alert in the dump
 
@@ -235,6 +235,13 @@ After a restore, nothing in the copy SHALL cause a message to anyone but the env
 - **WHEN** the restore finishes and the bot starts
 - **THEN** the marker is closed as sent, and no summary of that day goes out
 - **AND** the read-back fails while one remains open
+
+#### Scenario: A recorded message id in the dump
+
+- **GIVEN** a dump holding alerts with the ids of the messages that carried them
+- **WHEN** the restore finishes and the bot starts
+- **THEN** no top comments are sent for them
+- **AND** the read-back fails while such an id remains
 
 #### Scenario: A decision not yet applied in the dump
 

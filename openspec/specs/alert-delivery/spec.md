@@ -182,17 +182,22 @@ The system SHALL send each alert to the destination configured for it: a topic o
 
 ### Requirement: The Bot Cannot Write Collection State
 
-The system SHALL confine the bot's writes to the delivery state of the alert queues, of both platforms' weekly lists and their second wind entries, of both platforms' rising offers, of the daily summaries' markers, and to an offer's decision. The bot MUST NOT modify the channel inventory of either platform, the raw layer, metric snapshots, derived edges, collection progress, YouTube's stored data, what an alert is about and the score that raised it, what a weekly list holds, or which channel an offer is and what it was offered with, and this SHALL be enforced by the database's own permissions rather than by convention.
+The system SHALL confine the bot's writes to the delivery state of the alert queues — the id of the message that carried an alert and the moment its top comments were sent included — of both platforms' weekly lists and their second wind entries, of both platforms' rising offers, of the daily summaries' markers, and to an offer's decision. The bot MUST NOT modify the channel inventory of either platform, the raw layer, the comments read of either platform, metric snapshots, derived edges, collection progress, YouTube's stored data, what an alert is about and the score that raised it, what a weekly list holds, or which channel an offer is and what it was offered with, and this SHALL be enforced by the database's own permissions rather than by convention.
 
 #### Scenario: The bot's credentials cannot write collection tables
 
-- **WHEN** the bot attempts to write to the inventory of either platform, the raw layer, the snapshots, the derived edges, or YouTube's payloads and readings
+- **WHEN** the bot attempts to write to the inventory of either platform, the raw layer, the comments read of either platform, the snapshots, the derived edges, or YouTube's payloads and readings
 - **THEN** the database refuses it
 
 #### Scenario: The bot can record what it is for
 
-- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded
+- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded, and records the message that carried it and the moment its top comments were sent
 - **THEN** the write succeeds
+
+#### Scenario: The bot cannot write a comment
+
+- **WHEN** the bot attempts to write to the comments read of either platform or to their schedule
+- **THEN** the database refuses it
 
 #### Scenario: The bot records a day as summarized
 
