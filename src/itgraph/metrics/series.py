@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.config import settings
@@ -60,7 +60,7 @@ from itgraph.db.rising import resolutions_since
 from itgraph.db.yt_quota import pool_cap
 from itgraph.derive.rising import RESOLVING_COMMANDS
 from itgraph.schedule import in_quiet_hours
-from itgraph.yt_quota import quota_day
+from itgraph.yt_quota import day_start, quota_day
 
 __all__ = ["Family", "read_families", "render"]
 
@@ -188,6 +188,31 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
             YtWatchPass.outcome == YtPassOutcome.COMPLETE
         )
     )
+    # The quota day's passes, by how they ended and how many put work off:
+    # ran ahead of pace, and deferred a daily check or the reading of a
+    # video older than a week. A pass is a quarter of an hour. The passes
+    # are counted, not what they deferred — one ahead of pace counts the
+    # same overdue check again every time.
+    since = day_start(now)
+    passes = {
+        outcome: count
+        for outcome, count in await session.execute(
+            select(YtWatchPass.outcome, func.count())
+            .where(YtWatchPass.started_at >= since)
+            .group_by(YtWatchPass.outcome)
+        )
+    }
+    deferring = await session.scalar(
+        select(func.count())
+        .select_from(YtWatchPass)
+        .where(
+            YtWatchPass.started_at >= since,
+            or_(
+                YtWatchPass.deferred_checks > 0,
+                YtWatchPass.deferred_readings > 0,
+            ),
+        )
+    )
     # The daily refresh: a run that stopped for quota part way through its
     # late readings fails nothing a cluster sees, so its own record says
     # whether it did all that was due.
@@ -260,6 +285,22 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
                 ({"bucket": bucket.value}, 1.0 if bucket in exhausted else 0.0)
                 for bucket in YtQuotaBucket
             ],
+        ),
+        Family(
+            "itgraph_youtube_watch_passes",
+            "Passes of the poll loop that started in this quota day, by "
+            "outcome.",
+            [
+                ({"outcome": outcome.value}, float(passes.get(outcome, 0)))
+                for outcome in YtPassOutcome
+            ],
+        ),
+        _gauge(
+            "itgraph_youtube_watch_deferred_passes",
+            "Passes of the poll loop that started in this quota day and "
+            "deferred a daily check of a channel or the reading of a video "
+            "older than a week.",
+            float(deferring or 0),
         ),
         _gauge(
             "itgraph_youtube_last_complete_pass_timestamp_seconds",

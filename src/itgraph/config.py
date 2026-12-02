@@ -684,10 +684,12 @@ class Settings(BaseSettings):
     # disagreement on our side of the line.
     youtube_quota_margin: float = Field(default=0.10, ge=0.0, lt=1.0)
     # The poll loop's share, which no other command may spend, and the
-    # only one the loop may. Estimated at 1,830–2,500 units a day for
-    # 500 channels, of which discovery is most; the headroom over that
-    # is a guess until two weeks of `yt quota` measure it.
-    youtube_watch_reserve: int = Field(default=3_000, ge=0)
+    # only one the loop may. About 3 units a channel a day, most of it
+    # discovery — fifty channels to a call, ninety-six passes: measured
+    # at 2,760–2,925 for 894 channels, where the 3,000 set for 500 ended
+    # each quota day at 92–97% of the pool. 4,000 holds to about 1,250
+    # channels; past it the loop paces itself, then stands idle.
+    youtube_watch_reserve: int = Field(default=4_000, ge=0)
     # Google's default allocation of `search.list` calls a day, a bucket
     # of its own outside `youtube_daily_quota` since 2026-06-01. The
     # search pool is this less the same margin: 90 by default.

@@ -817,6 +817,8 @@ The bot connects under this role through the same `DATABASE_URL` variable — ex
 | `itgraph_youtube_quota_spent_units{pool}` | how many quota units a pool reserved in the current quota day |
 | `itgraph_youtube_quota_cap_units{pool}` | the pool's daily quota cap |
 | `itgraph_youtube_quota_exhausted{bucket}` | `1` if YouTube marked that quota bucket exhausted for the day |
+| `itgraph_youtube_watch_passes{outcome}` | how many `yt watch` passes started in the current quota day and ended `complete`, `pool_spent`, `exhausted` or `failed`; `0` for an outcome with none |
+| `itgraph_youtube_watch_deferred_passes` | how many of the current quota day's `yt watch` passes ran ahead of pace and put off daily checks or the readings of videos older than a week; `0` if none |
 | `itgraph_youtube_last_complete_pass_timestamp_seconds` | when `yt watch` last completed a full pass |
 | `itgraph_youtube_last_complete_refresh_timestamp_seconds` | when `yt refresh` last completed in full including late readings (quota-halted excluded); `0` if never |
 | `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | when the newest `yt subtitles` run that ended `complete`, `halted` or `failed` ended; `0` if never. A schedule still fires while collection is halted, so this and the series below are what say whether anything is read |
@@ -1168,8 +1170,8 @@ Every request reserves its units in the shared database ledger first and hits th
 | slice | size | who spends it |
 |---|---|---|
 | safety buffer | 10% | nobody: cushion against drift between our ledger and Google Console |
-| watch reserve | 3,000 | only the `yt watch` poll loop |
-| general pool | remainder, 6,000 | `yt add`, `yt refresh`, `yt backfill`, `yt tg-lookup`, `yt mention-lookup`, `yt rising-lookups` |
+| watch reserve | 4,000 | only the `yt watch` poll loop |
+| general pool | remainder, 5,000 | `yt add`, `yt refresh`, `yt backfill`, `yt tg-lookup`, `yt mention-lookup`, `yt rising-lookups` |
 | search pool | 90 calls (100 minus the same 10%) | only `yt search` |
 
 Search (`search.list`) has sat in its own Google quota bucket since June 1, 2026: 100 calls per day at 1 unit each, outside the 10,000 quota. It therefore has its own pool and setting, `YOUTUBE_SEARCH_DAILY_QUOTA`. `channelSections.list` costs 1 unit from the main bucket like the rest.
@@ -1421,7 +1423,7 @@ Snapshot schedule: on discovery, then at 1, 2, 4, 8, 12, 18, 24, and 36 hours, a
 
 All formats are polled — standard videos, Shorts, livestreams, premieres. Format is not recorded anywhere; scoring infers it. Undocumented playlists like `UUSH` and scraping outside the API are never used.
 
-**Why check video count instead of listing every channel.** Playlist listing costs 1 unit per channel and does not batch: 500 channels every 15 minutes would cost 48,000 units per day on a 10,000-unit quota. Using the video count plus a daily sweep costs roughly 440–540 units/day per 100 channels and 1,830–2,500 per 500, fitting inside the 3,000 watch reserve. That was an estimate before deployment, verified over two weeks of `yt quota`.
+**Why check video count instead of listing every channel.** Playlist listing costs 1 unit per channel and does not batch: 500 channels every 15 minutes would cost 48,000 units per day on a 10,000-unit quota. Using the video count plus a daily sweep costs roughly 440–540 units/day per 100 channels and 1,830–2,500 per 500 by the estimate made before deployment. Measured in production it is about 3 units a channel a day, most of it discovery — 2,760–2,925 for 894 channels — and the watch reserve is 4,000, which holds to about 1,250 channels. Past that the loop paces itself; from about 1,360 channels discovery and the counts that moved alone spend the reserve, and the loop stands idle at the end of each quota day.
 
 **Where things live.** Videos sit in `yt_raw_videos` and snapshots in `yt_raw_video_stats`; both are in full dumps. A video's next due time and discovery source sit on the video row itself and go with it. A video YouTube stops returning (deleted or privated) is deleted immediately along with all its snapshots. Past the horizon, `yt watch` stops polling the video; until it turns a year old, `yt refresh` keeps it fresh via past-upload refreshes. Operational tables — `yt_channel_polls` (whose listing is due, last run, errors) and `yt_watch_passes` (what each pass did) — store no YouTube payloads.
 
@@ -1433,7 +1435,7 @@ The pass lock is separate and unrelated to the Telegram session: `yt watch` and 
 scripts/on-host.sh yt watch          # run manually from host
 scripts/on-host.sh yt watch-status   # what is tracked and what the last pass did
 # 214 video(s) tracked, 3 due now
-# watch pool: 1210 of 3000 units today, on pace
+# watch pool: 1210 of 4000 units today, on pace
 # found in 7 days: 31 by the video count, 2 by the daily check, 0 by first listings
 # last pass 2026-10-27 09:15 UTC, complete: listed 2, new 1, readings 9, removed 0
 ```

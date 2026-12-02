@@ -72,6 +72,8 @@ EXPECTED = {
     "itgraph_youtube_quota_spent_units",
     "itgraph_youtube_quota_cap_units",
     "itgraph_youtube_quota_exhausted",
+    "itgraph_youtube_watch_passes",
+    "itgraph_youtube_watch_deferred_passes",
     "itgraph_youtube_last_complete_pass_timestamp_seconds",
     "itgraph_youtube_last_complete_refresh_timestamp_seconds",
     "itgraph_youtube_oldest_payload_age_seconds",
@@ -191,6 +193,9 @@ async def seed_youtube(session: AsyncSession) -> None:
                 bucket=YtQuotaBucket.SEARCH,
                 command=YtCommand.WATCH,
             ),
+            # This quota day — an hour old at NOW, so all of these are
+            # inside it: one that stopped on a spent pool, and three that
+            # ran ahead of pace and put work off.
             YtWatchPass(
                 started_at=NOW - timedelta(minutes=16),
                 finished_at=NOW - timedelta(minutes=15),
@@ -200,6 +205,48 @@ async def seed_youtube(session: AsyncSession) -> None:
                 started_at=NOW - timedelta(minutes=2),
                 finished_at=NOW - timedelta(minutes=1),
                 outcome=YtPassOutcome.FAILED,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(minutes=35),
+                finished_at=NOW - timedelta(minutes=34),
+                outcome=YtPassOutcome.POOL_SPENT,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(minutes=55),
+                finished_at=NOW - timedelta(minutes=54),
+                outcome=YtPassOutcome.COMPLETE,
+                deferred_checks=3,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(minutes=45),
+                finished_at=NOW - timedelta(minutes=44),
+                outcome=YtPassOutcome.COMPLETE,
+                deferred_readings=2,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(minutes=50),
+                finished_at=NOW - timedelta(minutes=49),
+                outcome=YtPassOutcome.COMPLETE,
+                deferred_checks=1,
+                deferred_readings=1,
+            ),
+            # The quota day before: the same, and none of it this day's.
+            YtWatchPass(
+                started_at=NOW - timedelta(hours=26, minutes=10),
+                finished_at=NOW - timedelta(hours=26, minutes=9),
+                outcome=YtPassOutcome.POOL_SPENT,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(hours=26),
+                finished_at=NOW - timedelta(hours=26) + timedelta(minutes=1),
+                outcome=YtPassOutcome.COMPLETE,
+                deferred_checks=5,
+            ),
+            YtWatchPass(
+                started_at=NOW - timedelta(hours=27),
+                finished_at=NOW - timedelta(hours=27) + timedelta(minutes=1),
+                outcome=YtPassOutcome.COMPLETE,
+                deferred_readings=4,
             ),
         ]
     )
@@ -325,9 +372,32 @@ async def test_the_quota_day_alone_is_read(database: Database) -> None:
     # Yesterday's 77 does not count.
     assert value(read, spent, pool="general") == 0
     assert value(read, spent, pool="search") == 0
-    assert value(read, "itgraph_youtube_quota_cap_units", pool="watch") == 3000
+    assert value(read, "itgraph_youtube_quota_cap_units", pool="watch") == 4000
     assert value(read, "itgraph_youtube_quota_exhausted", bucket="search") == 1
     assert value(read, "itgraph_youtube_quota_exhausted", bucket="main") == 0
+
+
+async def test_the_quota_days_passes_by_outcome(database: Database) -> None:
+    async with database.session() as session:
+        await seed_youtube(session)
+
+    read = await families(database)
+
+    passes = "itgraph_youtube_watch_passes"
+    assert value(read, passes, outcome="complete") == 4
+    assert value(read, passes, outcome="pool_spent") == 1
+    assert value(read, passes, outcome="failed") == 1
+    assert value(read, passes, outcome="exhausted") == 0
+
+
+async def test_the_passes_that_put_work_off(database: Database) -> None:
+    async with database.session() as session:
+        await seed_youtube(session)
+
+    read = await families(database)
+
+    # Yesterday's two do not count.
+    assert value(read, "itgraph_youtube_watch_deferred_passes") == 3
 
 
 async def test_only_a_complete_pass_counts(database: Database) -> None:
@@ -550,6 +620,7 @@ async def test_no_series_reads_the_big_tables_and_no_label_comes_from_data(
         }
         | {route.value for route in YtAlertRoute}
         | {outcome.value for outcome in YtSubtitleRunOutcome}
+        | {outcome.value for outcome in YtPassOutcome}
     )
     body = render(read)
     for family in read:

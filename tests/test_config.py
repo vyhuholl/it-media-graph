@@ -486,18 +486,19 @@ def test_an_empty_youtube_schedule_is_refused(env: pytest.MonkeyPatch) -> None:
         build()
 
 
-def test_the_default_caps_leave_six_thousand(env: pytest.MonkeyPatch) -> None:
-    """10,000 less a 10% margin less the poll loop's 3,000."""
+def test_the_default_caps_leave_five_thousand(env: pytest.MonkeyPatch) -> None:
+    """10,000 less a 10% margin less the poll loop's 4,000."""
     from itgraph.yt_quota import general_cap
 
     settings = build()
+    assert settings.youtube_watch_reserve == 4_000
     assert (
         general_cap(
             settings.youtube_daily_quota,
             settings.youtube_quota_margin,
             settings.youtube_watch_reserve,
         )
-        == 6000
+        == 5000
     )
 
 
@@ -518,10 +519,10 @@ def test_the_default_search_cap_is_ninety(env: pytest.MonkeyPatch) -> None:
 def test_a_margin_that_leaves_search_nothing_is_refused(
     env: pytest.MonkeyPatch,
 ) -> None:
-    """A margin the general pool survives — 1,000 left of 10,000 — and
+    """A margin the general pool survives — 500 left of 10,000 — and
     the one search call does not."""
     env.setenv("YOUTUBE_SEARCH_DAILY_QUOTA", "1")
-    env.setenv("YOUTUBE_QUOTA_MARGIN", "0.6")
+    env.setenv("YOUTUBE_QUOTA_MARGIN", "0.55")
 
     with pytest.raises(
         ValidationError, match="youtube_search_daily_quota"

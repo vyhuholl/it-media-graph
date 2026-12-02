@@ -350,7 +350,7 @@ def test_the_status_reports_the_loop_without_asking_youtube(
     assert result.exit_code == 0, result.output
     assert "1 video(s) tracked, 0 due now" in result.output
     # Detection, the listing and the read: a unit each.
-    assert "watch pool: 3 of 3000 units today" in result.output
+    assert "watch pool: 3 of 4000 units today" in result.output
     assert (
         "found in 7 days: 0 by the video count, 0 by the daily check, "
         "1 by first listings"
