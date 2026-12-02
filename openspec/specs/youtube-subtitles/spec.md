@@ -1,7 +1,7 @@
 # youtube-subtitles Specification
 
 ## Purpose
-The subtitles layer: for every video of a seed channel, the one caption track in the video's own language, read from YouTube's site through an exit of its own and kept as its lines with their timings, and the rules that keep that reading slow, small and stoppable.
+The subtitles layer: for every video of a seed channel, the English caption track where YouTube has one and the Russian original of a Russian video, read from YouTube's site through an exit of its own and kept as their lines with their timings, and the rules that keep that reading slow, small and stoppable.
 
 ## Requirements
 
