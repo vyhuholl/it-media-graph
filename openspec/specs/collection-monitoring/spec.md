@@ -64,7 +64,7 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | gauge | how long ago the oldest stored channel payload was read, `kind="channel"` only; absent when there is none |
 | `itgraph_youtube_rising_lookups_timestamp_seconds` | gauge | when the newest scheduled lookup pass ended, 0 when none |
 | `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | gauge | when the newest subtitles run that ended with that outcome — `complete`, `halted` or `failed` — ended, 0 when none |
-| `itgraph_youtube_subtitles_halted` | gauge | 1 while the newest ended subtitles run stopped on a bot check and has not been resumed, else 0 |
+| `itgraph_youtube_subtitles_halted` | gauge | 1 while the newest ended subtitles run stopped — on a bot check, or on refusals from three channels in a row — and has not been resumed, else 0 |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | gauge | the oldest alert of that platform's queue not delivered, held ones included, 0 when none |
 | `itgraph_alerts_failing{platform}` | gauge | undelivered alerts of that platform's queue past the failure-report attempts |
 | `itgraph_baselines_completed_timestamp_seconds{platform}` | gauge | that platform's newest completed baseline run, 0 when none |
@@ -165,6 +165,13 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 #### Scenario: Subtitles halted
 
 - **GIVEN** a subtitles run that stopped on a bot check an hour ago and was not resumed, the newest to have ended
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="halted"}` is an hour ago
+- **AND** `itgraph_youtube_subtitles_halted` is 1
+
+#### Scenario: Subtitles halted on refusals
+
+- **GIVEN** a subtitles run that stopped on refusals from three channels in a row an hour ago and was not resumed, the newest to have ended
 - **WHEN** a client scrapes
 - **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="halted"}` is an hour ago
 - **AND** `itgraph_youtube_subtitles_halted` is 1

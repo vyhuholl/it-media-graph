@@ -43,7 +43,7 @@ Rules for every task:
 
 ## 7. Operator steps
 
-- [ ] 7.1 **(operator)** In the server's repository, the text of `ItgraphSubtitlesHalted` as design.md's Decision 8 words it, in the test environment first.
-- [ ] 7.2 **(operator)** A release tag; the pin moved and deployed in the test environment, then in production, with the ceiling at 0 and the backfill off. The revision runs at the upgrade. Through the tunnel: no generated track outside English and Russian in `yt_raw_subtitles`, and the videos inside the horizon due again.
-- [ ] 7.3 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --limit 3`, then `scripts/on-host.sh yt subtitles <id>` for each: a track in the channel's language.
-- [ ] 7.4 **(operator)** The ceiling to 3,000 and the backfill on, as the runbook's step 4 says; over the first days, the languages stored for the videos read again — design.md's Open Question 1.
+- [x] 7.1 **(operator)** In the server's repository, the text of `ItgraphSubtitlesHalted` as design.md's Decision 8 words it, in the test environment first.
+- [x] 7.2 **(operator)** A release tag; the pin moved and deployed in the test environment, then in production, with the ceiling at 0 and the backfill off. The revision runs at the upgrade. Through the tunnel: no generated track outside English and Russian in `yt_raw_subtitles`, and the videos inside the horizon due again.
+- [x] 7.3 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --limit 3`, then `scripts/on-host.sh yt subtitles <id>` for each: a track in the channel's language.
+- [x] 7.4 **(operator)** The ceiling to 3,000 and the backfill on, as the runbook's step 4 says; over the first days, the languages stored for the videos read again — design.md's Open Question 1.
