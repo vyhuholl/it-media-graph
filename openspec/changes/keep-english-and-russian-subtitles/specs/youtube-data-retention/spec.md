@@ -1,0 +1,96 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Videos That Disappear
+
+The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle tracks and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
+
+#### Scenario: A deleted or private video
+
+- **GIVEN** a tracked video with readings, comment threads and two subtitle tracks
+- **WHEN** a request for it is answered without it
+- **THEN** its payload, every reading of it, its comment threads, its subtitle tracks and its embedding are removed
+
+#### Scenario: One missing video in a batch
+
+- **GIVEN** a request for fifty videos, one of which YouTube no longer returns
+- **WHEN** the answer arrives
+- **THEN** the other forty-nine are read
+- **AND** only the missing one is removed
+
+#### Scenario: A batch answered not found
+
+- **GIVEN** a request for several videos answered not found as a whole
+- **WHEN** the poll loop handles it
+- **THEN** each video in it is asked for alone
+- **AND** only those YouTube does not return are removed
+
+### Requirement: Data From YouTube Is Stored Once
+
+The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, a video's subtitle tracks as their rows of lines, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
+
+#### Scenario: The title lives in the payload alone
+
+- **GIVEN** a channel with a stored payload
+- **WHEN** the database is searched for that channel's title
+- **THEN** it is found in the channel payloads' table and nowhere else
+
+#### Scenario: A newer payload replaces the old one
+
+- **WHEN** a channel's payload is fetched again
+- **THEN** the stored payload is replaced, not added to
+- **AND** its fetch time becomes the time of the new fetch
+
+#### Scenario: Removing a video removes everything about it
+
+- **GIVEN** a tracked video with readings
+- **WHEN** its payload is removed
+- **THEN** its title, its readings, its schedule and the record of how it was found are gone with it
+
+#### Scenario: A reading holds counters only
+
+- **WHEN** a reading is stored
+- **THEN** it holds the video's id, the moment, and the views, likes and comments
+- **AND** no title or description
+
+#### Scenario: A comment thread holds comments only
+
+- **WHEN** a thread is stored
+- **THEN** it holds the thread's id, its place in YouTube's order, and its comments — each its text, its dates, its like count and whether the video's channel wrote it
+- **AND** no title or description of the video, and nothing about an author
+
+#### Scenario: A subtitle row holds lines only
+
+- **WHEN** a subtitle track is stored
+- **THEN** the row holds the video's id, which track it is — the English one or the Russian one —, its language, how it came to be, the time of the reading, and the lines — each its text, its start and its duration
+- **AND** no title or description of the video, no address of the track, and nothing about a channel
+
+#### Scenario: A lookup holds a channel id only
+
+- **WHEN** a lookup is stored
+- **THEN** it holds the name looked up, the channel id YouTube named or that it named none, and the moment
+- **AND** no title, handle read from the API, description or statistic
+
+#### Scenario: A featured reading holds channel ids only
+
+- **WHEN** a seed's sections are read
+- **THEN** the reading holds the seed's id, the channel ids its sections list, and the moment
+- **AND** no section type or title, and nothing about the listed channels
+
+#### Scenario: A newer featured reading is stored beside the old one
+
+- **WHEN** a seed's sections are read again
+- **THEN** a new reading is appended, and the readings before it are unchanged
+
+#### Scenario: A search result holds a channel id only
+
+- **WHEN** a search's results are stored
+- **THEN** each holds its run, its position and a channel id
+- **AND** no title, description, thumbnail, channel title, publication time or video id
+
+#### Scenario: Removing a run removes its results
+
+- **GIVEN** a search run with results
+- **WHEN** the run is removed
+- **THEN** nothing in the database says which channels it returned
