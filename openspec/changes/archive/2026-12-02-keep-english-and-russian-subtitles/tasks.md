@@ -50,7 +50,7 @@ Rules for every task:
 
 ## 7. Operator steps
 
-- [ ] 7.1 **(operator)** Before the release, through the tunnel: how many stored videos the revision will read again — every one that lacks an English track, or, of a Russian channel or with a Russian track, lacks a Russian one, and that is not recorded as unplayable. The query is the revision's own rule. For the traffic estimate, at about 1.9 MB a video: 595 at half past seven on 2026-12-02.
+- [x] 7.1 **(operator)** Before the release, through the tunnel: how many stored videos the revision will read again — every one that lacks an English track, or, of a Russian channel or with a Russian track, lacks a Russian one, and that is not recorded as unplayable. The query is the revision's own rule. For the traffic estimate, at about 1.9 MB a video: 595 at half past seven on 2026-12-02.
 
   ```sql
   WITH per_video AS (
@@ -71,6 +71,6 @@ Rules for every task:
     AND NOT (has_english AND (channel_lang IS DISTINCT FROM 'ru' OR has_russian));
   ```
 
-- [ ] 7.2 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production, with the ceiling at 0 for the deploy. The revision runs at the upgrade. Through the tunnel: no track in `yt_raw_subtitles` outside English and Russian, `lang` filled on every row, and the videos of 7.1 due at their first age.
-- [ ] 7.3 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --limit 3`, then `scripts/on-host.sh yt subtitles <id>` for each video read — the first time a translation is asked for. Read by hand until a Russian video is among them: two rows, the English one a dub's captions where YouTube dubbed the video and a translation where not. A video with no English row, the ceiling at 0 and the reading's and the run's error read, before anything else is asked.
-- [ ] 7.4 **(operator)** The ceiling back to 3,000; the backfill as it was. Over the first days, through the tunnel: of the Russian videos read again that have no dub, how many hold two rows — design.md's Open Question 2.
+- [x] 7.2 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production, with the ceiling at 0 for the deploy. The revision runs at the upgrade. Through the tunnel: no track in `yt_raw_subtitles` outside English and Russian, `lang` filled on every row, and the videos of 7.1 due at their first age.
+- [x] 7.3 **(operator)** `scripts/on-host.sh --subtitles yt subtitles --limit 3`, then `scripts/on-host.sh yt subtitles <id>` for each video read — the first time a translation is asked for. Read by hand until a Russian video is among them: two rows, the English one a dub's captions where YouTube dubbed the video and a translation where not. A video with no English row, the ceiling at 0 and the reading's and the run's error read, before anything else is asked.
+- [x] 7.4 **(operator)** The ceiling back to 3,000; the backfill as it was. Over the first days, through the tunnel: of the Russian videos read again that have no dub, how many hold two rows — design.md's Open Question 2.

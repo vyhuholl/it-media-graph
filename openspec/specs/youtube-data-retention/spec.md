@@ -183,13 +183,13 @@ A review file holds collected channel data. Its header SHALL say to delete it on
 
 ### Requirement: Videos That Disappear
 
-The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle track and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
+The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle tracks and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
 
 #### Scenario: A deleted or private video
 
-- **GIVEN** a tracked video with readings, comment threads and a subtitle track
+- **GIVEN** a tracked video with readings, comment threads and two subtitle tracks
 - **WHEN** a request for it is answered without it
-- **THEN** its payload, every reading of it, its comment threads, its subtitle track and its embedding are removed
+- **THEN** its payload, every reading of it, its comment threads, its subtitle tracks and its embedding are removed
 
 #### Scenario: One missing video in a batch
 
@@ -398,7 +398,7 @@ Every run of `itgraph yt refresh` SHALL record when it started and ended, how it
 
 ### Requirement: Data From YouTube Is Stored Once
 
-The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, a video's subtitle track as its row of lines, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
+The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, a video's subtitle tracks as their rows of lines, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
 
 #### Scenario: The title lives in the payload alone
 
@@ -433,7 +433,7 @@ The system SHALL store data read from the API in one place: a channel's and a vi
 #### Scenario: A subtitle row holds lines only
 
 - **WHEN** a subtitle track is stored
-- **THEN** the row holds the video's id, the track's language, whether it was written by hand, the time of the reading, and the lines — each its text, its start and its duration
+- **THEN** the row holds the video's id, which track it is — the English one or the Russian one —, its language, how it came to be, the time of the reading, and the lines — each its text, its start and its duration
 - **AND** no title or description of the video, no address of the track, and nothing about a channel
 
 #### Scenario: A lookup holds a channel id only
