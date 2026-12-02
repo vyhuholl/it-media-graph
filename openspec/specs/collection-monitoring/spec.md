@@ -44,6 +44,18 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 - **THEN** `itgraph_telegram_last_poll_timestamp_seconds` is that moment
 - **AND** `itgraph_telegram_quiet_hours` is 0
 
+#### Scenario: The quota day's passes by outcome
+
+- **GIVEN** four passes that completed, one that stopped on a spent pool and one that failed in this quota day, and a pass that stopped on a spent pool in the quota day before
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_watch_passes` is 4 for `outcome="complete"`, 1 for `outcome="pool_spent"` and 1 for `outcome="failed"`, and 0 for `outcome="exhausted"`
+
+#### Scenario: The passes that put work off
+
+- **GIVEN** three passes of this quota day that each deferred a daily check or a reading of a video older than a week, among others that deferred nothing, and two such passes in the quota day before
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_watch_deferred_passes` is 3
+
 #### Scenario: The series that are served
 
 - **WHEN** a client scrapes
@@ -59,6 +71,8 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 | `itgraph_youtube_quota_spent_units{pool}` | gauge | this quota day's ledger |
 | `itgraph_youtube_quota_cap_units{pool}` | gauge | the pool's cap |
 | `itgraph_youtube_quota_exhausted{bucket}` | gauge | 1 when this quota day was declared over for that bucket |
+| `itgraph_youtube_watch_passes{outcome}` | gauge | passes that started in this quota day, by outcome — `complete`, `pool_spent`, `exhausted`, `failed` — 0 for an outcome with none |
+| `itgraph_youtube_watch_deferred_passes` | gauge | passes that started in this quota day and deferred a daily check or a reading of a video older than a week |
 | `itgraph_youtube_last_complete_pass_timestamp_seconds` | gauge | the newest poll pass that completed, 0 when none |
 | `itgraph_youtube_last_complete_refresh_timestamp_seconds` | gauge | when the newest refresh that completed ended, 0 when none |
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | gauge | how long ago the oldest stored channel payload was read, `kind="channel"` only; absent when there is none |

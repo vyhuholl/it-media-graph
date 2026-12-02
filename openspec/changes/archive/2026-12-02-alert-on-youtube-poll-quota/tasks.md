@@ -32,6 +32,6 @@ Rules for every task:
 
 ## 6. Operator steps
 
-- [ ] 6.1 **(operator)** A release tag; the pin moved and deployed in the test environment, then in production. On the dashboard: the watch cap reads 4,000, the general cap 5,000, and the two series are drawn.
-- [ ] 6.2 **(operator)** The server's repository: pushed; `make infra` in the test environment, then `make infra PROD=1` from the controller. The next morning Lookout says nothing at 10:30.
+- [x] 6.1 **(operator)** A release tag; the pin moved and deployed in the test environment, then in production. On the dashboard: the watch cap reads 4,000, the general cap 5,000, and the two series are drawn.
+- [x] 6.2 **(operator)** The server's repository: pushed; `make infra` in the test environment, then `make infra PROD=1` from the controller. The next morning Lookout says nothing at 10:30.
 - [x] 6.3 **(operator)** `src/itgraph/README.ru.md`, the operator's translation: the quota table.
