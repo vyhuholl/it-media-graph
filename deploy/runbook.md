@@ -201,7 +201,7 @@ Only once it is already clear what was lost. Commands are in `src/itgraph/README
 
 ## Subtitles
 
-The subtitles pass (`src/itgraph/README.md`, "Subtitles") reads a video's caption tracks from YouTube's site — an English track for every video, and for a Russian one the Russian original beside it — where nothing paces it but itself, so the first days are the operator's. AGENTS.md's Architecture invariants hold the rules.
+The subtitles pass (`src/itgraph/README.md`, "Subtitles") reads a video's caption tracks from YouTube's site — an English track where YouTube has one, and for a Russian video the Russian original beside it, and no translation — where nothing paces it but itself, so the first days are the operator's. AGENTS.md's Architecture invariants hold the rules.
 
 **What the role takes**, beyond the usual:
 
@@ -219,7 +219,7 @@ A test environment has no key: there the second proxy, its Secrets and the job a
 **The first days.**
 
 1. Deploy, test first, then production, with the ceiling at 0. The run checks the second proxy's exit as it checks the first's — the address seen through it must differ from the host's own — and the job then records complete empty runs hourly. Its report should name no restart of the collector or its proxy.
-2. Read what a video costs, by hand, before the schedule is trusted: `scripts/on-host.sh --subtitles yt subtitles --limit 3`. The line it prints carries the requests and the bytes of the three. Then what was stored: `scripts/on-host.sh yt subtitles <video id>` — of a Russian video two tracks, the English one first: a dub's captions where YouTube dubbed the video, a translation where not. A video the listing has a track for that shows no English row is read here, its reading's and the run's error, before anything else is asked. If a bot check halted it, `scripts/on-host.sh --subtitles yt subtitles --resume` is the only way on.
+2. Read what a video costs, by hand, before the schedule is trusted: `scripts/on-host.sh --subtitles yt subtitles --limit 3`. The line it prints carries the requests and the bytes of the three. Then what was stored: `scripts/on-host.sh yt subtitles <video id>` — of a Russian video YouTube dubbed, two tracks, the English one first, the dub's captions; of one it did not, the Russian track alone, and no translation is asked for. A video whose listing names a track in English or Russian, or an English dub, and that shows no row is read here, its reading's and the run's error, before anything else is asked. If a bot check halted it, `scripts/on-host.sh --subtitles yt subtitles --resume` is the only way on.
 3. Set `itgraph_subtitles_daily_videos` in the inventory — 500 for the first days — and deploy. Nothing restarts: a Job reads the settings each time it starts. Read through the tunnel: refusals and failures in `yt_subtitle_reads`, bytes a video and requests a run in `yt_subtitle_runs`, the size on disk of `yt_raw_subtitles`.
 4. Raise the ceiling — 3,000 is what a day of twenty-four runs of 150 can carry, and about 23 days for the 67,000 videos in stock — and switch the backfill on, `itgraph_subtitles_backfill_enabled: true`. The videos the poll loop still tracks are read before the backfill's, whatever their lengths, so a new video keeps its first age while the backfill runs; of the backfill's, the short videos come last — read their yield before proposing to skip them.
 

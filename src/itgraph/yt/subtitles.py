@@ -9,11 +9,12 @@ out, in YouTube's plain XML, so that the status of the requests whose
 answers are stored is the pass's to read and their bytes the pass's to
 count.
 
-Two tracks are kept of a video. The English one, for every video: its own
-where it speaks English; where YouTube dubbed it into English, the
-dub's captions; where neither, YouTube's translation of the video's own
-track — a video YouTube dubs automatically has a generated track for
-every dubbed language, and the engine lists a dub before the original.
+Two tracks are kept of a video. The English one where YouTube has it: its
+own where it speaks English, and where YouTube dubbed it into English, the
+dub's captions — a video YouTube dubs automatically has a generated track
+for every dubbed language, and the engine lists a dub before the original.
+Where it has neither, the video keeps no English track: no translation is
+asked for, YouTube answering one with a 429 to a caller without cookies.
 And where the video is Russian, the Russian original beside it. Nothing
 in another language is kept. Which track is the original's is decided
 here, by what the engine says of the video's audio tracks, by what
@@ -22,9 +23,7 @@ language.
 
 What the engine is asked for is held to what a subtitle needs — no player
 script, no manifest, no retry — and what it transfers is counted where it
-reads it. A translation is not asked of the engine either: its address
-is the original's own with one parameter more, and the project's client
-fetches it. AGENTS.md's Architecture invariants say why.
+reads it. AGENTS.md's Architecture invariants say why.
 
 What an error from the engine is, is read by its cause rather than its
 text alone. An answer YouTube gave reaches the pass as the engine's own
@@ -110,9 +109,8 @@ CHAT_REPLAY = "live_chat"
 # challenge of a media address and the HLS manifest the formats; a
 # subtitle needs neither, and on the probe the tracks came although the
 # challenge had failed. Translated tracks are entries the engine builds
-# from the page's list of languages for every track; the one translation
-# the pass asks for is built on the original's own address
-# (``_translated``), so none of them is needed.
+# from the page's list of languages for every track; none of them is kept,
+# so none of them is needed.
 PLAYER_SKIP = ("js",)
 SKIP = ("hls", "dash", "translated_subs")
 
@@ -227,8 +225,7 @@ class Kept:
     ``kind`` how it came to be. ``language`` is how YouTube named the
     track. ``url`` is the track in YouTube's plain format — no ``fmt``
     asked for — with the client's own ``User-Agent`` to ask with, as the
-    page that named it was asked. A translation's address is not one the
-    engine listed: it is the original's own with ``tlang=en``.
+    page that named it was asked.
     """
 
     lang: YtSubtitleLang
@@ -742,30 +739,12 @@ def _of(lang: YtSubtitleLang, kind: YtSubtitleKind, track: Track) -> Kept:
     )
 
 
-def _translated(track: Track) -> Kept:
-    """YouTube's translation of ``track`` into English: its own address with
-    ``tlang=en``, as the engine builds it and as a viewer's auto-translate
-    asks for it."""
-    return Kept(
-        lang=YtSubtitleLang.EN,
-        kind=YtSubtitleKind.TRANSLATION,
-        language="en",
-        url=_with_query(track.url, [*_query(track.url), ("tlang", "en")]),
-        user_agent=track.user_agent,
-    )
-
-
-def _english(
-    listing: Listing, own: str | None, original: Track | None
-) -> Iterator[Kept]:
+def _english(listing: Listing, own: str | None) -> Iterator[Kept]:
     """The English tracks the rule would keep, the best first.
 
     One written by hand in English; the video's own generated one where it
-    speaks English, and else the captions of an English dub; and last
-    YouTube's translation of the video's own track — asked of its
-    generated track where there is one that needs no token, and of its
-    track by hand only where there is none. ``own`` is the original's
-    language and ``original`` its best track, as ``_original`` reads them.
+    speaks English, and else the captions of an English dub. ``own`` is the
+    original's language, as ``_original`` reads it.
     """
     by_hand = [
         track
@@ -793,26 +772,6 @@ def _english(
         _of(YtSubtitleLang.EN, YtSubtitleKind.DUB, track)
         for track in generated
     )
-    if own is None:
-        return
-    base = next(
-        (
-            track
-            for track in listing.tracks
-            if track.kind is YtSubtitleKind.ASR
-            and _primary(track.language) == own
-            and not _needs_token(track.url)
-        ),
-        None,
-    )
-    if (
-        base is None
-        and original is not None
-        and original.kind is YtSubtitleKind.MANUAL
-    ):
-        base = original
-    if base is not None:
-        yield _translated(base)
 
 
 def keep(
@@ -820,19 +779,19 @@ def keep(
 ) -> KeptTracks:
     """The tracks the rule keeps of one video.
 
-    The English one, for every video: the first of ``_english``'s
+    The English one where YouTube has it: the first of ``_english``'s
     candidates that needs no token. And the Russian one, where the
     original is Russian: the video's own track, written by hand over
-    generated — and never a Russian dub or a translation, so a video that
-    speaks English keeps none whatever its channel's language. A track
-    whose address marks a token as required is passed over, as the pass
-    has no token to offer, and the next in the order is taken.
+    generated — and never a Russian dub, so a video that speaks English
+    keeps none whatever its channel's language. A track whose address
+    marks a token as required is passed over, as the pass has no token to
+    offer, and the next in the order is taken.
     """
     own, original = _original(listing, channel_language)
     english = next(
         (
             track
-            for track in _english(listing, own, original)
+            for track in _english(listing, own)
             if not _needs_token(track.url)
         ),
         None,
@@ -925,11 +884,7 @@ def track_client(proxy: str) -> httpx.AsyncClient:
 
 
 async def fetch_track(
-    client: httpx.AsyncClient,
-    track: Kept,
-    spent: Spent,
-    *,
-    empty_is_none: bool = False,
+    client: httpx.AsyncClient, track: Kept, spent: Spent
 ) -> list[Line]:
     """The track's lines, from its address.
 
@@ -937,9 +892,6 @@ async def fetch_track(
     is a bot check; any other status, a connection that fails or an
     answer past ``MAX_TRACK_BYTES`` is a failure. The request and the
     bytes are the run's.
-
-    ``empty_is_none`` is for a translation: YouTube answering nothing
-    says it has none, and that is no track rather than a failure.
     """
     spent.requests += 1
     body = bytearray()
@@ -961,6 +913,4 @@ async def fetch_track(
             f"the track could not be fetched: {type(error).__name__}"
         ) from error
     spent.bytes += len(body)
-    if not body and empty_is_none:
-        return []
     return parse_track(bytes(body))

@@ -70,13 +70,11 @@ __all__ = [
 ]
 
 # The kinds in the order a reading prefers them: written by hand over any
-# other, the original's generated over an English dub's captions, and a
-# dub's captions over a translation.
+# other, the original's generated over an English dub's captions.
 PREFERRED = (
     YtSubtitleKind.MANUAL,
     YtSubtitleKind.ASR,
     YtSubtitleKind.DUB,
-    YtSubtitleKind.TRANSLATION,
 )
 
 

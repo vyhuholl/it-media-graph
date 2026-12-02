@@ -30,7 +30,6 @@ import httpx
 
 from itgraph.config import settings
 from itgraph.db.models import (
-    YtSubtitleKind,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
 )
@@ -167,7 +166,7 @@ async def _read_video(
     video lacks, or is offered a better one of — the English first — each
     after the gap. Both are stored in one transaction with the reading,
     so a failure or a halt on a later request leaves the video due with
-    nothing stored. A translation answered with nothing is no track.
+    nothing stored.
 
     A refusal is recorded and returned. Everything else the engine or
     the track's request ended with is raised for the run to answer.
@@ -187,12 +186,7 @@ async def _read_video(
     for track in wanted:
         # The gap before each track, as before every other request.
         await sleep(settings.youtube_subtitles_gap_seconds)
-        lines = await subtitles.fetch_track(
-            client,
-            track,
-            spent,
-            empty_is_none=track.kind is YtSubtitleKind.TRANSLATION,
-        )
+        lines = await subtitles.fetch_track(client, track, spent)
         if lines:
             read.append((track, lines))
     at = clock()

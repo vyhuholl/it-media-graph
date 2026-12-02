@@ -410,13 +410,13 @@ async def test_two_tracks_are_stored_and_only_a_better_kind_replaces_one(
 
     async with database.session() as session:
         assert await stored_kinds(session, video) == {}
-        # A translation as the English track, the original as the Russian.
+        # The dub's captions as the English track, the original as the Russian.
         await store_track(
             session,
             video_id=video,
             lang=YtSubtitleLang.EN,
             language="en",
-            kind=YtSubtitleKind.TRANSLATION,
+            kind=YtSubtitleKind.DUB,
             lines=LINES,
             at=NOW,
         )
@@ -433,17 +433,18 @@ async def test_two_tracks_are_stored_and_only_a_better_kind_replaces_one(
 
     async with database.session() as session:
         assert await stored_kinds(session, video) == {
-            YtSubtitleLang.EN: YtSubtitleKind.TRANSLATION,
+            YtSubtitleLang.EN: YtSubtitleKind.DUB,
             YtSubtitleLang.RU: YtSubtitleKind.ASR,
         }
-        # A dub's captions are the better English track, and are written.
-        # The same Russian track again is not: it stays, with its time.
+        # A track written by hand in English is the better English track,
+        # and is written. The same Russian track again is not: it stays,
+        # with its time.
         written = await store_track(
             session,
             video_id=video,
             lang=YtSubtitleLang.EN,
             language="en",
-            kind=YtSubtitleKind.DUB,
+            kind=YtSubtitleKind.MANUAL,
             lines=LINES[:1],
             at=NOW + HOUR,
         )
@@ -462,7 +463,7 @@ async def test_two_tracks_are_stored_and_only_a_better_kind_replaces_one(
     russian = await track(database, video, lang=YtSubtitleLang.RU)
     assert english is not None and russian is not None
     assert (english.kind, english.fetched_at, english.lines) == (
-        YtSubtitleKind.DUB,
+        YtSubtitleKind.MANUAL,
         NOW + HOUR,
         LINES[:1],
     )

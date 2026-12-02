@@ -371,29 +371,13 @@ class Of:
     kind: YtSubtitleKind
 
 
-@dataclass(frozen=True)
-class Translation:
-    """YouTube's translation of the track of the listing at the index."""
-
-    index: int
-
-
 def _expected(
-    tracks: list[subtitles.Track], wanted: Of | Translation | None
+    tracks: list[subtitles.Track], wanted: Of | None
 ) -> subtitles.Kept | None:
     """What ``keep`` is to have made of ``wanted``, built from the listing
-    itself: the track's own address — and for a translation, that address
-    with ``tlang=en`` after everything else on it."""
+    itself: the track's own address."""
     if wanted is None:
         return None
-    if isinstance(wanted, Translation):
-        return subtitles.Kept(
-            lang=YtSubtitleLang.EN,
-            kind=YtSubtitleKind.TRANSLATION,
-            language="en",
-            url=tracks[wanted.index].url + "&tlang=en",
-            user_agent=AGENT,
-        )
     track = tracks[wanted.index]
     return subtitles.Kept(
         lang=YtSubtitleLang.RU
@@ -465,7 +449,7 @@ def test_a_dubbed_video_s_own_tracks_are_found_however_deep_they_lie() -> None:
     assert listing.original == {"en"}
     # So the pass keeps the video's own English track, not the Arabic one
     # it kept in production from 2026-11-29 to 2026-12-02 — and, the video
-    # speaking English, neither a translation nor a Russian track.
+    # speaking English, no Russian track.
     kept = subtitles.keep(listing)
     assert kept.english is not None and kept.english.language == "en"
     assert kept.english.kind is YtSubtitleKind.ASR
@@ -638,10 +622,10 @@ def test_the_original_audio_is_read_from_the_formats() -> None:
             None,
         ),
         # A video whose only track's address marks a token as required:
-        # it is not asked for, nor a translation of it.
+        # it is not asked for.
         ([_track("en", exp="xpe")], (), None, None, None),
-        # A Russian video dubbed into English: the dub's captions, and no
-        # translation is asked for; the Russian original beside them.
+        # A Russian video dubbed into English: the dub's captions; the
+        # Russian original beside them.
         (
             [_track("en", **DUB), _track("ru", **ORIGINAL)],
             ("ru",),
@@ -649,23 +633,17 @@ def test_the_original_audio_is_read_from_the_formats() -> None:
             Of(0, YtSubtitleKind.DUB),
             Of(1, YtSubtitleKind.ASR),
         ),
-        # A dub that needs a token: the translation of the Russian track.
+        # A dub that needs a token: no English track, the Russian one kept.
         (
             [_track("en", **DUB, exp="xpe"), _track("ru")],
             ("ru",),
             None,
-            Translation(1),
+            None,
             Of(1, YtSubtitleKind.ASR),
         ),
-        # A Russian video with no dub: YouTube's translation of its track.
-        (
-            [_track("ru")],
-            ("ru",),
-            None,
-            Translation(0),
-            Of(0, YtSubtitleKind.ASR),
-        ),
-        # A track in English written by hand: kept, and no translation.
+        # A Russian video with no dub: its Russian track alone.
+        ([_track("ru")], ("ru",), None, None, Of(0, YtSubtitleKind.ASR)),
+        # A track in English written by hand: kept.
         (
             [_track("en", kind=YtSubtitleKind.MANUAL), _track("ru")],
             ("ru",),
@@ -674,13 +652,12 @@ def test_the_original_audio_is_read_from_the_formats() -> None:
             Of(1, YtSubtitleKind.ASR),
         ),
         # --- the Russian original beside it ----------------------------------
-        # By hand in Russian, over the generated one; and the translation
-        # is asked of the generated track.
+        # By hand in Russian, over the generated one; and no English track.
         (
             [_track("ru", kind=YtSubtitleKind.MANUAL), _track("ru", xorb="2")],
             ("ru",),
             None,
-            Translation(1),
+            None,
             Of(0, YtSubtitleKind.MANUAL),
         ),
         # A Russian video on a channel of another language.
@@ -709,14 +686,8 @@ def test_the_original_audio_is_read_from_the_formats() -> None:
             None,
         ),
         # --- nothing in another language is kept -----------------------------
-        # No generated track: the track by hand is translated, and not kept.
-        (
-            [_track("iw", kind=YtSubtitleKind.MANUAL)],
-            (),
-            None,
-            Translation(0),
-            None,
-        ),
+        # No generated track: the track by hand is not kept, and nothing is.
+        ([_track("iw", kind=YtSubtitleKind.MANUAL)], (), None, None, None),
         # A video in Spanish with an English dub: the dub's captions, and
         # not the Spanish track.
         (
@@ -734,7 +705,7 @@ def test_the_tracks_kept(
     tracks: list[subtitles.Track],
     original: Collection[str],
     channel: YtLang | None,
-    english: Of | Translation | None,
+    english: Of | None,
     russian: Of | None,
 ) -> None:
     kept = subtitles.keep(
@@ -756,23 +727,6 @@ def test_the_english_track_comes_first_when_iterated() -> None:
         YtSubtitleLang.EN,
         YtSubtitleLang.RU,
     ]
-
-
-def test_a_translation_s_address_is_the_original_s_own_with_one_parameter_more() -> (
-    None
-):
-    # An address with everything the engine left on it, and nothing of
-    # the original changed in the translation's.
-    original = _track("iw", kind=YtSubtitleKind.MANUAL, caps="asr", xoaf="5")
-    kept = subtitles.keep(_listing(original))
-    assert kept.english is not None
-    assert kept.english.url == original.url + "&tlang=en"
-    assert (kept.english.lang, kept.english.kind, kept.english.language) == (
-        YtSubtitleLang.EN,
-        YtSubtitleKind.TRANSLATION,
-        "en",
-    )
-    assert kept.english.user_agent == AGENT
 
 
 @pytest.mark.parametrize(
@@ -956,29 +910,6 @@ async def test_a_track_that_cannot_be_reached_is_a_failure() -> None:
 
     with pytest.raises(subtitles.Failure, match="ConnectError"):
         await subtitles.fetch_track(_client(answer), KEPT, subtitles.Spent())
-
-
-async def test_a_translation_answered_with_nothing_is_no_track() -> None:
-    """A translation is the one track an empty answer fails nothing for:
-    YouTube saying it has none is not the route's to answer for."""
-    translation = subtitles.Kept(
-        lang=YtSubtitleLang.EN,
-        kind=YtSubtitleKind.TRANSLATION,
-        language="en",
-        url=KEPT.url + "&tlang=en",
-        user_agent=AGENT,
-    )
-    spent = subtitles.Spent()
-
-    lines = await subtitles.fetch_track(
-        _client(lambda request: httpx.Response(200, content=b"")),
-        translation,
-        spent,
-        empty_is_none=True,
-    )
-
-    assert lines == []
-    assert spent == subtitles.Spent(requests=1, bytes=0)
 
 
 async def test_a_track_larger_than_any_track_is_not_read_whole(

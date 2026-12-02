@@ -2216,10 +2216,10 @@ def yt_subtitles(
     With no video named, the pass runs: every seed's video whose track is
     due — read 48 hours after publication, checked at 28 days — has its
     English track read from YouTube's site through the subtitles' own
-    exit — its own, the captions of YouTube's English dub, or a
-    translation of its own track — and, where the video is Russian, the
-    Russian original beside it, one video at a time under the day's
-    ceiling and the month's budget. A bot check, a 429, a 403, or videos
+    exit where YouTube has one — the video's own, or the captions of its
+    English dub — and, where the video is Russian, the Russian original
+    beside it, one video at a time under the day's ceiling and the
+    month's budget. A bot check, a 429, a 403, or videos
     refused in a row from three channels halts collection until
     --resume; a failure that is not YouTube's answer ends the run and
     leaves its video due. Each run is recorded.
@@ -2250,7 +2250,6 @@ def yt_subtitles(
         YtSubtitleKind.MANUAL: "written by hand",
         YtSubtitleKind.ASR: "generated",
         YtSubtitleKind.DUB: "the English dub's captions",
-        YtSubtitleKind.TRANSLATION: "a translation into English",
     }
 
     video: str | None = None
