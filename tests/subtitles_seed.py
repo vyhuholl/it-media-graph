@@ -23,6 +23,8 @@ from itgraph.db.models import (
     YtLang,
     YtRawSubtitle,
     YtRawVideo,
+    YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleRead,
     YtSubtitleRun,
 )
@@ -136,9 +138,38 @@ async def _reading(session: AsyncSession, video: str) -> YtSubtitleRead | None:
     return await session.get(YtSubtitleRead, video)
 
 
-async def track(database: Database, video: str) -> YtRawSubtitle | None:
+async def track(
+    database: Database,
+    video: str,
+    lang: YtSubtitleLang = YtSubtitleLang.EN,
+) -> YtRawSubtitle | None:
+    """The video's stored track of the language given, English unless told."""
     async with database.session() as session:
-        return await session.get(YtRawSubtitle, video)
+        return await session.get(YtRawSubtitle, (video, lang))
+
+
+async def stored_track(
+    database: Database,
+    video: str,
+    lang: YtSubtitleLang = YtSubtitleLang.EN,
+    *,
+    kind: YtSubtitleKind = YtSubtitleKind.ASR,
+    at: datetime = NOW,
+) -> None:
+    """A track stored for the video as the pass stores one — English and
+    generated unless told otherwise — and no reading: what a video looks
+    like once its track is in and before its reading is recorded."""
+    async with database.session() as session:
+        session.add(
+            YtRawSubtitle(
+                video_id=video,
+                lang=lang,
+                language=lang.value,
+                kind=kind,
+                lines=LINES,
+                fetched_at=at,
+            )
+        )
 
 
 async def runs(database: Database) -> list[YtSubtitleRun]:

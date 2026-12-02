@@ -1,9 +1,11 @@
 """Which videos' subtitles are due, what a reading stored, and what a run recorded.
 
 The YouTube counterpart of ``db/yt_comments.py``: the reading row is
-``YtSubtitleRead``, the track ``YtRawSubtitle``, a run ``YtSubtitleRun``.
-A video's ages count from when a broadcast ended, where it had one, and
-from its publication otherwise; a broadcast without an end is never due.
+``YtSubtitleRead``, a track a ``YtRawSubtitle`` — the English one of a
+video, and its Russian one where the video is Russian — and a run a
+``YtSubtitleRun``. A video's ages count from when a broadcast ended,
+where it had one, and from its publication otherwise; a broadcast
+without an end is never due.
 
 Due videos are read in one order — with the backfill on, those the poll
 loop still tracks before any past its horizon; in each group those that
@@ -42,6 +44,7 @@ from itgraph.db.models import (
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleRead,
     YtSubtitleReading,
     YtSubtitleRun,
@@ -52,6 +55,7 @@ __all__ = [
     "DueVideo",
     "StoredSubtitles",
     "asked_in_last_day",
+    "better",
     "bytes_in_last_month",
     "due_videos",
     "load_subtitles",
@@ -62,8 +66,29 @@ __all__ = [
     "resume",
     "skip",
     "store_track",
-    "stored_kind",
+    "stored_kinds",
 ]
+
+# The kinds in the order a reading prefers them: written by hand over any
+# other, the original's generated over an English dub's captions, and a
+# dub's captions over a translation.
+PREFERRED = (
+    YtSubtitleKind.MANUAL,
+    YtSubtitleKind.ASR,
+    YtSubtitleKind.DUB,
+    YtSubtitleKind.TRANSLATION,
+)
+
+
+def better(kind: YtSubtitleKind, than: YtSubtitleKind) -> bool:
+    """Whether ``kind`` is the better track.
+
+    A stored track is replaced only by a better one, and a reading asks
+    for one only where the video lacks the track or is offered a better
+    one than is stored.
+    """
+    return PREFERRED.index(kind) < PREFERRED.index(than)
+
 
 # A video's moments and length, read from its payload. The moment its ages
 # count from is when its broadcast ended, where it had one; the length is
@@ -114,6 +139,7 @@ class StoredSubtitles:
     """A video's stored track, as it was read."""
 
     video_id: str
+    lang: YtSubtitleLang
     language: str
     kind: YtSubtitleKind
     fetched_at: datetime
@@ -309,37 +335,49 @@ async def record_failure(
     )
 
 
-async def stored_kind(
+async def stored_kinds(
     session: AsyncSession, video_id: str
-) -> YtSubtitleKind | None:
-    """How the video's stored track came to be, or ``None`` where none is."""
-    kind = await session.scalar(
-        select(YtRawSubtitle.kind).where(YtRawSubtitle.video_id == video_id)
-    )
-    return None if kind is None else YtSubtitleKind(kind)
+) -> dict[YtSubtitleLang, YtSubtitleKind]:
+    """What is stored of a video, by which track it is: the kind of each
+    track it has, and nothing for the one it lacks."""
+    rows = (
+        await session.execute(
+            select(YtRawSubtitle.lang, YtRawSubtitle.kind).where(
+                YtRawSubtitle.video_id == video_id
+            )
+        )
+    ).all()
+    return {row.lang: row.kind for row in rows}
 
 
 async def store_track(
     session: AsyncSession,
     *,
     video_id: str,
+    lang: YtSubtitleLang,
     language: str,
     kind: YtSubtitleKind,
     lines: Sequence[dict[str, Any]],
     at: datetime,
-) -> None:
-    """Write the track onto the video's row, replacing what was there."""
+) -> bool:
+    """Write the track onto the video's row of that language, and say
+    whether it was written: nothing keeps it out but a better track
+    stored there, which stays as it was with its time."""
+    stored = await session.get(YtRawSubtitle, (video_id, lang))
+    if stored is not None and not better(kind, stored.kind):
+        return False
     await session.execute(
         insert(YtRawSubtitle)
         .values(
             video_id=video_id,
+            lang=lang,
             language=language,
             kind=kind,
             lines=list(lines),
             fetched_at=at,
         )
         .on_conflict_do_update(
-            index_elements=[YtRawSubtitle.video_id],
+            index_elements=[YtRawSubtitle.video_id, YtRawSubtitle.lang],
             set_={
                 "language": language,
                 "kind": kind,
@@ -348,6 +386,7 @@ async def store_track(
             },
         )
     )
+    return True
 
 
 async def skip(
@@ -446,25 +485,32 @@ async def resume(session: AsyncSession, *, at: datetime) -> int:
 
 async def load_subtitles(
     session: AsyncSession, *, video_id: str
-) -> StoredSubtitles | None:
-    """A video's stored track, or ``None`` where none is."""
-    row = (
+) -> Sequence[StoredSubtitles]:
+    """A video's stored tracks, the English one first: none where none is."""
+    rows = (
         await session.execute(
             select(
                 YtRawSubtitle.video_id,
+                YtRawSubtitle.lang,
                 YtRawSubtitle.language,
                 YtRawSubtitle.kind,
                 YtRawSubtitle.fetched_at,
                 YtRawSubtitle.lines,
-            ).where(YtRawSubtitle.video_id == video_id)
+            )
+            .where(YtRawSubtitle.video_id == video_id)
+            .order_by(
+                case((YtRawSubtitle.lang == YtSubtitleLang.EN, 0), else_=1)
+            )
         )
-    ).first()
-    if row is None:
-        return None
-    return StoredSubtitles(
-        video_id=row.video_id,
-        language=row.language,
-        kind=row.kind,
-        fetched_at=row.fetched_at,
-        lines=list(row.lines or []),
-    )
+    ).all()
+    return [
+        StoredSubtitles(
+            video_id=row.video_id,
+            lang=row.lang,
+            language=row.language,
+            kind=row.kind,
+            fetched_at=row.fetched_at,
+            lines=list(row.lines or []),
+        )
+        for row in rows
+    ]

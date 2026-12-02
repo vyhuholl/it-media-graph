@@ -38,6 +38,7 @@ from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import (
     DueVideo,
     asked_in_last_day,
+    better,
     bytes_in_last_month,
     due_videos,
     open_halt,
@@ -45,7 +46,7 @@ from itgraph.db.yt_subtitles import (
     record_reading,
     record_run,
     store_track,
-    stored_kind,
+    stored_kinds,
 )
 from itgraph.yt import subtitles
 from itgraph.yt.backfill import Clock
@@ -162,38 +163,57 @@ async def _read_video(
 ) -> YtSubtitleReading:
     """One video's reading, committed before the pass goes on.
 
+    The listing is read once; then every track the rule wants and the
+    video lacks, or is offered a better one of — the English first — each
+    after the gap. Both are stored in one transaction with the reading,
+    so a failure or a halt on a later request leaves the video due with
+    nothing stored. A translation answered with nothing is no track.
+
     A refusal is recorded and returned. Everything else the engine or
     the track's request ended with is raised for the run to answer.
     """
     listing = await asyncio.to_thread(
         subtitles.extract, engine, video.video_id
     )
-    chosen = subtitles.choose(listing, channel_language=video.channel_language)
-    lines: list[Line] = []
-    if chosen is not None:
-        # The gap before the track, as before every other request.
+    kept = subtitles.keep(listing, channel_language=video.channel_language)
+    async with database.session() as session:
+        stored = await stored_kinds(session, video.video_id)
+    wanted = [
+        track
+        for track in kept
+        if track.lang not in stored or better(track.kind, stored[track.lang])
+    ]
+    read: list[tuple[subtitles.Kept, list[Line]]] = []
+    for track in wanted:
+        # The gap before each track, as before every other request.
         await sleep(settings.youtube_subtitles_gap_seconds)
-        lines = await subtitles.fetch_track(client, chosen, spent)
+        lines = await subtitles.fetch_track(
+            client,
+            track,
+            spent,
+            empty_is_none=track.kind is YtSubtitleKind.TRANSLATION,
+        )
+        if lines:
+            read.append((track, lines))
     at = clock()
     async with database.session() as session:
-        if lines and chosen is not None:
-            # A later reading replaces the track only with a better one.
-            kept = await stored_kind(session, video.video_id)
-            if kept is None or (
-                kept is YtSubtitleKind.ASR
-                and chosen.kind is YtSubtitleKind.MANUAL
-            ):
-                await store_track(
-                    session,
-                    video_id=video.video_id,
-                    language=chosen.language,
-                    kind=chosen.kind,
-                    lines=_lines_of(lines),
-                    at=at,
-                )
-            outcome = YtSubtitleReading.FOUND
-        else:
-            outcome = YtSubtitleReading.NONE
+        for track, lines in read:
+            await store_track(
+                session,
+                video_id=video.video_id,
+                lang=track.lang,
+                language=track.language,
+                kind=track.kind,
+                lines=_lines_of(lines),
+                at=at,
+            )
+        # Found where a track of the video is stored after the reading,
+        # none where none is.
+        outcome = (
+            YtSubtitleReading.FOUND
+            if stored or read
+            else YtSubtitleReading.NONE
+        )
         await record_reading(session, video=video, outcome=outcome, at=at)
     logger.debug("subtitles of %s: %s", video.video_id, outcome.value)
     return outcome

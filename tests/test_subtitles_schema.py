@@ -1,10 +1,12 @@
 """What the subtitles tables' schema itself guarantees.
 
 The foreign keys are the retention rule: a video that goes takes its
-track and its readings with it, and no track and no reading may name a
+tracks and its readings with it, and no track and no reading may name a
 video that is not there — which pins the write order: payload first,
 subtitles second. One row of readings to a video, so a second reading
-replaces the first's record and never accumulates beside it.
+replaces the first's record and never accumulates beside it. One track
+of a language to a video, so the English track and the Russian one are
+two rows, and a third of either is refused.
 """
 
 from datetime import UTC, datetime
@@ -19,6 +21,7 @@ from itgraph.db.models import (
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleRead,
     YtSubtitleReading,
 )
@@ -54,20 +57,24 @@ def _video(number: int) -> YtRawVideo:
     )
 
 
+def _track(video: str, lang: YtSubtitleLang) -> YtRawSubtitle:
+    return YtRawSubtitle(
+        video_id=video,
+        lang=lang,
+        language=lang.value,
+        kind=YtSubtitleKind.ASR,
+        lines=LINES,
+        fetched_at=NOW,
+    )
+
+
 async def _video_with_subtitles(database: Database) -> YtRawVideo:
     video = _video(VIDEO_NUMBER)
     async with database.session() as session:
         session.add(video)
         await session.flush()
-        session.add(
-            YtRawSubtitle(
-                video_id=video.video_id,
-                language="en",
-                kind=YtSubtitleKind.ASR,
-                lines=LINES,
-                fetched_at=NOW,
-            )
-        )
+        for lang in YtSubtitleLang:
+            session.add(_track(video.video_id, lang))
         session.add(
             YtSubtitleRead(
                 video_id=video.video_id,
@@ -78,11 +85,11 @@ async def _video_with_subtitles(database: Database) -> YtRawVideo:
     return video
 
 
-async def test_a_video_that_goes_takes_its_track_and_its_readings(
+async def test_a_video_that_goes_takes_its_tracks_and_its_readings(
     database: Database,
 ) -> None:
     video = await _video_with_subtitles(database)
-    assert await _count(database, YtRawSubtitle) == 1
+    assert await _count(database, YtRawSubtitle) == 2
     assert await _count(database, YtSubtitleRead) == 1
 
     async with database.session() as session:
@@ -100,14 +107,21 @@ async def test_a_track_without_its_video_is_refused(
     with pytest.raises(IntegrityError):
         async with database.session() as session:
             session.add(
-                YtRawSubtitle(
-                    video_id=video_resource(VIDEO_NUMBER, published=NOW)["id"],
-                    language="en",
-                    kind=YtSubtitleKind.ASR,
-                    lines=LINES,
-                    fetched_at=NOW,
+                _track(
+                    video_resource(VIDEO_NUMBER, published=NOW)["id"],
+                    YtSubtitleLang.EN,
                 )
             )
+
+
+async def test_a_second_track_of_a_language_is_refused(
+    database: Database,
+) -> None:
+    video = await _video_with_subtitles(database)
+
+    with pytest.raises(IntegrityError):
+        async with database.session() as session:
+            session.add(_track(video.video_id, YtSubtitleLang.RU))
 
 
 async def test_a_reading_without_its_video_is_refused(

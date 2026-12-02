@@ -2215,20 +2215,25 @@ def yt_subtitles(
 
     With no video named, the pass runs: every seed's video whose track is
     due — read 48 hours after publication, checked at 28 days — has its
-    one track, in its own language and by hand over generated, read from
-    YouTube's site through the subtitles' own exit, one at a time under
-    the day's ceiling and the month's budget. A bot check, a 429, a 403,
-    or videos refused in a row from three channels halts collection until
+    English track read from YouTube's site through the subtitles' own
+    exit — its own, the captions of YouTube's English dub, or a
+    translation of its own track — and, where the video is Russian, the
+    Russian original beside it, one video at a time under the day's
+    ceiling and the month's budget. A bot check, a 429, a 403, or videos
+    refused in a row from three channels halts collection until
     --resume; a failure that is not YouTube's answer ends the run and
     leaves its video due. Each run is recorded.
     Runs hourly from a timer on the host.
 
-    Given a link or a video id, prints what is stored of that video, each
-    line with its start, and reaches nothing beyond the database.
+    Given a link or a video id, prints what is stored of that video —
+    each track with its language, how it came to be and when it was
+    read, and each line with its start — and reaches nothing beyond the
+    database.
     """
     from itgraph.db.models import (
         YtRawVideo,
         YtSubtitleKind,
+        YtSubtitleLang,
         YtSubtitleRead,
         YtSubtitleRunOutcome,
     )
@@ -2238,6 +2243,15 @@ def yt_subtitles(
     from itgraph.db.yt_subtitles import resume as resume_halt
     from itgraph.db.yt_subtitles import skip as skip_video
     from itgraph.yt.subtitles_pass import run_subtitles
+
+    # How the read-back says which track is stored and how it came to be.
+    which = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
+    how = {
+        YtSubtitleKind.MANUAL: "written by hand",
+        YtSubtitleKind.ASR: "generated",
+        YtSubtitleKind.DUB: "the English dub's captions",
+        YtSubtitleKind.TRANSLATION: "a translation into English",
+    }
 
     video: str | None = None
     if ref is not None:
@@ -2309,7 +2323,7 @@ def yt_subtitles(
                     known = await session.get(YtRawVideo, video) is not None
             finally:
                 await database.dispose()
-            if stored is None:
+            if not stored:
                 if not known:
                     typer.echo(f"{video}: no such video is stored")
                 elif row is None or row.first_read_at is None:
@@ -2324,17 +2338,15 @@ def yt_subtitles(
                 else:
                     typer.echo("no subtitles of this video are stored")
                 return
-            how = (
-                "written by hand"
-                if stored.kind is YtSubtitleKind.MANUAL
-                else "generated"
-            )
-            typer.echo(
-                f"{video} - {stored.language}, {how} - read "
-                f"{_when(stored.fetched_at)} - {len(stored.lines)} line(s)"
-            )
-            for line in stored.lines:
-                typer.echo(f"[{_clock(line['start'])}] {line['text']}")
+            # The English track first, as stored.
+            for track in stored:
+                typer.echo(
+                    f"{video} - {which[track.lang]}, {track.language}, "
+                    f"{how[track.kind]} - read {_when(track.fetched_at)}"
+                    f" - {len(track.lines)} line(s)"
+                )
+                for line in track.lines:
+                    typer.echo(f"[{_clock(line['start'])}] {line['text']}")
 
         _run_yt(print_it())
         return

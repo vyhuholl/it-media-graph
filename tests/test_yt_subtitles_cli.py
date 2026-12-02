@@ -28,15 +28,15 @@ from itgraph.cli import SKIPPED_BY_OPERATOR, app
 from itgraph.config import ProxyType, settings
 from itgraph.db.models import (
     YtQuotaDay,
-    YtRawSubtitle,
     YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleRead,
     YtSubtitleReading,
     YtSubtitleRun,
     YtSubtitleRunOutcome,
 )
 from itgraph.db.session import Database
-from itgraph.db.yt_subtitles import record_reading, record_run
+from itgraph.db.yt_subtitles import record_reading, record_run, store_track
 from itgraph.yt import subtitles
 from itgraph.yt.subtitles import BOT_CHECK
 
@@ -74,11 +74,13 @@ async def _seed(
     url: str,
     *numbers: int,
     outcomes: dict[int, YtSubtitleReading] | None = None,
+    russian: bool = False,
 ) -> None:
     """A seed channel and its videos ten days old, the lowest number the
     longest — so that the due order is the order of the numbers, whatever
     the planner does with videos of one length — each with the reading
-    ``outcomes`` gives it, and a stored track where that reading found one."""
+    ``outcomes`` gives it, and a stored track where that reading found one:
+    an English one, and with ``russian`` a Russian one beside it."""
     database = Database(url)
     try:
         await seed_channel(database)
@@ -102,15 +104,25 @@ async def _seed(
                     ),
                 )
                 if outcome is YtSubtitleReading.FOUND:
-                    session.add(
-                        YtRawSubtitle(
+                    await store_track(
+                        session,
+                        video_id=video,
+                        lang=YtSubtitleLang.EN,
+                        language="en",
+                        kind=YtSubtitleKind.ASR,
+                        lines=LINES,
+                        at=NOW,
+                    )
+                    if russian:
+                        await store_track(
+                            session,
                             video_id=video,
-                            language="en",
+                            lang=YtSubtitleLang.RU,
+                            language="ru",
                             kind=YtSubtitleKind.ASR,
                             lines=LINES,
-                            fetched_at=NOW,
+                            at=NOW,
                         )
-                    )
     finally:
         await database.dispose()
 
@@ -119,8 +131,9 @@ def _seeded(
     url: str,
     *numbers: int,
     outcomes: dict[int, YtSubtitleReading] | None = None,
+    russian: bool = False,
 ) -> None:
-    asyncio.run(_seed(url, *numbers, outcomes=outcomes))
+    asyncio.run(_seed(url, *numbers, outcomes=outcomes, russian=russian))
 
 
 def _count(url: str, model: Any) -> int:
@@ -191,12 +204,33 @@ def test_by_link_prints_the_track_and_its_lines(
     assert result.exit_code == 0
     out = result.output
     assert (
-        f"{video_id(1)} - en, generated - read 2026-11-21 12:00 UTC - 2 line(s)"
-        in out
-    )
+        f"{video_id(1)} - English, en, generated - read 2026-11-21 12:00 UTC"
+        " - 2 line(s)"
+    ) in out
     assert "[0:00] An invented line." in out
     assert "[0:01] Another, to have two." in out
     # Nothing beyond the database.
+    assert engine.asked == []
+
+
+def test_a_video_with_two_tracks_prints_the_english_one_first(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    video = video_id(1)
+    _seeded(
+        cli_database, 1, outcomes={1: YtSubtitleReading.FOUND}, russian=True
+    )
+
+    result = runner.invoke(app, ["yt", "subtitles", video])
+
+    assert result.exit_code == 0
+    english = f"{video} - English, en, generated - read 2026-11-21 12:00 UTC"
+    russian = f"{video} - Russian, ru, generated - read 2026-11-21 12:00 UTC"
+    out = result.output
+    assert english in out and russian in out
+    # Each track with its lines, the English track first.
+    assert out.index(english) < out.index(russian)
+    assert out.count("An invented line.") == 2
     assert engine.asked == []
 
 

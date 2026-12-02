@@ -93,18 +93,19 @@ The English track is asked for first and the Russian second, each after the gap;
 
 **Why four kinds and not a flag.** A row says what the track is — `manual`, `asr`, `dub`, `translation`. That a translation was made from a track by hand rather than a generated one is a distinction nobody reads.
 
-### Decision 7: Two revisions
+### Decision 7: One revision, the kinds committed before they are written
 
-**The first** adds `dub` and `translation` to `yt_subtitle_kind` and does nothing else, as `eccc180aac8e` did and for its reason: Postgres will not let a value be used until the transaction that added it has committed, and Alembic wraps a revision in one. Its downgrade is empty.
+One revision, `029cdddf15c6`, after `f9276034de5d`, in this order:
 
-**The second**, in this order:
+1. Adds `dub` and `translation` to `yt_subtitle_kind`, in an autocommit block.
+2. Deletes every track whose language's primary subtag is neither English nor Russian, and the readings of those videos — the rule of `f9276034de5d`, once more.
+3. Adds `lang`, filled from each row's primary subtag — English or Russian for every row that remains — and makes `(video_id, lang)` the key.
+4. Marks as `dub` every English track recorded as generated on a video of a Russian channel (Decision 8).
+5. Deletes the readings of every stored video that lacks a track the rule asks for: one without an English track; one of a Russian channel, or with a Russian track, without a Russian one. A video recorded as unplayable is left alone, so that a skip by hand stays. A video with no track is left alone too: nothing was had for it, and its second age asks again.
 
-1. Deletes every track whose language's primary subtag is neither English nor Russian, and the readings of those videos — the rule of `f9276034de5d`, once more.
-2. Adds `lang`, filled from each row's primary subtag — English or Russian for every row that remains — and makes `(video_id, lang)` the key.
-3. Marks as `dub` every English track recorded as generated on a video of a Russian channel that has no Russian track (Decision 8).
-4. Deletes the readings of every stored video that lacks a track the rule asks for: one without an English track; one of a Russian channel, or with a Russian track, without a Russian one. A video recorded as unplayable is left alone, so that a skip by hand stays. A video with no track is left alone too: nothing was had for it, and its second age asks again.
+The revision changes no row where there is nothing to delete or mark.
 
-The second revision changes no row where there is nothing to delete or mark.
+**Why one revision, and not two.** `eccc180aac8e` adds its values in a revision of their own because Postgres will not let a value be used until the transaction that added it has committed, and Alembic wraps a revision in one. That holds only where the *next* revision is the one to use the value, in a deploy of its own: `upgrade head` runs every revision it lacks in one transaction here, and a second revision that writes `dub` in the same upgrade is refused — "unsafe use of new value "dub" of enum type yt_subtitle_kind … New enum values must be committed before they can be used", as a scratch database answered on 2026-12-02. The autocommit block commits the two `ADD VALUE`s before the rest runs. `IF NOT EXISTS` makes a re-run after a half-applied upgrade a no-op: the kinds are in, every row is as it was — the rest is one transaction still, rolled back whole.
 
 **Why the readings go and not a flag.** With no reading row a video is one never read — due at once, first among those inside the horizon — and the pass fills what is missing and keeps what is stored. A column saying "incomplete" would need the due list to learn it, and a rule for when it clears.
 
@@ -116,7 +117,7 @@ The second revision changes no row where there is nothing to delete or mark.
 
 ### Decision 8: The old pass's label on dub captions
 
-The old pass recorded the English dub's captions as `asr`, the original's own kind: on a Russian video, a generated track in English could only be a dub's. The revision marks them `dub` — by inference, and only where the evidence is: a Russian channel, an English track recorded as generated, no Russian track. 327 on the evening of 2026-12-02.
+The old pass recorded the English dub's captions as `asr`, the original's own kind: on a Russian video, a generated track in English could only be a dub's. The revision marks them `dub` — by inference, and only where the evidence is: a Russian channel and an English track recorded as generated. No video holds another track, the key having been one row a video. 327 on the evening of 2026-12-02.
 
 Where the inference is wrong — a video that speaks English on a Russian channel, and the track is the original's own — the re-read finds the original English, and the better kind replaces the mislabelled row with the original's own.
 
@@ -141,7 +142,7 @@ Where the inference is wrong — a video that speaks English on a Russian channe
 ## Migration Plan
 
 1. Before the release, through the tunnel: count the videos the revision will read again (tasks.md, 7.1), for the traffic estimate.
-2. A release tag; the pin moved and deployed in the test environment first, then in production, with the ceiling at 0 for the deploy. Both revisions run at the upgrade, after the dump the upgrade takes first.
+2. A release tag; the pin moved and deployed in the test environment first, then in production, with the ceiling at 0 for the deploy. The revision runs at the upgrade, after the dump the upgrade takes first.
 3. `scripts/on-host.sh --subtitles yt subtitles --limit 3`, then `scripts/on-host.sh yt subtitles <id>` for each video read: the first time a translation is asked for is here. Read by hand until a Russian video is among them — a Russian video shows two tracks: where YouTube dubbed it, the English one is a dub's captions; where not, a translation. If a video the listing has a track for shows no English one, the ceiling stays at 0 until the reading and the run's error say why.
 4. Through the tunnel: no track in `yt_raw_subtitles` outside English and Russian; the videos the revision made due are being read; of the Russian videos read again, how many have two rows.
 5. The ceiling back to 3,000; the backfill as it was.

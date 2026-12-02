@@ -615,11 +615,26 @@ class YtPassOutcome(enum.StrEnum):
     FAILED = "failed"
 
 
+class YtSubtitleLang(enum.StrEnum):
+    """Which track a stored one is: one of the two languages the rule keeps."""
+
+    EN = "en"
+    RU = "ru"
+
+
 class YtSubtitleKind(enum.StrEnum):
-    """How a video's caption track came to be."""
+    """How a stored track came to be.
+
+    ``manual`` and ``asr`` are the video's own — written by hand, and
+    generated from its audio. ``dub`` is the captions of an English dub
+    YouTube made of a video in another language, and ``translation`` is
+    YouTube's translation of the video's own track into English.
+    """
 
     MANUAL = "manual"
     ASR = "asr"
+    DUB = "dub"
+    TRANSLATION = "translation"
 
 
 class YtSubtitleReading(enum.StrEnum):
@@ -2423,14 +2438,17 @@ class YtCommentRead(Base):
 
 
 class YtRawSubtitle(Base):
-    """A video's caption track: the one in its own language, as lines.
+    """A video's caption tracks, as lines: the English one, and the Russian
+    one where the video is Russian.
 
-    Kept the way YouTube's raw layer keeps everything: replaced by a
-    later reading only with a better track — one written by hand where
-    a generated one is kept — and gone with the video. Each line holds
-    its ``start`` and ``duration`` in milliseconds and its ``text``;
-    nothing else of what YouTube answered is stored, no address of the
-    track and nothing of the channel.
+    Kept the way YouTube's raw layer keeps everything: a track is replaced
+    by a later reading only with a better one — written by hand over any
+    other, the original's generated over an English dub's captions, a
+    dub's captions over a translation — and is gone with its video.
+    ``lang`` is which track it is and ``language`` how YouTube named it.
+    Each line holds its ``start`` and ``duration`` in milliseconds and its
+    ``text``; nothing else of what YouTube answered is stored, no address
+    of the track and nothing of the channel.
     """
 
     __tablename__ = "yt_raw_subtitles"
@@ -2438,6 +2456,9 @@ class YtRawSubtitle(Base):
     video_id: Mapped[str] = mapped_column(
         ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
         primary_key=True,
+    )
+    lang: Mapped[YtSubtitleLang] = mapped_column(
+        _pg_enum(YtSubtitleLang, "yt_subtitle_lang"), primary_key=True
     )
     language: Mapped[str] = mapped_column(Text)
     kind: Mapped[YtSubtitleKind] = mapped_column(
@@ -2447,7 +2468,7 @@ class YtRawSubtitle(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     def __repr__(self) -> str:
-        return f"YtRawSubtitle(video_id={self.video_id!r})"
+        return f"YtRawSubtitle(video_id={self.video_id!r}, lang={self.lang!r})"
 
 
 class YtSubtitleRead(Base):

@@ -143,8 +143,10 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
     nothing. Called as ``migrated_database("followups")`` it names the
     database after the module, keeping the worker's own prefix and the
     `_test` ending; a second argument sows rows, as the owner, before the
-    first test sees it. One database per suffix, dropped when the module
-    ends. Module-scoped, as the copies it replaces were.
+    first test sees it. ``to`` names the revision to stop at, for a
+    module that puts the one after it under test. One database per
+    suffix, dropped when the module ends. Module-scoped, as the copies it
+    replaces were.
     """
 
     built: dict[str, URL] = {}
@@ -177,7 +179,7 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
         finally:
             await engine.dispose()
 
-    def build(suffix: str, seed: str = "") -> URL:
+    def build(suffix: str, seed: str = "", *, to: str = "head") -> URL:
         if suffix not in built:
             base = test_database_url()
             assert base.database is not None
@@ -188,7 +190,7 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
                 asyncio.run(recreate(url, create=True))
             except (OSError, SQLAlchemyError) as exc:
                 pytest.skip(f"Postgres is not reachable: {exc}")
-            done = alembic(url, "upgrade", "head")
+            done = alembic(url, "upgrade", to)
             assert done.returncode == 0, done.stdout + done.stderr
             if seed:
                 asyncio.run(sow(url, seed))

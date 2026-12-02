@@ -26,6 +26,7 @@ from itgraph.config import settings
 from itgraph.db.models import (
     YtLang,
     YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
 )
@@ -42,7 +43,7 @@ from itgraph.db.yt_subtitles import (
     resume,
     skip,
     store_track,
-    stored_kind,
+    stored_kinds,
 )
 
 HOUR = timedelta(hours=1)
@@ -401,42 +402,75 @@ async def test_a_refusal_writes_its_reason_and_the_moment_asked(
     assert row.last_attempt_at == NOW - HOUR
 
 
-async def test_a_track_is_stored_and_replaced_only_when_told(
+async def test_two_tracks_are_stored_and_only_a_better_kind_replaces_one(
     database: Database, schedule: None
 ) -> None:
     await seed_channel(database)
     video = await seed_video(database, 1, published=NOW - 10 * DAY)
 
     async with database.session() as session:
-        assert await stored_kind(session, video) is None
+        assert await stored_kinds(session, video) == {}
+        # A translation as the English track, the original as the Russian.
         await store_track(
             session,
             video_id=video,
+            lang=YtSubtitleLang.EN,
             language="en",
+            kind=YtSubtitleKind.TRANSLATION,
+            lines=LINES,
+            at=NOW,
+        )
+        await store_track(
+            session,
+            video_id=video,
+            lang=YtSubtitleLang.RU,
+            language="ru",
             kind=YtSubtitleKind.ASR,
             lines=LINES,
             at=NOW,
         )
         await session.commit()
-    stored = await track(database, video)
-    assert stored is not None
-    assert stored.lines == LINES
-    assert stored.language == "en"
+
     async with database.session() as session:
-        assert await stored_kind(session, video) is YtSubtitleKind.ASR
-        await store_track(
+        assert await stored_kinds(session, video) == {
+            YtSubtitleLang.EN: YtSubtitleKind.TRANSLATION,
+            YtSubtitleLang.RU: YtSubtitleKind.ASR,
+        }
+        # A dub's captions are the better English track, and are written.
+        # The same Russian track again is not: it stays, with its time.
+        written = await store_track(
             session,
             video_id=video,
+            lang=YtSubtitleLang.EN,
             language="en",
-            kind=YtSubtitleKind.MANUAL,
+            kind=YtSubtitleKind.DUB,
             lines=LINES[:1],
             at=NOW + HOUR,
         )
+        same = await store_track(
+            session,
+            video_id=video,
+            lang=YtSubtitleLang.RU,
+            language="ru",
+            kind=YtSubtitleKind.ASR,
+            lines=LINES,
+            at=NOW + HOUR,
+        )
         await session.commit()
-    stored = await track(database, video)
-    assert stored is not None
-    assert stored.kind is YtSubtitleKind.MANUAL
-    assert stored.fetched_at == NOW + HOUR
+    assert (written, same) == (True, False)
+    english = await track(database, video)
+    russian = await track(database, video, lang=YtSubtitleLang.RU)
+    assert english is not None and russian is not None
+    assert (english.kind, english.fetched_at, english.lines) == (
+        YtSubtitleKind.DUB,
+        NOW + HOUR,
+        LINES[:1],
+    )
+    assert (russian.kind, russian.fetched_at, russian.lines) == (
+        YtSubtitleKind.ASR,
+        NOW,
+        LINES,
+    )
 
 
 # --- failures and skips ------------------------------------------------------
@@ -579,28 +613,43 @@ async def test_a_run_halted_keeps_the_next_one_from_starting_until_resumed(
         assert await resume(session, at=NOW) == 0
 
 
-async def test_a_stored_track_is_read_back(
+async def test_a_video_s_stored_tracks_are_read_back_the_english_one_first(
     database: Database, schedule: None
 ) -> None:
     await seed_channel(database)
     video = await seed_video(database, 1, published=NOW - 10 * DAY)
     async with database.session() as session:
+        # The Russian one stored first, to show the order is not the store's.
         await store_track(
             session,
             video_id=video,
-            language="en",
+            lang=YtSubtitleLang.RU,
+            language="ru",
             kind=YtSubtitleKind.ASR,
             lines=LINES,
             at=NOW,
+        )
+        await store_track(
+            session,
+            video_id=video,
+            lang=YtSubtitleLang.EN,
+            language="en",
+            kind=YtSubtitleKind.DUB,
+            lines=LINES[:1],
+            at=NOW + HOUR,
         )
         await session.commit()
 
     async with database.session() as session:
         stored = await load_subtitles(session, video_id=video)
-        assert await load_subtitles(session, video_id=video_id(9)) is None
-    assert stored is not None
-    assert stored.lines == LINES and stored.language == "en"
-    assert stored.kind is YtSubtitleKind.ASR and stored.fetched_at == NOW
+        assert await load_subtitles(session, video_id=video_id(9)) == []
+
+    assert [(track.lang, track.language, track.kind) for track in stored] == [
+        (YtSubtitleLang.EN, "en", YtSubtitleKind.DUB),
+        (YtSubtitleLang.RU, "ru", YtSubtitleKind.ASR),
+    ]
+    assert [track.fetched_at for track in stored] == [NOW + HOUR, NOW]
+    assert stored[0].lines == LINES[:1] and stored[1].lines == LINES
 
 
 def test_the_fixture_s_lengths_are_youtube_s() -> None:

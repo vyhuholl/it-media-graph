@@ -8,17 +8,15 @@ not a later deploy's to touch.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic, run_as, scalar_at
-from conftest import test_database_url as the_test_database_url
-from sqlalchemy import text
+from conftest import alembic, run_as, scalar_at
 from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import create_async_engine
 from ytfakes import channel_id, video_id
 
 BEFORE = "42739126aec3"
+REVISION = "f9276034de5d"
 
 # Small and patterned: channel 1, videos 1 to 6.
 CHANNEL = channel_id(1)
@@ -58,38 +56,11 @@ def _stored_ids(url: URL, table: str) -> object:
 
 
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + "_subtitles_reread_test"
-    url = base.set(database=name)
-    assert name.endswith("_test")
-    admin_url = base.set(database=MAINTENANCE_DATABASE)
-
-    async def recreate(create: bool) -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                if create:
-                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
-
-    try:
-        asyncio.run(recreate(create=True))
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     # The revision before the one under test, so that this one is what the
-    # upgrade runs.
-    before = alembic(url, "upgrade", BEFORE)
-    assert before.returncode == 0, before.stdout + before.stderr
-    try:
-        yield url
-    finally:
-        asyncio.run(recreate(create=False))
+    # upgrade runs — and no later one: the next revision keeps English and
+    # Russian only, by hand or not.
+    yield migrated_database("subtitles_reread", to=BEFORE)
 
 
 def test_the_wrong_tracks_go_once_and_what_comes_after_stays(
@@ -117,7 +88,7 @@ def test_the_wrong_tracks_go_once_and_what_comes_after_stays(
         == 5
     )
 
-    up = alembic(migrated, "upgrade", "head")
+    up = alembic(migrated, "upgrade", REVISION)
     assert up.returncode == 0, up.stdout + up.stderr
 
     # The generated tracks outside English and Russian are gone with their
@@ -134,7 +105,7 @@ def test_the_wrong_tracks_go_once_and_what_comes_after_stays(
     # What the mended pass stores afterwards — a generated track in German,
     # rightly — is not a later deploy's to touch.
     asyncio.run(run_as(migrated, _stored(6, "de", "asr")))
-    later = alembic(migrated, "upgrade", "head")
+    later = alembic(migrated, "upgrade", REVISION)
     assert later.returncode == 0, later.stdout + later.stderr
     assert "Running upgrade" not in later.stdout + later.stderr
     assert (
@@ -149,8 +120,11 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     down = alembic(migrated, "downgrade", BEFORE)
     assert down.returncode == 0, down.stdout + down.stderr
 
-    up = alembic(migrated, "upgrade", "head")
+    up = alembic(migrated, "upgrade", REVISION)
     assert up.returncode == 0, up.stdout + up.stderr
-    assert asyncio.run(
-        scalar_at(migrated, "SELECT version_num FROM alembic_version")
-    ) not in (None, BEFORE)
+    assert (
+        asyncio.run(
+            scalar_at(migrated, "SELECT version_num FROM alembic_version")
+        )
+        == REVISION
+    )

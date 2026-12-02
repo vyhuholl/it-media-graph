@@ -14,7 +14,15 @@ import httpx
 import pytest
 from conftest import FIXTURES
 from sqlalchemy import func, select
-from subtitles_seed import NOW, reading, runs, seed_channel, seed_video, track
+from subtitles_seed import (
+    NOW,
+    reading,
+    runs,
+    seed_channel,
+    seed_video,
+    stored_track,
+    track,
+)
 from yt_dlp.extractor.common import ExtractorError
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import DownloadError
@@ -26,6 +34,7 @@ from itgraph.db.models import (
     YtQuotaDay,
     YtRequest,
     YtSubtitleKind,
+    YtSubtitleLang,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
 )
@@ -40,6 +49,13 @@ from itgraph.yt import subtitles
 from itgraph.yt.subtitles import BOT_CHECK, NoRoute
 from itgraph.yt.subtitles_pass import SubtitlesSummary, run_subtitles
 
+EN = YtSubtitleLang.EN
+RU = YtSubtitleLang.RU
+MANUAL = YtSubtitleKind.MANUAL
+ASR = YtSubtitleKind.ASR
+DUB = YtSubtitleKind.DUB
+TRANSLATION = YtSubtitleKind.TRANSLATION
+
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 # What production answered the engine's address with, on 2026-11-29.
@@ -51,12 +67,19 @@ class FakeEngine:
     """Stands where ``build_engine`` puts the real one.
 
     ``answers`` maps a video id to what the engine does for it: a
-    result, or an error to raise. A video not in it has no track.
+    result, or an error to raise. A video not in it has no track. A
+    listing costs what the real one's does — the page and a player
+    answer, two requests of the run's — and ``asked_tracks`` holds the
+    addresses the pass asked for a track, in order; ``bodies`` gives a
+    body to every address holding its key, the fixture's to the rest.
     """
 
     def __init__(self) -> None:
         self.answers: dict[str, Any] = {}
         self.asked: list[str] = []
+        self.asked_tracks: list[str] = []
+        self.bodies: dict[str, bytes] = {}
+        self.spent = subtitles.Spent()
         self.closed = False
         self.track_status = 200
 
@@ -66,6 +89,7 @@ class FakeEngine:
         assert download is False and process is True
         video = url.rsplit("v=", 1)[1]
         self.asked.append(video)
+        self.spent.requests += 2
         answer = self.answers.get(video, {"http_headers": AGENT})
         if isinstance(answer, BaseException):
             raise answer
@@ -169,15 +193,27 @@ def pace_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def engine(pace_settings: None, monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
     fake = FakeEngine()
-    monkeypatch.setattr(subtitles, "build_engine", lambda logger, spent: fake)
 
-    def track_client(proxy: str) -> httpx.AsyncClient:
-        def answer(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(fake.track_status, content=BODY)
+    def build(logger: Any, spent: subtitles.Spent) -> FakeEngine:
+        # The real engine's requests are the run's; the fake's are too.
+        fake.spent = spent
+        return fake
 
-        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(subtitles, "build_engine", build)
 
-    monkeypatch.setattr(subtitles, "track_client", track_client)
+    def answer(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        fake.asked_tracks.append(url)
+        body = next(
+            (body for mark, body in fake.bodies.items() if mark in url), BODY
+        )
+        return httpx.Response(fake.track_status, content=body)
+
+    monkeypatch.setattr(
+        subtitles,
+        "track_client",
+        lambda proxy: httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
     return fake
 
 
@@ -278,7 +314,8 @@ async def test_a_run_reads_what_is_due_one_video_at_a_time(
     # Before each track, and before each video after the first: the gap
     # separates every request from the one before it.
     assert pace.slept == [3.0] * 5
-    assert summary.requests == 3
+    # A video: the page and the player answer that name its tracks, and the track.
+    assert summary.requests == 9
     assert summary.bytes == 3 * len(BODY)
     assert engine.closed is True
     for video in videos:
@@ -293,7 +330,7 @@ async def test_a_run_reads_what_is_due_one_video_at_a_time(
     run = recorded[0]
     assert run.outcome is YtSubtitleRunOutcome.COMPLETE
     assert (run.videos_due, run.videos_read, run.found) == (3, 3, 3)
-    assert (run.requests, run.bytes) == (3, 3 * len(BODY))
+    assert (run.requests, run.bytes) == (9, 3 * len(BODY))
 
 
 async def test_a_video_without_a_track_is_recorded_as_none(
@@ -387,6 +424,262 @@ async def test_a_track_by_hand_wins_over_a_generated_one_in_one_language(
     assert (stored.language, stored.kind) == ("en", YtSubtitleKind.MANUAL)
 
 
+# --- an English track for every video, the Russian original beside it --------
+
+
+async def _russian_video(
+    database: Database,
+    number: int = 1,
+    published: datetime = NOW - 10 * DAY,
+) -> str:
+    """A video of the Russian seed channel, speaking Russian."""
+    await seed_channel(database, lang=YtLang.RU)
+    return await seed_video(
+        database, number, published=published, minutes=12.5
+    )
+
+
+async def _both(database: Database, video: str) -> tuple[Any, Any]:
+    return (
+        await track(database, video),
+        await track(database, video, lang=RU),
+    )
+
+
+async def test_a_russian_video_dubbed_into_english_keeps_the_dub_s_captions(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = await _russian_video(database)
+    engine.answers[video] = {
+        **dubbed(video, "en", "ru"),
+        **original_audio("ru"),
+    }
+
+    summary = await _run(database, pace)
+
+    assert (summary.found, summary.requests) == (1, 4)
+    english, russian = await _both(database, video)
+    assert (english.lang, english.language, english.kind) == (EN, "en", DUB)
+    assert (russian.lang, russian.language, russian.kind) == (RU, "ru", ASR)
+    # The English track is asked for first, each after the gap — and,
+    # YouTube having dubbed the video, no translation is asked for.
+    assert [url.split("lang=")[1][:2] for url in engine.asked_tracks] == [
+        "en",
+        "ru",
+    ]
+    assert not any("tlang=" in url for url in engine.asked_tracks)
+    assert pace.slept == [3.0, 3.0]
+
+
+async def test_a_russian_video_with_no_dub_keeps_a_translation_of_its_own_track(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = await _russian_video(database)
+    engine.answers[video] = {**generated(video, "ru"), **original_audio("ru")}
+
+    summary = await _run(database, pace)
+
+    assert (summary.found, summary.requests) == (1, 4)
+    english, russian = await _both(database, video)
+    assert (english.language, english.kind) == ("en", TRANSLATION)
+    assert (russian.language, russian.kind) == ("ru", ASR)
+    # The Russian track's own address with one parameter more: the English
+    # track is asked for first, the Russian one after it.
+    translation_address, russian_address = engine.asked_tracks
+    assert translation_address == russian_address + "&tlang=en"
+
+
+async def test_a_video_with_a_track_by_hand_and_nothing_generated_keeps_a_translation(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """A video of a channel in another language: the track by hand is
+    translated, and is not kept."""
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = {**by_hand(video, "iw"), **original_audio("iw")}
+
+    summary = await _run(database, pace)
+
+    assert (summary.found, summary.requests) == (1, 3)
+    english, russian = await _both(database, video)
+    assert (english.language, english.kind) == ("en", TRANSLATION)
+    assert russian is None
+
+
+async def test_an_english_video_on_a_russian_channel_keeps_no_russian_track(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """A Russian dub of a video that speaks English is not an original,
+    and is kept by no rule."""
+    video = await _russian_video(database)
+    engine.answers[video] = {
+        **dubbed(video, "en", "ru"),
+        **original_audio("en"),
+    }
+
+    summary = await _run(database, pace)
+
+    assert (summary.found, summary.requests) == (1, 3)
+    english, russian = await _both(database, video)
+    assert english is not None and english.kind is ASR
+    assert russian is None
+
+
+async def test_a_translation_answered_with_nothing_is_no_english_track(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """YouTube answering a translation with nothing ends no run: the
+    Russian track is kept, no English one is, and the run goes on."""
+    first = await _russian_video(database)
+    second = await seed_video(database, 2, published=NOW - 10 * DAY)
+    for video in (first, second):
+        engine.answers[video] = {
+            **generated(video, "ru"),
+            **original_audio("ru"),
+        }
+    engine.bodies["tlang=en"] = b""
+
+    summary = await _run(database, pace)
+
+    assert summary.outcome is YtSubtitleRunOutcome.COMPLETE
+    assert (summary.read, summary.found, summary.none) == (2, 2, 0)
+    for video in (first, second):
+        english, russian = await _both(database, video)
+        assert english is None
+        assert russian is not None and russian.kind is ASR
+        assert await _outcome(database, video) is YtSubtitleReading.FOUND
+
+
+async def test_what_a_video_costs(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """Nothing is asked of YouTube but the listing, and the tracks kept:
+    one for a video that speaks English, two for a Russian one, none for
+    one with no track."""
+    english = (await _videos(database, 1))[0]
+    await seed_channel(database, number=2, lang=YtLang.RU)
+    # Shorter than the first, and the third shorter still: the due order
+    # is longest first.
+    russian = await seed_video(
+        database, 2, published=NOW - 10 * DAY, channel=2, minutes=9.5
+    )
+    bare = await seed_video(database, 3, published=NOW - 10 * DAY, minutes=9.0)
+    engine.answers[english] = generated(english)
+    engine.answers[russian] = {
+        **generated(russian, "ru"),
+        **original_audio("ru"),
+    }
+
+    summary = await _run(database, pace)
+
+    # Three listings of two requests; one track, two tracks, none.
+    assert (summary.read, summary.requests) == (3, 3 * 2 + 1 + 2)
+    assert engine.asked == [english, russian, bare]
+    assert [
+        url.split("v=")[1].split("&")[0] for url in engine.asked_tracks
+    ] == [
+        english,
+        russian,
+        russian,
+    ]
+
+
+async def test_a_video_with_a_track_stored_and_no_reading_is_completed(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """What the revision leaves: a video's readings gone and its stored
+    track kept. The pass reads it at its first age, keeps what is stored
+    and adds what it lacks."""
+    video = await _russian_video(database)
+    await stored_track(database, video, lang=RU)
+    engine.answers[video] = {**generated(video, "ru"), **original_audio("ru")}
+
+    summary = await _run(database, pace)
+
+    # The listing, and the missing track alone.
+    assert (summary.read, summary.found, summary.requests) == (1, 1, 3)
+    english, russian = await _both(database, video)
+    assert russian is not None and russian.fetched_at == NOW
+    assert english is not None and english.kind is TRANSLATION
+    assert (
+        len(engine.asked_tracks) == 1 and "tlang=en" in engine.asked_tracks[0]
+    )
+
+
+# --- the second reading ------------------------------------------------------
+
+
+async def test_at_the_second_reading_a_missing_track_is_filled(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = await _russian_video(database, published=NOW - 5 * DAY)
+    engine.answers[video] = {**generated(video, "ru"), **original_audio("ru")}
+    engine.bodies["tlang=en"] = b""
+    assert (await _run(database, pace)).found == 1
+
+    pace.now = NOW + 23.5 * DAY
+    # YouTube answers the translation now.
+    del engine.bodies["tlang=en"]
+    second = await _run(database, pace)
+
+    assert second.read == 1
+    # Only the missing track is asked for.
+    assert second.requests == 3
+    english, russian = await _both(database, video)
+    assert english is not None and english.kind is TRANSLATION
+    assert english.fetched_at == pace.now
+    # The Russian row and its time are as the first reading left them.
+    assert russian is not None and russian.fetched_at == NOW
+    row = await reading(database, video)
+    assert row is not None and row.second_outcome is YtSubtitleReading.FOUND
+
+
+async def test_a_dub_appearing_after_a_translation_replaces_it(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = await _russian_video(database, published=NOW - 5 * DAY)
+    engine.answers[video] = {**generated(video, "ru"), **original_audio("ru")}
+    await _run(database, pace)
+
+    pace.now = NOW + 23.5 * DAY
+    engine.answers[video] = {
+        **dubbed(video, "en", "ru"),
+        **original_audio("ru"),
+    }
+    second = await _run(database, pace)
+
+    assert second.read == 1
+    english, russian = await _both(database, video)
+    assert english is not None and english.kind is DUB
+    assert english.fetched_at == pace.now
+    # The Russian track is as good as stored, and is not asked for again.
+    assert russian is not None and russian.fetched_at == NOW
+    assert second.requests == 3
+
+
+async def test_at_the_second_reading_a_worse_track_is_not_taken(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = await _russian_video(database, published=NOW - 5 * DAY)
+    engine.answers[video] = {
+        **dubbed(video, "en", "ru"),
+        **original_audio("ru"),
+    }
+    await _run(database, pace)
+
+    pace.now = NOW + 23.5 * DAY
+    # The dub is gone, and only a translation is to be had.
+    engine.answers[video] = {**generated(video, "ru"), **original_audio("ru")}
+    second = await _run(database, pace)
+
+    assert second.read == 1
+    english, russian = await _both(database, video)
+    assert english is not None and english.kind is DUB
+    assert english.fetched_at == NOW
+    assert russian is not None and russian.fetched_at == NOW
+    # The listing alone.
+    assert second.requests == 2
+
+
 async def test_a_track_by_hand_at_the_second_reading_replaces_a_generated_one(
     database: Database, engine: FakeEngine, pace: Pace
 ) -> None:
@@ -420,10 +713,12 @@ async def test_the_same_track_again_leaves_the_stored_one_as_it_was(
     await _run(database, pace)
 
     pace.now = NOW + 23.5 * DAY
-    await _run(database, pace)
+    second = await _run(database, pace)
 
     stored = await track(database, video)
     assert stored is not None and stored.fetched_at == NOW
+    # As good as stored: not asked for again, the listing alone.
+    assert second.requests == 2
 
 
 # --- the ceilings and the budget ---------------------------------------------

@@ -34,8 +34,8 @@ VALUES ('fakevideo00',
           "contentDetails": {"duration": "PT10M0S"}}',
         '2026-11-20 03:00+00', '2026-11-20 03:00+00', 'first', NULL);
 INSERT INTO yt_raw_subtitles
-    (video_id, language, kind, lines, fetched_at)
-VALUES ('fakevideo00', 'en', 'asr',
+    (video_id, lang, language, kind, lines, fetched_at)
+VALUES ('fakevideo00', 'en', 'en', 'asr',
         '[{"start": 0, "duration": 1500, "text": "An invented line."}]',
         '2026-11-21 03:07+00');
 INSERT INTO yt_subtitle_reads
@@ -156,7 +156,7 @@ def test_the_exporter_cannot_read_what_a_run_spent(
     "statement",
     [
         "SELECT lines FROM yt_raw_subtitles",
-        "SELECT language, kind, fetched_at FROM yt_raw_subtitles",
+        "SELECT lang, language, kind, fetched_at FROM yt_raw_subtitles",
         "SELECT first_outcome FROM yt_subtitle_reads",
         "SELECT failures, last_attempt_at, reason FROM yt_subtitle_reads",
     ],

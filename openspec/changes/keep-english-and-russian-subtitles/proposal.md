@@ -13,7 +13,7 @@ The repair of 2026-12-02 restored the video's own track, and the count taken aft
 - **A later reading fills a missing track and replaces a stored one only with a better kind** — written by hand, the original's generated, a dub's captions, a translation.
 - **An empty answer to a translation is no English**, recorded and gone past, not a failure that ends the run.
 - **BREAKING for the schema: two tracks a video.** `yt_raw_subtitles` gains the track's language — English or Russian — in its key, and `kind` gains a dub's captions and a translation.
-- **Two revisions.** One adds the kinds. The other deletes every track in another language with its video's readings; marks as a dub's captions the English tracks the old pass recorded as generated on Russian-channel videos that have no Russian track; and deletes the readings of every stored video that lacks a track the new rule asks for, so that the pass reads it again. That last count is taken at the upgrade: 595 on the evening of 2026-12-02, growing while the pass runs.
+- **One revision.** It adds the kinds — committed before they are written, in an autocommit block, since `upgrade head` runs its revisions in one transaction here and Postgres refuses a new enum value until the transaction that added it has committed. It deletes every track in another language with its video's readings; marks as a dub's captions the English tracks the old pass recorded as generated on Russian-channel videos; and deletes the readings of every stored video that lacks a track the new rule asks for, so that the pass reads it again. That last count is taken at the upgrade: 595 on the evening of 2026-12-02, growing while the pass runs.
 - **Documents follow**: the spec, the retention spec, the README, the runbook and the invariant in AGENTS.md.
 
 ## Capabilities
@@ -30,7 +30,7 @@ None.
 ## Impact
 
 - **Code**: the choice of tracks in `yt/subtitles.py` — the dub's captions, and a translation's address built on the original's own; the pass in `yt/subtitles_pass.py`, which fetches up to two tracks and stores each by its language; `db/yt_subtitles.py`, which stores and reads by language; the read-back in `cli.py`; the models.
-- **Schema**: two Alembic revisions — the kinds, then the key, the rows and the readings.
+- **Schema**: one Alembic revision — the kinds in an autocommit block, then the key, the rows and the readings.
 - **The pass's cost**: one request more for a video that is not in English; the page, which is most of a video's 1.9 MB, is unchanged. The ceilings, the budget, the halt and the readings' ages stay as they are.
 - **The engine**: unchanged — no flag and no dependency. A translation's address is the original's own with one parameter more.
 - **The pass's results in production**: the stored videos that lack a track are read again at the deploy — 595 at half past seven on 2026-12-02, about 1.1 GB at that count. Nearly all lie inside the horizon, so they are read before the backfill's stock.
