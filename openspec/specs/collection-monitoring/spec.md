@@ -259,7 +259,7 @@ No series SHALL carry a title, handle, description, channel id, video id or stat
 
 ### Requirement: The Exporter Reads Only Moments And Outcomes
 
-Of a YouTube alert, the exporter SHALL read only its moments and delivery state; of a baseline run of either platform, only when it completed and how many channels it counted; of a YouTube weekly list, only its language and its moments, and of a Telegram weekly list only its moments, and nothing of either's entries or second wind entries; of a refresh's record, only when it ended and how; of a resolution's record, only when it was made and by which command; of either platform's rising selection, only when a day was computed and when each offer was offered, delivered, decided and applied; of a scheduled lookup run, only its moments; of a subtitles run, only when it started and ended, how it ended and when it was resumed. Each limit SHALL be enforced by the database role it connects as.
+Enforced by its database role, the exporter SHALL read only moments and delivery state of a YouTube alert; completion time and channel counts of either platform's baseline run; moments (and for YouTube, language) of weekly lists, with nothing of entries or second wind entries; and computation, offer, delivery, decision and application times of either platform's rising selection.
 
 #### Scenario: The role cannot read what an alert is about
 
@@ -279,6 +279,16 @@ Of a YouTube alert, the exporter SHALL read only its moments and delivery state;
 - **WHEN** it selects any column of a weekly list's entries or second wind entries of either platform, or a list's week, counts or parameters
 - **THEN** the database refuses with a permission error
 
+#### Scenario: The role cannot read what was offered or decided
+
+- **GIVEN** the exporter's database role
+- **WHEN** it selects a rising offer's channel, rank, numbers, decision, kind or reason, or a day's date
+- **THEN** the database refuses with a permission error
+
+### Requirement: The Exporter Reads Only Timing And Outcomes Of Runs
+
+Enforced by its database role, the exporter SHALL read only when a refresh ended and how; when a resolution was made and by which command; the moments of a scheduled lookup run; and when a subtitles run started, ended, how it ended and when it was resumed.
+
 #### Scenario: The role cannot read a refresh's counts
 
 - **GIVEN** the exporter's database role
@@ -295,12 +305,6 @@ Of a YouTube alert, the exporter SHALL read only its moments and delivery state;
 
 - **GIVEN** the exporter's database role
 - **WHEN** it selects a resolution's kind or outcome
-- **THEN** the database refuses with a permission error
-
-#### Scenario: The role cannot read what was offered or decided
-
-- **GIVEN** the exporter's database role
-- **WHEN** it selects a rising offer's channel, rank, numbers, decision, kind or reason, or a day's date
 - **THEN** the database refuses with a permission error
 
 #### Scenario: The role cannot read a lookup run's counts

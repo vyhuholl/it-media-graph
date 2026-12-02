@@ -182,7 +182,7 @@ After loading, the restore SHALL compare every table's row count with the rows t
 
 ### Requirement: A Restored Copy Acts On Nobody
 
-After a restore, nothing in the copy SHALL cause a message to anyone but the environment's own chat, or a request to Telegram, YouTube or B2. Every alert, every weekly list of either platform, every second wind entry and every rising offer of either platform not yet delivered in the dump SHALL be marked delivered before the bot starts, every rising offer's decision not yet applied SHALL be closed unapplied, and the restore's read-back SHALL fail if one remains. Every recorded id of a message that carried an alert SHALL be cleared before the bot starts as well, and the read-back SHALL fail while one remains.
+After a restore, the copy SHALL cause no message outside the environment's own chat and no request to Telegram, YouTube or B2. Before the bot starts, every undelivered alert, weekly list, second wind entry and rising offer of either platform, and every open day summary marker, SHALL be marked delivered, and the read-back SHALL fail if one remains.
 
 #### Scenario: An undelivered alert in the dump
 
@@ -236,6 +236,21 @@ After a restore, nothing in the copy SHALL cause a message to anyone but the env
 - **THEN** the marker is closed as sent, and no summary of that day goes out
 - **AND** the read-back fails while one remains open
 
+#### Scenario: No collection and no YouTube work
+
+- **WHEN** the restore finishes
+- **THEN** the collector is at zero replicas, no YouTube job exists, and the backup makes no upload
+
+#### Scenario: A second restore
+
+- **GIVEN** a dump taken of an already neutralised copy
+- **WHEN** it is restored
+- **THEN** the restore succeeds and the copy holds the same as the first
+
+### Requirement: A Restored Copy Clears Alert Message Ids And Open Decisions
+
+Before the bot starts after a restore, every recorded id of a message that carried an alert SHALL be cleared so no top comments are sent for it, and every rising offer decision of either platform not yet applied SHALL be closed unapplied. The restore's read-back SHALL fail if any remains.
+
 #### Scenario: A recorded message id in the dump
 
 - **GIVEN** a dump holding alerts with the ids of the messages that carried them
@@ -249,17 +264,6 @@ After a restore, nothing in the copy SHALL cause a message to anyone but the env
 - **WHEN** the restore finishes and the detection pass runs on the copy
 - **THEN** the channel's review in the copy is unchanged, and the decision is closed as not applied
 - **AND** the read-back fails while one remains unapplied
-
-#### Scenario: No collection and no YouTube work
-
-- **WHEN** the restore finishes
-- **THEN** the collector is at zero replicas, no YouTube job exists, and the backup makes no upload
-
-#### Scenario: A second restore
-
-- **GIVEN** a dump taken of an already neutralised copy
-- **WHEN** it is restored
-- **THEN** the restore succeeds and the copy holds the same as the first
 
 ### Requirement: A Restored Copy Names Nobody
 

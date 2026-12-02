@@ -125,13 +125,7 @@ Where an environment collects, every MTProto connection SHALL go through a proxy
 
 ### Requirement: The Deploy Verifies The Exit
 
-Before reporting success, a deploy in an environment that collects SHALL check that the collector logged a proxied route since its last start, or, for a collector this run did not change and whose log no longer holds the line, that its environment names the proxy; and that the address the internet sees through the proxy differs from the one it sees directly. Where a YouTube key is configured, it SHALL check the same of the second proxy, the one the subtitles leave by. In an environment that does not collect, it SHALL check that a connection through the proxy fails. Any check failing SHALL fail the deploy.
-
-#### Scenario: The collector connected directly
-
-- **GIVEN** a collector whose configuration lost the proxy settings
-- **WHEN** the deploy verifies
-- **THEN** it fails, saying the collector connected directly
+Before reporting success in an environment that collects, a deploy SHALL verify that the address seen through the collector's proxy differs from the host's direct address, and SHALL check the same for the subtitles proxy where a YouTube key is configured. In an environment that does not collect, it SHALL verify that connecting through the proxy fails. Any failing check SHALL fail the deploy.
 
 #### Scenario: A proxy that goes out directly
 
@@ -151,6 +145,22 @@ Before reporting success, a deploy in an environment that collects SHALL check t
 - **GIVEN** an environment without a YouTube key
 - **WHEN** the deploy verifies
 - **THEN** it checks the collector's proxy alone
+
+#### Scenario: A closed exit in a test environment
+
+- **GIVEN** an environment that does not collect
+- **WHEN** a connection through the proxy is tried
+- **THEN** it fails, and the deploy passes this check
+
+### Requirement: The Deploy Verifies The Collector's Route
+
+Before reporting success in an environment that collects, a deploy SHALL verify that the collector logged a proxied route since its last start — or, when unchanged and its log has rotated, that its environment names the proxy — and that polls advance outside quiet hours. Any failing check SHALL fail the deploy.
+
+#### Scenario: The collector connected directly
+
+- **GIVEN** a collector whose configuration lost the proxy settings
+- **WHEN** the deploy verifies
+- **THEN** it fails, saying the collector connected directly
 
 #### Scenario: The collector has not connected
 
@@ -175,12 +185,6 @@ Before reporting success, a deploy in an environment that collects SHALL check t
 - **GIVEN** an environment that collects, outside quiet hours, from which they would begin before the wait for a poll ends
 - **WHEN** the deploy verifies
 - **THEN** it does not wait for a poll, and does not fail for the lack of one
-
-#### Scenario: A closed exit in a test environment
-
-- **GIVEN** an environment that does not collect
-- **WHEN** a connection through the proxy is tried
-- **THEN** it fails, and the deploy passes this check
 
 ### Requirement: Nothing Outside The Namespace Reaches Its Services
 
@@ -445,7 +449,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 ### Requirement: Egress Is Denied Unless Named
 
-Every pod's outbound traffic SHALL be denied except what its workload needs. The collector SHALL reach DNS, the database and the proxy, and nothing else. The subtitles job SHALL reach DNS, the database and the second proxy, and nothing else; the second proxy, like the first, SHALL reach the internet. Passes that make no request outside the cluster SHALL reach DNS and the database alone. Of the workloads, only the proxy, the bot, the YouTube collection jobs, the backup and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet; the YouTube scoring and baseline jobs SHALL NOT, and neither SHALL the selection where no key is.
+Every pod's outbound traffic SHALL be denied except what its workload needs. Passes making no external request — including scoring, baselines, and YouTube's rising selection without a key — SHALL reach DNS and the database alone. The collector and the subtitles job SHALL reach only DNS, the database, and their own proxy.
 
 #### Scenario: The collector going direct
 
@@ -474,15 +478,24 @@ Every pod's outbound traffic SHALL be denied except what its workload needs. The
 - **WHEN** a detection or baseline pod, or a YouTube scoring or baseline pod, opens a connection to an address on the internet
 - **THEN** the connection does not leave the namespace
 
-#### Scenario: Short-lived pods that may leave
-
-- **WHEN** an operator's console Job that asked for neither the session nor the backups, or the role's pod reading the address seen directly, connects to a public address
-- **THEN** the connection is accepted, for as long as that pod lasts
-
 #### Scenario: The database
 
 - **WHEN** the database's pod opens a connection anywhere
 - **THEN** the connection does not leave the pod
+
+### Requirement: Only Named Workloads Reach The Internet
+
+Only the proxies, the bot, the YouTube collection jobs, the backup, and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet, along with short-lived operator pods that need external access.
+
+#### Scenario: External workloads
+
+- **WHEN** either proxy, the bot, a YouTube collection job, the backup, or YouTube's rising selection with a key opens a connection to the internet
+- **THEN** the connection is accepted
+
+#### Scenario: Short-lived pods that may leave
+
+- **WHEN** an operator's console Job that asked for neither the session nor the backups, or the role's pod reading the address seen directly, connects to a public address
+- **THEN** the connection is accepted, for as long as that pod lasts
 
 ### Requirement: Operators Reach The Database At A Fixed Address
 
@@ -570,7 +583,7 @@ Applied to a namespace made by the previous deploy path, the role SHALL keep eve
 
 ### Requirement: Writers Stop Before The Database Changes
 
-When a run changes the database's pod or its owner's password, or migrates the schema, it SHALL first suspend the scheduled jobs and wait for running ones to end, then stop the collector and the bot gracefully, and SHALL afterwards put the schedules back as it found them, whatever the outcome. It SHALL wait for each Job until it ends, by itself or at its deadline, and SHALL never kill one. The wait SHALL NOT outlast the first hour of the run's lock, which leaves the lock an hour more for the rest of the run before a second run takes it over: a Job still running then, or still running past its deadline, SHALL stop the run, and the failure SHALL name the Job and say how to stop it by hand. An operator's console Job is not waited for: it sleeps for hours, whether or not a command is running in it.
+When a deploy changes the database pod, its owner's password or the schema, it SHALL first suspend scheduled jobs, wait for running jobs to end, and gracefully stop the collector and bot, restoring the schedules afterwards regardless of outcome. If nothing about the database changes, neither the database nor unrelated workloads SHALL stop.
 
 #### Scenario: The database's template changes
 
@@ -578,18 +591,6 @@ When a run changes the database's pod or its owner's password, or migrates the s
 - **WHEN** the database's pod is replaced
 - **THEN** that Job had ended by itself, and no Job of the namespace is running but an operator's console
 - **AND** no collector or bot pod exists
-
-#### Scenario: A job that outlives the lock's hour
-
-- **GIVEN** a Job still running an hour after the run took its lock, whatever its deadline
-- **WHEN** the run has waited that hour
-- **THEN** it fails naming the Job and how to stop it by hand
-
-#### Scenario: A job past its deadline
-
-- **GIVEN** a Job still running once its deadline has passed
-- **WHEN** the run has waited as long as the deadline lets it
-- **THEN** it fails naming the Job and how to stop it by hand
 
 #### Scenario: Nothing about the database changes
 
@@ -608,6 +609,28 @@ When a run changes the database's pod or its owner's password, or migrates the s
 - **GIVEN** the collector scaled to zero by an operator, in an environment that collects
 - **WHEN** the role runs
 - **THEN** it fails before changing anything, saying so and how to start it
+
+### Requirement: Waiting For Running Jobs Never Kills Them And Respects The Lock
+
+While draining writers, the deploy SHALL wait for each non-console Job until it ends by itself or at its deadline, never killing it. The wait SHALL NOT outlast the first hour of the run's lock; any job still running then or past its deadline SHALL fail the run, naming the Job and how to stop it by hand. An operator's console Job SHALL NOT be waited for.
+
+#### Scenario: A job that outlives the lock's hour
+
+- **GIVEN** a Job still running an hour after the run took its lock, whatever its deadline
+- **WHEN** the run has waited that hour
+- **THEN** it fails naming the Job and how to stop it by hand
+
+#### Scenario: A job past its deadline
+
+- **GIVEN** a Job still running once its deadline has passed
+- **WHEN** the run has waited as long as the deadline lets it
+- **THEN** it fails naming the Job and how to stop it by hand
+
+#### Scenario: An operator's console job
+
+- **GIVEN** an operator's console Job running when a deploy changes the database
+- **WHEN** the deploy waits for running jobs to end
+- **THEN** it does not wait for the console Job and proceeds
 
 ### Requirement: A Deploy Never Replaces Data
 
@@ -846,7 +869,7 @@ Every run of the detection job SHALL apply the decisions taken on the rising off
 
 ### Requirement: YouTube's Rising Selection Runs In Every Environment
 
-The daily selection of YouTube's rising channels SHALL be scheduled wherever the role runs, whether or not the environment collects, every day at 11:00 Moscow time, beside Telegram's. A run missed while the host was down SHALL start when it is back, within the day. Where no YouTube key is configured, its pod SHALL reach the database alone and hold no secret but the database's URL: the selection ranks from what is stored. Where a key is configured, its pod SHALL also hold the key and reach the internet, for the one call that buys the offered channels' payloads — the cards are titled the day they are sent — and no other secret.
+The daily selection of YouTube's rising channels SHALL be scheduled wherever the role runs, whether or not the environment collects, every day at 11:00 Moscow time. A run missed while the host was down SHALL start when it is back, within the day.
 
 #### Scenario: A test environment
 
@@ -864,6 +887,10 @@ The daily selection of YouTube's rising channels SHALL be scheduled wherever the
 - **GIVEN** a host that was down from 10:00 to 15:00
 - **WHEN** it is back
 - **THEN** the missed run starts, and computes that day's selection
+
+### Requirement: YouTube's Rising Selection Holds Only What Its Mode Needs
+
+Where no YouTube key is configured, the rising selection pod SHALL reach the database alone and hold only the database's URL. Where a key is configured, it SHALL also hold the key and reach the internet to buy offered channels' payloads, and hold no other secret.
 
 #### Scenario: What the pod holds without a key
 

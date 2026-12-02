@@ -190,13 +190,17 @@ A send that Telegram refuses for a YouTube topic SHALL count as a failed attempt
 
 ### Requirement: Each Topic Closes Its Day In A Summary
 
-Each topic SHALL be sent, once per day, a summary of the alerts sent directly to it in the day that has just ended, exactly as Telegram's destination is: the period from its quiet window's end to the next start, due as the window begins, silent on a day nothing was sent directly, counting towards no cap, recorded in the database as sent. It SHALL cover only that topic's route. Each entry SHALL be one alert, ordered by the video's publication time, carrying the headline its alert used, then the video and its channel with the video's clock time, then the link to the video. The message SHALL name the day it covers, show no preview of any link in it, and go in parts rather than exceed the message limit.
+Each topic SHALL receive, once per day as its quiet window begins, a summary of the alerts sent directly to that topic's route in the day just ended (from the quiet window's end to the next start), silent if none was sent, counting towards no cap and recorded in the database as sent.
 
 #### Scenario: Only the topic's own route
 
 - **GIVEN** a day in which English received three alerts directly and Russian one
 - **WHEN** the topics' summaries are sent
 - **THEN** the English topic's summary holds three entries and the Russian topic's one
+
+### Requirement: A Topic's Daily Summary Lists Videos By Publication Time
+
+Each entry of a topic's daily summary SHALL be one alert ordered by the video's publication time, carrying the alert's headline, the video and its channel with the video's clock time, and the link to the video. The message SHALL name the day it covers, show no link preview, and go in parts within the message limit.
 
 #### Scenario: An entry names the video and its channel
 

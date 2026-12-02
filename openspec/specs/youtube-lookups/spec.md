@@ -215,7 +215,7 @@ The system SHALL provide `itgraph yt mention-lookup`, finding the channel behind
 
 ### Requirement: The Scheduled Lookup Pass
 
-The system SHALL provide `itgraph yt rising-lookups`, running both lookup passes unattended — `tg-lookup`'s, then `mention-lookup`'s — each as its own command runs it, and each stopped after the number of requests its setting gives: `youtube_tg_lookup_daily_requests` and `youtube_mention_lookup_daily_requests`, ten each by default. Each run SHALL be recorded with its moments, its counts and how it ended, an empty run included, and SHALL run daily wherever an API key is configured, a run missed while the host was off starting when it is back.
+The system SHALL provide `itgraph yt rising-lookups` to run `tg-lookup` then `mention-lookup` unattended as each command runs, capped at `youtube_tg_lookup_daily_requests` and `youtube_mention_lookup_daily_requests` requests (10 each by default). Each run, empty ones included, SHALL record its moments, counts and how it ended, and SHALL run daily where an API key is configured, starting a missed run when the host is back.
 
 #### Scenario: Both passes run bounded
 

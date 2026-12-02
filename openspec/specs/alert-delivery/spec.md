@@ -182,37 +182,22 @@ The system SHALL send each alert to the destination configured for it: a topic o
 
 ### Requirement: The Bot Cannot Write Collection State
 
-The system SHALL confine the bot's writes to the delivery state of the alert queues — the id of the message that carried an alert and the moment its top comments were sent included — of both platforms' weekly lists and their second wind entries, of both platforms' rising offers, of the daily summaries' markers, and to an offer's decision. The bot MUST NOT modify the channel inventory of either platform, the raw layer, the comments read of either platform, metric snapshots, derived edges, collection progress, YouTube's stored data, what an alert is about and the score that raised it, what a weekly list holds, or which channel an offer is and what it was offered with, and this SHALL be enforced by the database's own permissions rather than by convention.
+Enforced by database permissions rather than convention, the bot MUST NOT modify either platform's channel inventory, raw layer, comments, snapshots, derived edges, collection progress, or YouTube data, nor alter alert definitions, weekly list contents, second wind entries, or rising offer identities, nor apply offer decisions.
 
 #### Scenario: The bot's credentials cannot write collection tables
 
 - **WHEN** the bot attempts to write to the inventory of either platform, the raw layer, the comments read of either platform, the snapshots, the derived edges, or YouTube's payloads and readings
 - **THEN** the database refuses it
 
-#### Scenario: The bot can record what it is for
-
-- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded, and records the message that carried it and the moment its top comments were sent
-- **THEN** the write succeeds
-
 #### Scenario: The bot cannot write a comment
 
 - **WHEN** the bot attempts to write to the comments read of either platform or to their schedule
 - **THEN** the database refuses it
 
-#### Scenario: The bot records a day as summarized
-
-- **WHEN** the bot records that a destination's daily summary of a day has been sent
-- **THEN** the write succeeds, and the day and the destination alone are written
-
 #### Scenario: The bot cannot raise or rewrite a YouTube alert
 
 - **WHEN** the bot attempts to insert a YouTube alert, or to change the video, the reading, the kind or the score of one
 - **THEN** the database refuses it
-
-#### Scenario: The bot records a list's delivery
-
-- **WHEN** the bot marks a weekly list of either platform, its entries or its second wind entries delivered, or counts a failed attempt on a list
-- **THEN** the write succeeds
 
 #### Scenario: The bot cannot write a list
 
@@ -224,15 +209,34 @@ The system SHALL confine the bot's writes to the delivery state of the alert que
 - **WHEN** the bot attempts to insert a second wind entry of either platform, or to change its rank, channel, post or video, readings, acceleration or share
 - **THEN** the database refuses it
 
-#### Scenario: The bot records an offer's delivery and its decision
-
-- **WHEN** the bot marks a rising offer of either platform delivered, counts a failed attempt on it, or records its decision, kind, language or reason and when it was decided
-- **THEN** the write succeeds
-
 #### Scenario: The bot cannot write an offer or apply a decision
 
 - **WHEN** the bot attempts to insert a rising offer of either platform or a day's selection, to change an offer's channel, rank or numbers, to mark a decision applied, or to change a channel's status, kind, language or reason in either inventory
 - **THEN** the database refuses it
+
+### Requirement: The Bot Writes Only Delivery State And Offer Decisions
+
+The system SHALL confine the bot's database writes to delivery state — for alerts (including carrying message id and top-comments timestamp), both platforms' weekly lists, second wind entries, rising offers, and daily summary markers — and to recording a rising offer's decision.
+
+#### Scenario: The bot can record what it is for
+
+- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded, and records the message that carried it and the moment its top comments were sent
+- **THEN** the write succeeds
+
+#### Scenario: The bot records a day as summarized
+
+- **WHEN** the bot records that a destination's daily summary of a day has been sent
+- **THEN** the write succeeds, and the day and the destination alone are written
+
+#### Scenario: The bot records a list's delivery
+
+- **WHEN** the bot marks a weekly list of either platform, its entries or its second wind entries delivered, or counts a failed attempt on a list
+- **THEN** the write succeeds
+
+#### Scenario: The bot records an offer's delivery and its decision
+
+- **WHEN** the bot marks a rising offer of either platform delivered, counts a failed attempt on it, or records its decision, kind, language or reason and when it was decided
+- **THEN** the write succeeds
 
 ### Requirement: The Bot Holds No Telegram Session
 
@@ -453,7 +457,7 @@ An alert's message SHALL carry no buttons. Feedback was asked of every alert fro
 
 ### Requirement: A Daily Summary Closes The Day
 
-Each destination SHALL be sent, once per day, a summary of the alerts it was sent directly in the day that has just ended: the period from its quiet window's end to the next start, in the destination's own zone. The summary SHALL be due as the quiet window begins, and a day with no directly delivered alert SHALL close in silence. An alert held for the digest SHALL NOT be repeated in a daily summary, and neither shall a rising offer or a weekly list, which are not alerts. The daily summary SHALL count towards no destination's cap, and which day a destination has already been sent SHALL be kept in the database, so that a restart does not send a day's summary twice.
+Each destination SHALL receive, once per day as its quiet window begins, a summary of the alerts sent directly in the day just ended (from the quiet window's end to the next start in the destination's zone); a day with no direct alerts SHALL close in silence. Held alerts, rising offers and weekly lists SHALL NOT be included.
 
 #### Scenario: The day is the quiet window's complement
 
@@ -473,6 +477,16 @@ Each destination SHALL be sent, once per day, a summary of the alerts it was sen
 - **WHEN** the quiet window begins
 - **THEN** no summary is sent
 
+#### Scenario: Quiet hours switched off
+
+- **GIVEN** a destination whose quiet window is empty: its start and end are the same hour
+- **WHEN** a day ends
+- **THEN** no daily summary is sent, since no day is defined
+
+### Requirement: A Daily Summary Counts Nowhere And Sends Once
+
+A daily summary SHALL count towards no destination's direct cap. The database SHALL record which day each destination has already been sent, so that a restart never sends a day's summary twice while missed summaries still catch up.
+
 #### Scenario: The bot was down at the window's start
 
 - **GIVEN** a day whose summary is due, and a bot that starts again at 09:00
@@ -491,15 +505,9 @@ Each destination SHALL be sent, once per day, a summary of the alerts it was sen
 - **WHEN** its daily summary is sent
 - **THEN** the cap's count is unchanged, and no alert is held because of the summary
 
-#### Scenario: Quiet hours switched off
-
-- **GIVEN** a destination whose quiet window is empty: its start and end are the same hour
-- **WHEN** a day ends
-- **THEN** no daily summary is sent, since no day is defined
-
 ### Requirement: A Daily Summary Reads As The Day's Record
 
-Each entry of a daily summary SHALL be one directly delivered alert, ordered by the publication time of the post it is about. An entry SHALL carry the headline its alert used — the metric and how far past normal the post went, a comment alert its count and what the channel's posts usually have, a cascade its families — then the channel and the post's clock time in the destination's zone, then the link to the post, where the channel has one, and nothing else. The message SHALL name the day it covers, show no link preview, and not exceed the message limit; a longer one SHALL go in parts, each entry whole in one part, as the digest does.
+Each entry of a daily summary SHALL be one directly delivered alert, ordered by its post's publication time. An entry SHALL show the alert's headline, the channel, the post's clock time in the destination's zone, and the post's link where the channel has one, and nothing else.
 
 #### Scenario: A views entry
 
@@ -530,6 +538,10 @@ Each entry of a daily summary SHALL be one directly delivered alert, ordered by 
 - **GIVEN** a post published at 09:00 whose alert was sent at 15:00, and a post published at 12:00 whose alert was sent at 12:30
 - **WHEN** the day's summary is sent
 - **THEN** the 09:00 post's entry comes first
+
+### Requirement: A Daily Summary Names Its Day And Splits In Whole Parts
+
+A daily summary SHALL name the day it covers, show no link preview, and fit within Telegram's message limit. If longer than one message, it SHALL be sent in parts, each keeping every entry whole.
 
 #### Scenario: No preview
 

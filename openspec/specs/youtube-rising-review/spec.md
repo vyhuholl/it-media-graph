@@ -35,7 +35,23 @@ The system SHALL select, once a day, the highest-ranked rising channels that wer
 
 ### Requirement: An Offered Channel Becomes A Candidate Record
 
-The selection SHALL create, for each channel it offers, a record with status `candidate`, unreviewed, if the inventory holds none. The record SHALL carry the discovery source of its strongest evidence, a tie going `telegram`, then `mention`, then `featured`. Where a YouTube key is configured, the selection SHALL buy the offered channels' payloads with one `channels.list` call, stored in the same transaction as the day and before any offer can be claimed, so a card is titled the day it is sent; where no key is configured — the test environment's selection — it SHALL make no request, and the records are created without API data.
+The selection SHALL create, for each channel it offers that the inventory does not already hold, an unreviewed `candidate` record carrying the discovery source of its strongest evidence, breaking ties `telegram`, then `mention`, then `featured`.
+
+#### Scenario: A channel that gained a record another way
+
+- **GIVEN** a ranked channel added with `itgraph yt add` after the ranking was worked out
+- **WHEN** the day's selection is computed
+- **THEN** it is not offered, and no second record is created
+
+#### Scenario: A candidate record carries its strongest discovery source
+
+- **GIVEN** a link offer of a channel no record holds, with equal evidence from `telegram` and `mention`
+- **WHEN** the day's selection is stored
+- **THEN** an unreviewed `candidate` record exists for it with `telegram` as its discovery source
+
+### Requirement: Offered Channels' Payloads Are Bought With The Selection
+
+Where a YouTube key is configured, the selection SHALL fetch the offered channels' payloads in one `channels.list` call and store them in the day's transaction before any offer can be claimed, so cards carry titles that day. Where no key is configured, it SHALL make no request and leave the records without API data.
 
 #### Scenario: A record without data
 
@@ -56,12 +72,6 @@ The selection SHALL create, for each channel it offers, a record with status `ca
 - **GIVEN** an environment with a key, and the buy call refused by YouTube or the ledger
 - **WHEN** the day's selection is stored
 - **THEN** the day and its candidate records are stored as ever, and the cards link by id until the refresh fetches the payloads
-
-#### Scenario: A channel that gained a record another way
-
-- **GIVEN** a ranked channel added with `itgraph yt add` after the ranking was worked out
-- **WHEN** the day's selection is computed
-- **THEN** it is not offered, and no second record is created
 
 #### Scenario: The payload arrives with the refresh
 
@@ -97,7 +107,7 @@ Computing a day's selection SHALL rank from what is stored alone: the ranking it
 
 ### Requirement: An Offer Is A Card In The Topic Of Its Language
 
-The bot SHALL send each offer as one message to the YouTube chat, to the topic of its payload's `defaultLanguage` when that is `en` or `ru`, and otherwise to the English topic, the card marking the language unknown or other than these two. The card SHALL link the channel — by its handle when a stored payload carries one, by its id otherwise — and show its title when a stored payload holds one, and name the families that referred to it in the window and before it, and the first reference in the window. Everything from a channel SHALL be escaped, and the link preview SHALL be forced to what the card links first.
+The bot SHALL send each offer as one message to the YouTube chat, into the topic matching its payload's `defaultLanguage` when `en` or `ru`, and otherwise into the English topic with the card noting the language is unknown or neither.
 
 #### Scenario: An offer of a known language
 
@@ -110,6 +120,16 @@ The bot SHALL send each offer as one message to the YouTube chat, to the topic o
 - **GIVEN** an offer with no stored payload
 - **WHEN** the bot sends it
 - **THEN** the card goes to the English topic, links the channel by its id, shows no title, and marks the language unknown
+
+### Requirement: An Offer Card Shows The Channel And Its Evidence
+
+Each offer card SHALL link the channel (by handle if a stored payload has one, else by id), show its stored title if any, and state the families referencing it in the window and before it plus the first reference in the window. Channel text SHALL be escaped, and the link preview forced to the first link.
+
+#### Scenario: A card with a stored payload
+
+- **GIVEN** an offer whose stored payload holds a title and a handle
+- **WHEN** the bot sends it
+- **THEN** the card links the channel by its handle, shows its title and evidence, and forces the link preview to that first link
 
 #### Scenario: A title that looks like markup
 

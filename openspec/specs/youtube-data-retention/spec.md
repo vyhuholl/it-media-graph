@@ -56,7 +56,7 @@ The system SHALL run the refresh daily on the collection host without an operato
 
 ### Requirement: Nothing Is Removed By Age
 
-The system SHALL NOT remove YouTube data because of its age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, the walk's records, and video embeddings stay until YouTube stops returning the object or the operator removes them. An answer that decides what to ask YouTube next — a lookup, a featured reading, a search run and its results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); an older one is kept unread and replaced when asked again.
+YouTube data SHALL NOT be removed by age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, walk records and video embeddings stay until YouTube stops returning the object or the operator removes them. Answers guiding next requests — lookups, featured readings, search runs and results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); older ones stay unread until replaced.
 
 #### Scenario: An old payload is kept
 
@@ -398,7 +398,7 @@ Every run of `itgraph yt refresh` SHALL record when it started and ended, how it
 
 ### Requirement: Data From YouTube Is Stored Once
 
-The system SHALL store data read from the API in one place: a channel's and a video's as its latest payload, a reading's counters as that reading, a video's comment threads as their rows, a comment reading's counts as that reading, a video's subtitle tracks as their rows of lines, the channel behind a linked video, handle or legacy name as its lookup, a seed's featured channels as its featured readings, and a search's channels as its results. A title, handle, description or statistic MUST NOT be copied into another table, column or log record. What is worked out from a video's data SHALL be stored and removed with its payload.
+Data read from YouTube SHALL be stored in one place per kind, and a title, handle, description or statistic MUST NOT be copied into another table, column or log record. Channel and video payloads SHALL replace earlier payloads; readings, comment readings, comment threads, subtitles, lookups, featured readings and search results SHALL hold only their own fields.
 
 #### Scenario: The title lives in the payload alone
 
@@ -411,12 +411,6 @@ The system SHALL store data read from the API in one place: a channel's and a vi
 - **WHEN** a channel's payload is fetched again
 - **THEN** the stored payload is replaced, not added to
 - **AND** its fetch time becomes the time of the new fetch
-
-#### Scenario: Removing a video removes everything about it
-
-- **GIVEN** a tracked video with readings
-- **WHEN** its payload is removed
-- **THEN** its title, its readings, its schedule and the record of how it was found are gone with it
 
 #### Scenario: A reading holds counters only
 
@@ -464,3 +458,13 @@ The system SHALL store data read from the API in one place: a channel's and a vi
 - **GIVEN** a search run with results
 - **WHEN** the run is removed
 - **THEN** nothing in the database says which channels it returned
+
+### Requirement: Derived Video Data Lives With Its Payload
+
+What is worked out from a video's data SHALL be stored and removed with its payload.
+
+#### Scenario: Removing a video removes everything about it
+
+- **GIVEN** a tracked video with readings
+- **WHEN** its payload is removed
+- **THEN** its title, its readings, its schedule and the record of how it was found are gone with it

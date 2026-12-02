@@ -45,7 +45,7 @@ A video SHALL be read the first time by the first run after it is `youtube_subti
 
 ### Requirement: A Video Is Checked At Its Second Age
 
-A video SHALL be read a second time by the first run after it is `youtube_subtitles_second_age_days` old, 28 by default, and never again. That reading SHALL fill a track the rule asks for and the video lacks, and SHALL replace a stored track only with one of a better kind — written by hand over any other, the original's generated over an English dub's captions, a dub's captions over a translation; otherwise the stored track and its time SHALL stay as they were. A reading taken at or past the second age SHALL count for both.
+A video SHALL be read a second time by the first run past `youtube_subtitles_second_age_days` (28 by default), and never again. That reading SHALL fill a track the rule asks for and it lacks, and SHALL replace a stored one only with a better kind — written by hand, then the original's generated, then an English dub's captions, then a translation; otherwise the track and time SHALL stay as they were. A reading at or past the second age SHALL count for both.
 
 #### Scenario: A track by hand appears
 

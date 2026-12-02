@@ -167,7 +167,7 @@ The system SHALL compute a channel's next sample from the current age of its pos
 
 ### Requirement: Polling Is Sequential And Paced
 
-The system SHALL poll one channel at a time, with a gap before each request, and MUST NOT issue concurrent requests to Telegram. When no channel is due, the loop MAY ask for one page of a new seed's history instead of waiting (message-backfill, "A Walk Yields To Due Polls"); that page is a request like any other here, sequential and preceded by a gap. When there is no page either, the loop MAY read the comments of one thread that is due (top-comments, "Telegram Comments Are Read When No Channel Is Due"), on the same terms.
+The system SHALL poll one channel at a time, with a gap before each request, and MUST NOT issue concurrent requests to Telegram. When no channel is due, the loop MAY ask for one page of a new seed's history instead of waiting (message-backfill, "A Walk Yields To Due Polls"), or, when no page awaits, read one thread's due comments (top-comments, "Telegram Comments Are Read When No Channel Is Due"), each sequential and preceded by the same gap.
 
 #### Scenario: Channels are polled one at a time
 

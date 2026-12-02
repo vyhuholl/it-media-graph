@@ -7,7 +7,7 @@ Which YouTube channels are rising: the link ranking — channels newly cited, re
 
 ### Requirement: What Counts As Evidence
 
-The system SHALL take the evidence for a channel from three sources, each naming a channel by its own rules: a Telegram seed's post linking it, as `youtube-telegram-links` reads links; a YouTube seed's video referencing it in title or description, as `youtube-mention-candidates` reads references, a featured list naming it alone not counting here; and a YouTube seed newly featuring it in its channel sections. A reference that awaits a lookup SHALL be counted and name no channel; one looked up as not found SHALL be counted as not found.
+The system SHALL take evidence for a channel from three sources: a Telegram seed's post linking it (`youtube-telegram-links`), a YouTube seed's video referencing it in title or description (`youtube-mention-candidates`, a featured list alone not counting), and a YouTube seed newly featuring it in its channel sections. A reference awaiting lookup SHALL be counted and name no channel; one looked up as not found SHALL be counted as not found.
 
 #### Scenario: All three sources name one channel
 
