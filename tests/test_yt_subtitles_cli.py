@@ -14,7 +14,7 @@ import httpx
 import pytest
 from conftest import FIXTURES
 from sqlalchemy import func, select
-from subtitles_seed import LINES, NOW, seed_channel, seed_video
+from subtitles_seed import LINES, NOW, due_video, seed_channel, seed_video
 from test_yt_subtitles_pass import (
     FakeEngine,
     bot_check,
@@ -36,7 +36,7 @@ from itgraph.db.models import (
     YtSubtitleRunOutcome,
 )
 from itgraph.db.session import Database
-from itgraph.db.yt_subtitles import DueVideo, record_reading, record_run
+from itgraph.db.yt_subtitles import record_reading, record_run
 from itgraph.yt import subtitles
 from itgraph.yt.subtitles import BOT_CHECK
 
@@ -92,9 +92,7 @@ async def _seed(
             async with database.session() as session:
                 await record_reading(
                     session,
-                    video=DueVideo(
-                        video_id=video, reference=PUBLISHED, stage=1
-                    ),
+                    video=due_video(video, PUBLISHED),
                     outcome=outcome,
                     at=NOW,
                     reason=(

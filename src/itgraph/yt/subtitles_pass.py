@@ -8,8 +8,9 @@ things stop it before the list is done, each saying why:
   due;
 - a failure that is not YouTube's answer — failed, the video still due,
   and nothing marked by it;
-- YouTube's bot check, a 429 or a 403 — halted, and no later run makes a
-  request until ``itgraph yt subtitles --resume``.
+- a halt — YouTube's bot check, a 429 or a 403, or videos in a row that
+  YouTube would not serve, each of another channel — halted, and no later
+  run makes a request until ``itgraph yt subtitles --resume``.
 
 While a run is halted and not resumed, every run records itself as
 halted having made no request, and ends well: the schedule raises
@@ -45,17 +46,17 @@ from itgraph.db.yt_subtitles import (
     record_run,
     store_track,
     stored_kind,
-    take_back,
 )
 from itgraph.yt import subtitles
 from itgraph.yt.backfill import Clock
 from itgraph.yt.client import Sleep
 from itgraph.yt.subtitles import (
-    BotCheck,
     Failure,
+    Halt,
     Line,
     NoRoute,
     Refusal,
+    RefusedChannels,
     Spent,
     SubtitlesError,
 )
@@ -64,10 +65,10 @@ __all__ = ["SubtitlesSummary", "run_subtitles"]
 
 logger = logging.getLogger(__name__)
 
-# Refusals in a row that end a run: a refusal is rare, and a row of them
-# says the route or the page has changed rather than that many videos in
-# a row are private.
-REFUSALS_IN_A_ROW = 3
+# Channels among the videos refused in a row that halt the pass: what
+# YouTube refuses whatever the channel is the route or the page that has
+# changed, while a channel's own videos it refuses by content.
+REFUSING_CHANNELS = 3
 
 # How much of an error is kept with a run.
 ERROR_CHARS = 200
@@ -140,8 +141,13 @@ async def _day_left(database: Database, *, now: datetime) -> int:
 
 
 async def _day_spent(database: Database, *, now: datetime, read: int) -> bool:
-    """Whether the day's ceiling is reached, read afresh as the run goes."""
-    return await _day_left(database, now=now) <= read
+    """Whether the day's ceiling is reached, read afresh as the run goes.
+
+    The day's count already holds the videos this run has read, so they
+    are added back before it is compared: the run ends when what the day
+    had is spent, not half of it.
+    """
+    return await _day_left(database, now=now) + read <= 0
 
 
 async def _read_video(
@@ -159,8 +165,10 @@ async def _read_video(
     A refusal is recorded and returned. Everything else the engine or
     the track's request ended with is raised for the run to answer.
     """
-    tracks = await asyncio.to_thread(subtitles.extract, engine, video.video_id)
-    chosen = subtitles.choose(tracks)
+    listing = await asyncio.to_thread(
+        subtitles.extract, engine, video.video_id
+    )
+    chosen = subtitles.choose(listing, channel_language=video.channel_language)
     lines: list[Line] = []
     if chosen is not None:
         # The gap before the track, as before every other request.
@@ -273,27 +281,21 @@ async def _one_run(
                 raise
             summary.read += 1
             _count(summary, outcome)
-            if outcome is YtSubtitleReading.UNREADABLE:
-                refusals.append(video)
-                if len(refusals) >= REFUSALS_IN_A_ROW:
-                    await _take_back(database, refusals, clock())
-                    raise Failure(
-                        f"{REFUSALS_IN_A_ROW} videos in a row would not be "
-                        "served: the route or the page has changed"
-                    )
-            else:
+            if outcome is not YtSubtitleReading.UNREADABLE:
                 refusals.clear()
+            else:
+                # Each stays recorded with YouTube's reason, so that a
+                # resumed run moves past it.
+                refusals.append(video)
+                channels = {refused.channel_id for refused in refusals}
+                if len(channels) >= REFUSING_CHANNELS:
+                    raise RefusedChannels(
+                        [refused.video_id for refused in refusals],
+                        REFUSING_CHANNELS,
+                    )
     finally:
         await client.aclose()
         engine.close()
-
-
-async def _take_back(
-    database: Database, videos: Sequence[DueVideo], at: datetime
-) -> None:
-    async with database.session() as session:
-        for video in videos:
-            await take_back(session, video=video, at=at)
 
 
 async def run_subtitles(
@@ -321,7 +323,7 @@ async def run_subtitles(
         )
     except NoRoute:
         raise
-    except BotCheck as error:
+    except Halt as error:
         summary.outcome = YtSubtitleRunOutcome.HALTED
         summary.error = subtitles.scrub(str(error))[:ERROR_CHARS]
     except SubtitlesError as error:

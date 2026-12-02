@@ -1,0 +1,89 @@
+{
+  "http_headers": {
+    "User-Agent": "invented-agent/1.0"
+  },
+  "formats": [
+    {
+      "format_id": "fakeaudio-ar",
+      "language": "ar",
+      "language_preference": -1,
+      "format_note": "Arabic (auto-dubbed)"
+    },
+    {
+      "format_id": "fakeaudio-en",
+      "language": "en-US",
+      "language_preference": 10,
+      "format_note": "English (original) (default)"
+    },
+    {
+      "format_id": "fakevideo",
+      "language": null,
+      "language_preference": -1,
+      "format_note": "360p"
+    }
+  ],
+  "subtitles": {
+    "live_chat": [
+      {
+        "url": "https://www.youtube.com/watch?v=fakevideo00&bpctr=9999999999&has_verified=1",
+        "video_id": "fakevideo00",
+        "ext": "json",
+        "protocol": "youtube_live_chat_replay"
+      }
+    ]
+  },
+  "automatic_captions": {
+    "af": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=ar&kind=asr&tlang=af&fmt=json3",
+        "name": "Afrikaans"
+      }
+    ],
+    "ar-orig": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=ar&kind=asr&variant=timing-optimized&fmt=json3",
+        "name": "Arabic (Original)"
+      }
+    ],
+    "ar": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=ar&kind=asr&variant=timing-optimized&fmt=json3",
+        "name": "Arabic"
+      }
+    ],
+    "bn": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=ar&kind=asr&tlang=bn&fmt=json3",
+        "name": "Bangla"
+      },
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=bn&kind=asr&variant=timing-optimized&fmt=json3",
+        "name": "Bangla"
+      }
+    ],
+    "en": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=ar&kind=asr&tlang=en&fmt=json3",
+        "name": "English"
+      },
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=en&kind=asr&variant=gemini&fmt=json3",
+        "name": "English"
+      }
+    ],
+    "en-orig": [
+      {
+        "ext": "json3",
+        "url": "https://www.youtube.com/api/timedtext?v=fakevideo00&lang=en&kind=asr&variant=gemini&fmt=json3",
+        "name": "English (Original)"
+      }
+    ]
+  }
+}

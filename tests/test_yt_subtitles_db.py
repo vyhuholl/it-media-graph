@@ -13,23 +13,24 @@ from subtitles_seed import (
     CHANNEL,
     LINES,
     NOW,
+    due_video,
     duration,
     reading,
     seed_channel,
     seed_video,
     track,
 )
-from ytfakes import video_id
+from ytfakes import channel_id, video_id
 
 from itgraph.config import settings
 from itgraph.db.models import (
+    YtLang,
     YtSubtitleKind,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import (
-    DueVideo,
     asked_in_last_day,
     bytes_in_last_month,
     due_videos,
@@ -42,7 +43,6 @@ from itgraph.db.yt_subtitles import (
     skip,
     store_track,
     stored_kind,
-    take_back,
 )
 
 HOUR = timedelta(hours=1)
@@ -74,7 +74,7 @@ async def _first(
     async with database.session() as session:
         await record_reading(
             session,
-            video=DueVideo(video_id=video, reference=at - 3 * DAY, stage=1),
+            video=due_video(video, at - 3 * DAY),
             outcome=outcome,
             at=at,
         )
@@ -138,7 +138,7 @@ async def test_a_video_unreadable_at_its_first_reading_is_never_due_again(
     async with database.session() as session:
         await record_reading(
             session,
-            video=DueVideo(video_id=video, reference=NOW - 40 * DAY, stage=1),
+            video=due_video(video, NOW - 40 * DAY),
             outcome=YtSubtitleReading.UNREADABLE,
             at=NOW - 30 * DAY,
             reason="Private video",
@@ -155,7 +155,7 @@ async def test_a_video_read_twice_is_never_due_again(
     async with database.session() as session:
         await record_reading(
             session,
-            video=DueVideo(video_id=video, reference=NOW - 60 * DAY, stage=1),
+            video=due_video(video, NOW - 60 * DAY),
             outcome=YtSubtitleReading.FOUND,
             at=NOW - 50 * DAY,
         )
@@ -231,6 +231,55 @@ async def test_one_that_failed_is_read_after_those_that_have_not(
         await record_failure(session, video_id=failed, at=NOW - HOUR)
 
     assert await _due(database) == [video_id(3), video_id(2), video_id(1)]
+
+
+async def test_inside_the_horizon_before_the_backfill_s(
+    database: Database, schedule: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new video, however short, is read before the stock's longest while
+    the backfill runs: the horizon comes before the length."""
+    await seed_channel(database)
+    new = await seed_video(database, 1, published=NOW - 10 * DAY, minutes=10)
+    old = await seed_video(
+        database, 2, published=NOW - 2 * 365 * DAY, minutes=5 * 60
+    )
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+
+    assert await _due(database) == [new, old]
+
+
+async def test_inside_the_horizon_one_that_failed_still_comes_first(
+    database: Database, schedule: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The horizon is the first key: a video of the loop's own that has
+    failed is read before the backfill's that has not."""
+    await seed_channel(database)
+    failed = await seed_video(
+        database, 1, published=NOW - 10 * DAY, minutes=10
+    )
+    old = await seed_video(
+        database, 2, published=NOW - 400 * DAY, minutes=5 * 60
+    )
+    async with database.session() as session:
+        await record_failure(session, video_id=failed, at=NOW - HOUR)
+        await session.commit()
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+
+    assert await _due(database) == [failed, old]
+
+
+async def test_a_due_video_carries_its_channel_and_its_language(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database, number=2, lang=YtLang.RU)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY, channel=2)
+
+    async with database.session() as session:
+        _, due = await due_videos(session, now=NOW, limit=10)
+
+    assert due[0].video_id == video
+    assert due[0].channel_id == channel_id(2)
+    assert due[0].channel_language is YtLang.RU
 
 
 async def test_how_many_are_due_and_the_first_of_them(
@@ -319,7 +368,7 @@ async def test_a_reading_at_or_past_the_second_age_counts_for_both(
     async with database.session() as session:
         await record_reading(
             session,
-            video=DueVideo(video_id=video, reference=NOW - 40 * DAY, stage=1),
+            video=due_video(video, NOW - 40 * DAY),
             outcome=YtSubtitleReading.FOUND,
             at=NOW - HOUR,
         )
@@ -340,7 +389,7 @@ async def test_a_refusal_writes_its_reason_and_the_moment_asked(
     async with database.session() as session:
         await record_reading(
             session,
-            video=DueVideo(video_id=video, reference=NOW - 10 * DAY, stage=1),
+            video=due_video(video, NOW - 10 * DAY),
             outcome=YtSubtitleReading.UNREADABLE,
             at=NOW - HOUR,
             reason="Private video",
@@ -390,7 +439,7 @@ async def test_a_track_is_stored_and_replaced_only_when_told(
     assert stored.fetched_at == NOW + HOUR
 
 
-# --- failures, skips, taking back --------------------------------------------
+# --- failures and skips ------------------------------------------------------
 
 
 async def test_a_failure_counts_and_leaves_the_video_due(
@@ -409,38 +458,6 @@ async def test_a_failure_counts_and_leaves_the_video_due(
     assert row.first_read_at is None
     assert row.last_attempt_at == NOW - HOUR
     assert await _due(database) == [video]
-
-
-async def test_a_reading_is_taken_back(
-    database: Database, schedule: None
-) -> None:
-    await seed_channel(database)
-    first = await seed_video(database, 1, published=NOW - 10 * DAY)
-    late = await seed_video(database, 2, published=NOW - 40 * DAY)
-    for video, published in ((first, NOW - 10 * DAY), (late, NOW - 40 * DAY)):
-        async with database.session() as session:
-            await record_reading(
-                session,
-                video=DueVideo(video_id=video, reference=published, stage=1),
-                outcome=YtSubtitleReading.UNREADABLE,
-                at=NOW,
-                reason="Private video",
-            )
-            await take_back(
-                session,
-                video=DueVideo(video_id=video, reference=published, stage=1),
-                at=NOW,
-            )
-            await session.commit()
-
-    for video in (first, late):
-        row = await reading(database, video)
-        assert row is not None
-        assert row.first_read_at is None and row.second_read_at is None
-        assert row.reason is None
-    # The one in the loop's horizon is due again; the old one, past it,
-    # waits for the backfill as any never-read video does.
-    assert await _due(database) == [first]
 
 
 async def test_a_video_is_skipped_by_hand(

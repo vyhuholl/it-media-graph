@@ -5,9 +5,11 @@ The YouTube counterpart of ``db/yt_comments.py``: the reading row is
 A video's ages count from when a broadcast ended, where it had one, and
 from its publication otherwise; a broadcast without an end is never due.
 
-Due videos are read in one order — those that have never failed before
-any that has, then longest first, then the newest — and one list serves
-the schedule and the backfill: the backfill's switch only widens the age.
+Due videos are read in one order — with the backfill on, those the poll
+loop still tracks before any past its horizon; in each group those that
+have never failed before any that has, then longest first, then the
+newest — and one list serves the schedule and the backfill: the
+backfill's switch only widens the age.
 
 Nothing here asks YouTube. The engine lives in ``yt/subtitles.py`` and
 the pass that drives it in ``yt/subtitles_pass.py``.
@@ -36,6 +38,7 @@ from itgraph.config import settings
 from itgraph.db.models import (
     ChannelStatus,
     YtChannel,
+    YtLang,
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleKind,
@@ -60,7 +63,6 @@ __all__ = [
     "skip",
     "store_track",
     "stored_kind",
-    "take_back",
 ]
 
 # A video's moments and length, read from its payload. The moment its ages
@@ -95,12 +97,16 @@ class DueVideo:
     """One video whose subtitles have fallen due.
 
     ``reference`` is the moment its ages count from, and ``stage`` the
-    reading that is due: 1 the first, 2 the second.
+    reading that is due: 1 the first, 2 the second. ``channel_id`` is the
+    video's channel and ``channel_language`` the reviewer's judgement of
+    the language it speaks: what decides a track where nothing else does.
     """
 
     video_id: str
     reference: datetime
     stage: int
+    channel_id: str
+    channel_language: YtLang | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +127,13 @@ def _second_age(moment: datetime) -> datetime:
 def _late(reference: datetime, at: datetime) -> bool:
     """Whether a reading at ``at`` is at or past the video's second age."""
     return reference <= _second_age(at)
+
+
+def _inside_horizon(now: datetime) -> Any:
+    """Whether a video is young enough for the poll loop still to track it."""
+    return _REFERENCE >= now - timedelta(
+        days=settings.youtube_watch_horizon_days
+    )
 
 
 def _due(now: datetime) -> Any:
@@ -146,16 +159,15 @@ def _due(now: datetime) -> Any:
         ),
     ]
     if not settings.youtube_subtitles_backfill_enabled:
-        conditions.append(
-            _REFERENCE
-            >= now - timedelta(days=settings.youtube_watch_horizon_days)
-        )
+        conditions.append(_inside_horizon(now))
     return (
         select(
             YtRawVideo.video_id,
             _REFERENCE,
             first.label("first_read_at"),
             YtSubtitleRead.failures,
+            YtRawVideo.channel_id,
+            YtChannel.lang,
         )
         .join(YtChannel, YtChannel.channel_id == YtRawVideo.channel_id)
         .outerjoin(
@@ -170,9 +182,11 @@ async def due_videos(
 ) -> tuple[int, Sequence[DueVideo]]:
     """How many videos are due, and the first ``limit`` of them.
 
-    Newest read last: those that have never failed come before any that
-    has, the longest first in each group, and among one length the
-    newest.
+    With the backfill on, those the poll loop still tracks come before
+    any past its horizon, whatever their lengths: a new video is read at
+    its first age while the backfill runs. In each group, those that have
+    never failed come before any that has, the longest first, and among
+    one length the newest.
     """
     statement = _due(now)
     total = (
@@ -181,9 +195,15 @@ async def due_videos(
         )
         or 0
     )
+    backfill_first = (
+        [case((_inside_horizon(now), 0), else_=1).asc()]
+        if settings.youtube_subtitles_backfill_enabled
+        else []
+    )
     rows = (
         await session.execute(
             statement.order_by(
+                *backfill_first,
                 # Those that have never failed, before any that has: a
                 # row with no failure and no row at all are both "never".
                 case((_FAILED, 1), else_=0).asc(),
@@ -197,6 +217,8 @@ async def due_videos(
             video_id=row.video_id,
             reference=row.reference,
             stage=1 if row.first_read_at is None else 2,
+            channel_id=row.channel_id,
+            channel_language=row.lang,
         )
         for row in rows
     ]
@@ -285,30 +307,6 @@ async def record_failure(
             },
         )
     )
-
-
-async def take_back(
-    session: AsyncSession, *, video: DueVideo, at: datetime
-) -> None:
-    """Undo the reading a video was just recorded with.
-
-    For three refusals in a row, which end the run and are left due: a
-    refusal is rare, and three together say the route or the page has
-    changed rather than that three videos are private.
-    """
-    row = await session.get(YtSubtitleRead, video.video_id)
-    if row is None:
-        return
-    if video.stage == 1:
-        row.first_read_at = None
-        row.first_outcome = None
-        if _late(video.reference, at):
-            row.second_read_at = None
-            row.second_outcome = None
-    else:
-        row.second_read_at = None
-        row.second_outcome = None
-    row.reason = None
 
 
 async def stored_kind(

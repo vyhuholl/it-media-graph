@@ -27,6 +27,7 @@ from itgraph.db.models import (
     YtSubtitleRun,
 )
 from itgraph.db.session import Database
+from itgraph.db.yt_subtitles import DueVideo
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 
@@ -49,21 +50,46 @@ def duration(minutes: float) -> str:
 
 
 async def seed_channel(
-    database: Database, status: ChannelStatus = ChannelStatus.SEED
+    database: Database,
+    status: ChannelStatus = ChannelStatus.SEED,
+    *,
+    number: int = CHANNEL,
+    lang: YtLang = YtLang.EN,
 ) -> str:
+    """A channel of the number given, a seed unless told otherwise,
+    speaking the language given: the reviewer's judgement, as the table
+    keeps it."""
     async with database.session() as session:
         session.add(
             YtChannel(
-                channel_id=channel_id(CHANNEL),
+                channel_id=channel_id(number),
                 status=status,
                 kind=YtChannelKind.PERSONAL
                 if status is ChannelStatus.SEED
                 else None,
-                lang=YtLang.EN,
+                lang=lang,
                 discovered_via=YtDiscoverySource.MANUAL,
             )
         )
-    return channel_id(CHANNEL)
+    return channel_id(number)
+
+
+def due_video(
+    video: str,
+    reference: datetime,
+    *,
+    stage: int = 1,
+    language: YtLang = YtLang.EN,
+) -> DueVideo:
+    """A video as the due list hands it to the pass: of the seed channel,
+    which speaks English unless told otherwise."""
+    return DueVideo(
+        video_id=video,
+        reference=reference,
+        stage=stage,
+        channel_id=channel_id(CHANNEL),
+        channel_language=language,
+    )
 
 
 async def seed_video(
@@ -73,13 +99,17 @@ async def seed_video(
     published: datetime,
     minutes: float = 12.5,
     broadcast: dict[str, str] | None = None,
+    channel: int = CHANNEL,
 ) -> str:
-    """A stored video of the seed channel, published at ``published``.
+    """A stored video of the channel given — the seed channel unless told
+    otherwise — published at ``published``.
 
-    ``broadcast`` is what its payload's ``liveStreamingDetails`` would
+    ``broadcast`` is what its payload's `liveStreamingDetails` would
     hold, for a video that has, had or will have one.
     """
-    resource: dict[str, Any] = video_resource(number, published=published)
+    resource: dict[str, Any] = video_resource(
+        number, published=published, channel=channel
+    )
     resource["contentDetails"]["duration"] = duration(minutes)
     if broadcast is not None:
         resource["liveStreamingDetails"] = broadcast

@@ -638,9 +638,9 @@ class YtSubtitleReading(enum.StrEnum):
 class YtSubtitleRunOutcome(enum.StrEnum):
     """How one run of the subtitles pass ended.
 
-    ``halted`` is YouTube's bot check, a 429 or a 403: the newest run
-    that ended so and was not resumed keeps every later run from making
-    a request.
+    ``halted`` is YouTube's bot check, a 429 or a 403, or videos refused
+    in a row from three channels: the newest run that ended so and was
+    not resumed keeps every later run from making a request.
     """
 
     COMPLETE = "complete"

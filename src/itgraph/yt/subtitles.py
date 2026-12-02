@@ -8,6 +8,12 @@ fetched by the project's own client from the address the engine worked
 out, in YouTube's plain XML, so that the status of the one request whose
 answer is stored is the pass's to read and its bytes the pass's to count.
 
+A video YouTube dubs automatically has a generated track for every dubbed
+language, and the engine lists a dub before the original. Which of them
+is the video's own is decided here, by what the engine says of the video's
+audio tracks and by what YouTube marks the track with, and, where neither
+says, by the channel's language.
+
 What the engine is asked for is held to what a subtitle needs — no player
 script, no manifest, no translation, no retry — and what it transfers is
 counted where it reads it. AGENTS.md's Architecture invariants say why.
@@ -24,7 +30,7 @@ prints the proxy exactly as it was given, password and all.
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Self
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -35,7 +41,7 @@ import yt_dlp
 from yt_dlp.extractor.common import ExtractorError
 
 from itgraph.config import ProxyType, settings
-from itgraph.db.models import YtSubtitleKind
+from itgraph.db.models import YtLang, YtSubtitleKind
 
 __all__ = [
     "BOT_CHECK",
@@ -43,9 +49,12 @@ __all__ = [
     "MAX_TRACK_BYTES",
     "BotCheck",
     "Failure",
+    "Halt",
     "Line",
+    "Listing",
     "NoRoute",
     "Refusal",
+    "RefusedChannels",
     "Spent",
     "SubtitlesError",
     "Track",
@@ -71,6 +80,21 @@ ENGINE_BLOCKED = "Your IP is likely being blocked"
 # A track's address that carries one of these marks a token as required:
 # the engine's own rule, read from where it builds the addresses.
 TOKEN_FLAGS = ("xpe", "xpv")
+
+# The value of ``variant`` in the address of the original audio's
+# generated track. A dubbed language's carries another (``timing-optimized``
+# on a listing read on 2026-12-02), so the mark tells the one from the rest.
+ORIGINAL_VARIANT = "gemini"
+
+# What the engine gives the formats of the original audio's language — its
+# reading of "original" in an audio track's name — and, failing that, of the
+# default audio's.
+ORIGINAL_PREFERENCE = 10
+DEFAULT_PREFERENCE = 5
+
+# The engine's name for the chat replay of a stream, which it lists among the
+# tracks written by hand: the watch page's own address, and not a track.
+CHAT_REPLAY = "live_chat"
 
 # What the engine is told to leave out. The player script serves the `n`
 # challenge of a media address and the HLS manifest the formats; a
@@ -109,12 +133,31 @@ class NoRoute(SubtitlesError):
     """
 
 
-class BotCheck(SubtitlesError):
-    """YouTube's bot check, a 429 or a 403.
+class Halt(SubtitlesError):
+    """What ends collection until a person resumes it.
 
-    The pass halts on the first of these and stays halted until a person
-    resumes it.
+    The pass records the run as halted, and no later run makes a request
+    until ``itgraph yt subtitles --resume``.
     """
+
+
+class BotCheck(Halt):
+    """YouTube's bot check, a 429 or a 403."""
+
+
+class RefusedChannels(Halt):
+    """Videos in a row that YouTube would not serve, each of another channel.
+
+    What YouTube refuses whatever the channel is the route or the page
+    that has changed; a channel's own videos it refuses by content, and
+    those come from one channel.
+    """
+
+    def __init__(self, video_ids: Sequence[str], channels: int) -> None:
+        super().__init__(
+            f"videos of {channels} channels in a row would not be served "
+            f"({', '.join(video_ids)}): the route or the page may have changed"
+        )
 
 
 class Refusal(SubtitlesError):
@@ -147,6 +190,21 @@ class Track:
     kind: YtSubtitleKind
     url: str
     user_agent: str
+
+
+@dataclass(frozen=True, slots=True)
+class Listing:
+    """What one video's result names.
+
+    ``tracks`` are the video's own, by hand first, each in YouTube's plain
+    form. ``original`` holds the languages of the video's original audio as
+    the engine names them from its formats — empty where it names none —
+    and is what tells the original's generated track from a dub's where
+    there are several.
+    """
+
+    tracks: Sequence[Track]
+    original: Collection[str] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,8 +439,10 @@ def tracks_of(info: Mapping[str, Any]) -> list[Track]:
     Each asked for with no form named: ``fmt`` and ``xosf`` dropped from
     the address the engine built. Left out are a track the engine
     translated from another — not a track of the video's own, its address
-    carrying the language it was asked in — and the engine's second
-    listing of a generated track, under its language with ``-orig``.
+    carrying the language it was asked in — the engine's second listing of
+    a generated track, under its language with ``-orig``, and the chat
+    replay of a stream, which the engine lists among the tracks written by
+    hand and which is the watch page's own address.
     """
     headers = info.get("http_headers") or {}
     user_agent = str(headers.get("User-Agent") or "")
@@ -395,12 +455,10 @@ def tracks_of(info: Mapping[str, Any]) -> list[Track]:
         if not isinstance(container, Mapping):
             continue
         for language, entries in container.items():
+            if str(language) == CHAT_REPLAY:
+                continue
             url = _address(entries)
-            if (
-                url is None
-                or _is_translation(url)
-                or _is_second_listing(str(language), kind)
-            ):
+            if url is None or _is_second_listing(str(language), kind):
                 continue
             out.append(
                 Track(
@@ -414,13 +472,49 @@ def tracks_of(info: Mapping[str, Any]) -> list[Track]:
 
 
 def _address(entries: object) -> str | None:
-    """The address among a track's formats, the first there is."""
+    """The address among a language's entries of the video's own: the first that translates into none.
+
+    On a dubbed video the engine lists under a language first the
+    translations made from the other languages' tracks, and the language's
+    own track last; a language whose entries are all translations names no
+    track.
+    """
     if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
         return None
     for entry in entries:
         if isinstance(entry, Mapping) and entry.get("url"):
-            return str(entry["url"])
+            url = str(entry["url"])
+            if not _is_translation(url):
+                return url
     return None
+
+
+def _primary(language: str) -> str:
+    """A language's primary subtag: ``en-US`` is ``en``."""
+    return language.split("-", 1)[0].lower()
+
+
+def original_languages(info: Mapping[str, Any]) -> frozenset[str]:
+    """The languages of the video's original audio, as the engine names them.
+
+    Read from the result's formats: those of the original audio's language
+    carry the highest language preference, the engine's reading of
+    "original" in an audio track's name; where none does, the default
+    audio's carry the next. Empty where no format has a language, as on a
+    video with a single audio track.
+    """
+    formats = info.get("formats") or []
+    for preference in (ORIGINAL_PREFERENCE, DEFAULT_PREFERENCE):
+        named = frozenset(
+            _primary(str(fmt["language"]))
+            for fmt in formats
+            if isinstance(fmt, Mapping)
+            and fmt.get("language")
+            and fmt.get("language_preference") == preference
+        )
+        if named:
+            return named
+    return frozenset()
 
 
 def _query(url: str) -> list[tuple[str, str]]:
@@ -465,38 +559,131 @@ def _needs_token(url: str) -> bool:
     )
 
 
-def choose(tracks: Sequence[Track]) -> Track | None:
+def _is_marked_original(track: Track) -> bool:
+    """Whether YouTube's mark of the original is on the track's address."""
+    return any(
+        key == "variant" and value == ORIGINAL_VARIANT
+        for key, value in _query(track.url)
+    )
+
+
+def _own_language(
+    generated: Sequence[Track], original: Collection[str]
+) -> str | None:
+    """The language of the video's own generated track, where the result says.
+
+    One language needs no saying. Of several, the original audio's is the
+    video's, then the one YouTube marks as the original's. ``None`` where
+    there is no generated track, and where several remain and nothing says
+    which.
+    """
+    languages = list(
+        dict.fromkeys(_primary(track.language) for track in generated)
+    )
+    if len(languages) <= 1:
+        return languages[0] if languages else None
+    named_original = {_primary(language) for language in original}
+    by_the_audio = [
+        language for language in languages if language in named_original
+    ]
+    by_the_mark = list(
+        dict.fromkeys(
+            _primary(track.language)
+            for track in generated
+            if _is_marked_original(track)
+        )
+    )
+    for named in (by_the_audio, by_the_mark):
+        if len(named) == 1:
+            return named[0]
+    return None
+
+
+def _in_the_channel_s(
+    tracks: Sequence[Track], channel_language: YtLang | None
+) -> Track | None:
+    """The first track in the channel's language, where nothing else says which is the video's.
+
+    The operator's rule: imperfect subtitles in the channel's language are
+    better than none, where that language is English or Russian. Where it
+    is not, or no track is in it, the failure names the languages found,
+    and the run ends failed with the video still due.
+    """
+    found = sorted(
+        {
+            _primary(track.language)
+            for track in tracks
+            if track.kind is YtSubtitleKind.ASR
+        }
+    )
+    if channel_language not in (YtLang.EN, YtLang.RU):
+        spoken = (
+            channel_language.value
+            if channel_language is not None
+            else "not set"
+        )
+        raise Failure(
+            f"generated tracks in {', '.join(found)} and nothing names "
+            f"the video's own; the channel's language is {spoken}"
+        )
+    in_it = [
+        track
+        for track in tracks
+        if _primary(track.language) == channel_language.value
+    ]
+    if not in_it:
+        raise Failure(
+            f"generated tracks in {', '.join(found)} and nothing names "
+            f"the video's own; no track is in the channel's language, "
+            f"{channel_language.value}"
+        )
+    return next(
+        (track for track in in_it if not _needs_token(track.url)), None
+    )
+
+
+def choose(
+    listing: Listing, *, channel_language: YtLang | None = None
+) -> Track | None:
     """The one track kept.
 
-    A generated track names the video's language, and a track written by
-    hand in that language wins over it. Without a generated one, the
-    first in YouTube's order. One whose address marks a token as
+    A generated track names the video's language — of several, the
+    original audio's, as ``_own_language`` reads it — and a track written
+    by hand in that language wins over it. Without a generated one, the
+    first in YouTube's order. Where several generated tracks remain and
+    nothing says which is the video's, the channel's language decides, as
+    ``_in_the_channel_s`` says. One whose address marks a token as
     required is passed over — the pass has no token to offer — and the
-    next in the order is taken.
+    next in the language is taken.
     """
-    if not tracks:
-        return None
     by_hand = [
-        track for track in tracks if track.kind is YtSubtitleKind.MANUAL
+        track
+        for track in listing.tracks
+        if track.kind is YtSubtitleKind.MANUAL
     ]
-    generated = next(
-        (track for track in tracks if track.kind is YtSubtitleKind.ASR), None
-    )
-    preferred = (
-        by_hand
-        if generated is None
-        else [
-            track for track in by_hand if track.language == generated.language
-        ]
-        + [generated]
-    )
+    generated = [
+        track for track in listing.tracks if track.kind is YtSubtitleKind.ASR
+    ]
+    if not generated:
+        return next(
+            (track for track in by_hand if not _needs_token(track.url)), None
+        )
+    language = _own_language(generated, listing.original)
+    if language is None:
+        return _in_the_channel_s(listing.tracks, channel_language)
+    in_the_language = [
+        track
+        for track in [*by_hand, *generated]
+        if _primary(track.language) == language
+    ]
     return next(
-        (track for track in preferred if not _needs_token(track.url)), None
+        (track for track in in_the_language if not _needs_token(track.url)),
+        None,
     )
 
 
-def extract(engine: Any, video_id: str) -> list[Track]:
-    """The tracks YouTube names for the video, in YouTube's order.
+def extract(engine: Any, video_id: str) -> Listing:
+    """The tracks YouTube names for the video, in YouTube's order, and the languages of its original audio.
 
     Blocking: the engine is, and the pass calls this in a thread. Whatever
     the engine raises is classified; nothing is retried here.
@@ -511,7 +698,7 @@ def extract(engine: Any, video_id: str) -> list[Track]:
         raise classify(error, video_id) from error
     if not isinstance(info, Mapping):
         raise Failure("the engine returned nothing to read")
-    return tracks_of(info)
+    return Listing(tracks_of(info), original_languages(info))
 
 
 def _milliseconds(value: str | None) -> int:

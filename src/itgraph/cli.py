@@ -2197,7 +2197,7 @@ def yt_subtitles(
         bool,
         typer.Option(
             "--resume",
-            help="End the halt a bot check left: the next run reads.",
+            help="End the halt a bot check or a run of refusals left: the next run reads.",
         ),
     ] = False,
     skip: Annotated[
@@ -2217,9 +2217,10 @@ def yt_subtitles(
     due — read 48 hours after publication, checked at 28 days — has its
     one track, in its own language and by hand over generated, read from
     YouTube's site through the subtitles' own exit, one at a time under
-    the day's ceiling and the month's budget. A bot check, a 429 or a 403
-    halts collection until --resume; a failure that is not YouTube's
-    answer ends the run and leaves its video due. Each run is recorded.
+    the day's ceiling and the month's budget. A bot check, a 429, a 403,
+    or videos refused in a row from three channels halts collection until
+    --resume; a failure that is not YouTube's answer ends the run and
+    leaves its video due. Each run is recorded.
     Runs hourly from a timer on the host.
 
     Given a link or a video id, prints what is stored of that video, each

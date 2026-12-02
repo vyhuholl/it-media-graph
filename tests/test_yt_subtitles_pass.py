@@ -22,6 +22,7 @@ from ytfakes import video_id
 
 from itgraph.config import ProxyType, settings
 from itgraph.db.models import (
+    YtLang,
     YtQuotaDay,
     YtRequest,
     YtSubtitleKind,
@@ -180,14 +181,13 @@ def engine(pace_settings: None, monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
     return fake
 
 
-async def _videos(
+async def _seed_videos(
     database: Database, *numbers: int, published: datetime = NOW - 10 * DAY
 ) -> list[str]:
     """Videos of the seed channel, the lowest number the longest.
 
     So that the due order is the order of the numbers, whatever else.
     """
-    await seed_channel(database)
     for number in numbers:
         await seed_video(
             database,
@@ -196,6 +196,48 @@ async def _videos(
             minutes=10.0 + len(numbers) - number,
         )
     return [video_id(number) for number in numbers]
+
+
+async def _videos(
+    database: Database, *numbers: int, published: datetime = NOW - 10 * DAY
+) -> list[str]:
+    await seed_channel(database)
+    return await _seed_videos(database, *numbers, published=published)
+
+
+async def _of_channels(database: Database, *channels: int) -> list[str]:
+    """Video ``n`` of the channel ``channels[n - 1]``, in the order given:
+    the first the longest, so that it is the order they are read in."""
+    for channel in dict.fromkeys(channels):
+        await seed_channel(database, number=channel)
+    for number, channel in enumerate(channels, start=1):
+        await seed_video(
+            database,
+            number,
+            published=NOW - 10 * DAY,
+            minutes=10.0 + len(channels) - number,
+            channel=channel,
+        )
+    return [video_id(number) for number in range(1, len(channels) + 1)]
+
+
+def dubbed(video: str, *languages: str) -> dict[str, Any]:
+    """A generated track in each language, listed as a dubbed video lists
+    them, and nothing that says which is the video's own."""
+    return {
+        "http_headers": AGENT,
+        "automatic_captions": {
+            key: [_address(video, language, kind="asr")]
+            for language in languages
+            for key in (f"{language}-orig", language)
+        },
+    }
+
+
+def original_audio(language: str) -> dict[str, Any]:
+    """Formats as the engine names them on a video with several audio
+    tracks: the original audio's carries the highest language preference."""
+    return {"formats": [{"language": language, "language_preference": 10}]}
 
 
 async def _run(
@@ -264,6 +306,53 @@ async def test_a_video_without_a_track_is_recorded_as_none(
     assert summary.none == 1
     assert await _outcome(database, video) is YtSubtitleReading.NONE
     assert await track(database, video) is None
+
+
+async def test_a_dubbed_video_keeps_the_track_of_its_original_audio(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """What production got wrong from 2026-11-29 to 2026-12-02: of a
+    video dubbed into Arabic and English it kept the Arabic."""
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = {
+        **dubbed(video, "ar", "en"),
+        **original_audio("en-US"),
+    }
+
+    assert (await _run(database, pace)).found == 1
+
+    stored = await track(database, video)
+    assert stored is not None and stored.language == "en"
+
+
+async def test_a_former_stream_s_chat_replay_is_not_asked_for(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """A stream that has ended and has no captions: the engine lists its
+    chat replay, the page's own address. It ended runs in production from
+    2026-11-29 to 2026-12-02, each downloading that page."""
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = {
+        "http_headers": AGENT,
+        "subtitles": {
+            "live_chat": [
+                {
+                    "url": "https://www.youtube.com/watch?v="
+                    f"{video}&bpctr=9999999999&has_verified=1",
+                    "ext": "json",
+                }
+            ]
+        },
+    }
+
+    summary = await _run(database, pace)
+
+    assert (summary.outcome, summary.none, summary.bytes) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        0,
+    )
+    assert await _outcome(database, video) is YtSubtitleReading.NONE
 
 
 async def test_no_unit_is_booked(
@@ -378,6 +467,31 @@ async def test_the_day_s_ceiling_is_spent_until_its_readings_age(
     engine.asked.clear()
     assert (await _run(database, pace)).read == 1
     assert engine.asked == [videos[1]]
+
+
+async def test_a_run_reads_what_the_day_has_left(
+    database: Database,
+    engine: FakeEngine,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What production got wrong from 2026-11-29: the day's count already
+    held a run's own reads, so the run stopped at half of the remainder
+    and called the ceiling spent."""
+    first = (await _videos(database, 1))[0]
+    engine.answers[first] = generated(first)
+    assert (await _run(database, pace)).read == 1
+    more = await _seed_videos(database, *range(2, 12))
+    for video in more:
+        engine.answers[video] = generated(video)
+    monkeypatch.setattr(settings, "youtube_subtitles_daily_videos", 5)
+
+    summary = await _run(database, pace)
+
+    assert (summary.read, summary.note) == (4, None)
+    assert engine.asked[-4:] == more[:4]
+    again = await _run(database, pace)
+    assert (again.read, again.note) == (0, "the day's ceiling is spent")
 
 
 async def test_a_run_s_own_bound(
@@ -549,37 +663,97 @@ async def test_a_refusal_is_recorded_with_its_reason_and_never_asked_again(
     assert engine.asked == []
 
 
-async def test_three_refusals_in_a_row_end_the_run_and_are_left_due(
+async def test_three_channels_refused_in_a_row_halt_collection_until_resumed(
     database: Database, engine: FakeEngine, pace: Pace
 ) -> None:
-    videos = await _videos(database, 1, 2, 3, 4)
+    members_only = "Join this channel to get access to members-only content"
+    videos = await _of_channels(database, 1, 2, 3, 1)
+    for video in videos[:3]:
+        engine.answers[video] = refusal(video, members_only)
+    engine.answers[videos[3]] = generated(videos[3])
+
+    summary = await _run(database, pace)
+
+    assert summary.outcome is YtSubtitleRunOutcome.HALTED
+    # The run names the three, for a person to read; each keeps YouTube's
+    # reason, so that a resumed run moves past it.
+    assert summary.error is not None
+    assert all(video in summary.error for video in videos[:3])
+    assert engine.asked == videos[:3]
+    for video in videos[:3]:
+        row = await reading(database, video)
+        assert row is not None
+        assert row.first_outcome is YtSubtitleReading.UNREADABLE
+        assert row.reason == members_only
+
+    # No later run makes a request until a person resumes it.
+    engine.asked.clear()
+    later = await _run(database, pace)
+    assert (later.outcome, later.read, engine.asked) == (
+        YtSubtitleRunOutcome.HALTED,
+        0,
+        [],
+    )
+
+    # Resumed: both halted rows, as after a bot check.
+    async with database.session() as session:
+        assert await resume(session, at=pace.now) == 2
+        await session.commit()
+    engine.asked.clear()
+    resumed = await _run(database, pace)
+
+    assert (resumed.outcome, resumed.found, engine.asked) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        [videos[3]],
+    )
+
+
+async def test_three_refused_of_one_channel_end_nothing(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """A channel's members-only videos come in a row; YouTube refusing
+    them says nothing of the route."""
+    videos = await _of_channels(database, 1, 1, 1, 1)
     for video in videos[:3]:
         engine.answers[video] = refusal(video)
     engine.answers[videos[3]] = generated(videos[3])
 
     summary = await _run(database, pace)
 
-    assert summary.outcome is YtSubtitleRunOutcome.FAILED
-    assert "3 videos in a row" in (summary.error or "")
-    assert engine.asked == videos[:3]
-    for video in videos[:3]:
-        row = await reading(database, video)
-        assert row is not None
-        assert (row.first_read_at, row.reason) == (None, None)
+    assert (
+        summary.outcome,
+        summary.unreadable,
+        summary.found,
+        engine.asked,
+    ) == (YtSubtitleRunOutcome.COMPLETE, 3, 1, videos)
 
-    # Left due, they are asked again by the next run — and stop it again.
-    engine.asked.clear()
-    again = await _run(database, pace)
-    assert again.outcome is YtSubtitleRunOutcome.FAILED
-    assert engine.asked == videos[:3]
+
+async def test_two_channels_then_the_first_again_carries_on(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """Three in a row, but of two channels: not a route that has changed."""
+    videos = await _of_channels(database, 1, 2, 1, 1)
+    for video in videos[:3]:
+        engine.answers[video] = refusal(video)
+    engine.answers[videos[3]] = generated(videos[3])
+
+    summary = await _run(database, pace)
+
+    assert (
+        summary.outcome,
+        summary.unreadable,
+        summary.found,
+        engine.asked,
+    ) == (YtSubtitleRunOutcome.COMPLETE, 3, 1, videos)
 
 
 async def test_two_refusals_then_a_good_one(
     database: Database, engine: FakeEngine, pace: Pace
 ) -> None:
-    videos = await _videos(database, 1, 2, 3)
-    engine.answers[videos[0]] = refusal(videos[0])
-    engine.answers[videos[1]] = refusal(videos[1])
+    videos = await _of_channels(database, 1, 2, 1)
+    for video in videos[:2]:
+        engine.answers[video] = refusal(video)
     engine.answers[videos[2]] = generated(videos[2])
 
     summary = await _run(database, pace)
@@ -588,6 +762,41 @@ async def test_two_refusals_then_a_good_one(
     assert (summary.unreadable, summary.found) == (2, 1)
     for video in videos[:2]:
         assert await _outcome(database, video) is YtSubtitleReading.UNREADABLE
+
+
+async def test_where_nothing_names_the_video_s_own_the_channel_s_language_decides(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = dubbed(video, "ar", "bn", "en")
+
+    summary = await _run(database, pace)
+
+    assert (summary.outcome, summary.found) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+    )
+    stored = await track(database, video)
+    assert stored is not None and stored.language == "en"
+
+
+async def test_a_channel_in_another_language_fails_the_run_naming_the_languages(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    await seed_channel(database, number=2, lang=YtLang.OTHER)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY, channel=2)
+    engine.answers[video] = dubbed(video, "ar", "de")
+
+    summary = await _run(database, pace)
+
+    assert summary.outcome is YtSubtitleRunOutcome.FAILED
+    assert summary.error is not None
+    assert "ar, de" in summary.error and "other" in summary.error
+    row = await reading(database, video)
+    assert row is not None
+    # A failure like any other: counted, and nothing marked.
+    assert (row.failures, row.first_read_at) == (1, None)
+    assert await _due(database) == [video]
 
 
 # --- the record --------------------------------------------------------------

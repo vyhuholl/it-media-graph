@@ -212,8 +212,9 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
     lookups_at = await session.scalar(
         select(func.max(YtLookupRun.finished_at))
     )
-    # The subtitles pass, by how its runs ended. A run that stopped on
-    # YouTube's bot check and was not resumed keeps every later run from
+    # The subtitles pass, by how its runs ended. A run that stopped — on
+    # YouTube's bot check, or on videos refused in a row from three
+    # channels — and was not resumed keeps every later run from
     # asking for anything, while the schedule still fires and records:
     # so the newest run's outcome is the one series that says whether
     # anything is being read.
@@ -294,8 +295,9 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
         ),
         _gauge(
             "itgraph_youtube_subtitles_halted",
-            "1 while the newest subtitles run stopped on a bot check and "
-            "has not been resumed, else 0.",
+            "1 while the newest subtitles run stopped on a bot check or on "
+            "refusals from three channels in a row and has not been resumed, "
+            "else 0.",
             (
                 1.0
                 if newest_subtitles is not None
