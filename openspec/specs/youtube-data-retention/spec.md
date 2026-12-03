@@ -56,7 +56,7 @@ The system SHALL run the refresh daily on the collection host without an operato
 
 ### Requirement: Nothing Is Removed By Age
 
-YouTube data SHALL NOT be removed by age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, walk records, video embeddings and subtitle embeddings stay until YouTube stops returning the object or the operator removes them. Answers guiding next requests — lookups, featured readings, search runs and results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); older ones stay unread until replaced.
+YouTube data SHALL NOT be removed by age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, walk records, video and subtitle embeddings stay until YouTube stops returning the object or the operator removes them. Answers guiding next requests — lookups, featured readings, search runs and results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); older ones stay unread until replaced.
 
 #### Scenario: An old payload is kept
 
