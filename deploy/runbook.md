@@ -18,7 +18,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-metrics` | serves series for shared monitoring on port 9090 from what is already in the database |
 | `itgraph-detect` | every 15 minutes: `derive`, `alerts`, plus `score` and `apply-reviews` — bot button decisions for both platforms |
 | `itgraph-baselines` | once a day |
-| `itgraph-embed` | once a day at 04:00: embeds texts from both platforms into vectors for semantic search. The model ships inside the image, so it downloads nothing and touches only the database — in every environment; the first run on a database backfills, an interrupted run resumes on the next run, and a missed run catches up the same day |
+| `itgraph-embed` | once a day at 04:00: embeds texts from both platforms into vectors for semantic search, and a video's subtitles as chunks. The model ships inside the image, so it downloads nothing and touches only the database — in every environment; the first run on a database backfills, an interrupted run resumes on the next run, and a missed run catches up the same day. The first runs after a release that adds subtitle chunks take hours, not minutes |
 | `itgraph-backup` | every four hours: dump intervals decide what is due; a no-op run takes four seconds while a failed upload retries within hours |
 | `itgraph-yt-watch`, `itgraph-yt-refresh`, `itgraph-yt-backfill` | only where a YouTube API key is configured |
 | `itgraph-yt-lookup` | once a day at 06:00 after `yt refresh`, also only where a key is configured: resolves names referenced in Telegram seed posts and video descriptions — both queues, each within its daily request cap. Prints counts only |

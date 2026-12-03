@@ -3952,3 +3952,87 @@ class YtVideoEmbedding(Base):
             f"YtVideoEmbedding(video_id={self.video_id!r}, "
             f"model_key={self.model_key!r})"
         )
+
+
+class YtSubtitleEmbedding(Base):
+    """A video's subtitles as one model saw them: one row a video.
+
+    A pure derivation of ``yt_raw_subtitles``, re-runnable at any time —
+    a restore without these rows is completed by one ``itgraph embed``
+    run. The row is a video's, and not each track's, because a video is
+    chunked from one track: its English one where one is stored, otherwise
+    its Russian one. It names which — ``lang``, with the reading's time,
+    ``track_read_at`` — in place of the ``content_hash`` the video's
+    title-and-description embedding carries: a stored track changes only
+    when a later reading replaces it with a better one, its lines and its
+    time together, so the time names the content, and the job chunks the
+    video again where the two disagree. A track with nothing to say has
+    its row and no chunk, so that the job does not select it for ever.
+
+    The row carries no vector and no model of a chunk's: ``model_key`` is
+    the video's, every chunk of the video having been made under it. Both
+    keys cascade — a video YouTube stops returning takes its tracks, this
+    row and its chunks, and a track removed on its own takes this row and
+    its chunks with it.
+    """
+
+    __tablename__ = "yt_subtitle_embeddings"
+    __table_args__ = (
+        # To the track, both of its keys: the row says which reading of
+        # which of a video's tracks its chunks were made from.
+        ForeignKeyConstraint(
+            ["video_id", "lang"],
+            ["yt_raw_subtitles.video_id", "yt_raw_subtitles.lang"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    video_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    lang: Mapped[YtSubtitleLang] = mapped_column(
+        _pg_enum(YtSubtitleLang, "yt_subtitle_lang")
+    )
+    track_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    model_key: Mapped[str] = mapped_column(Text)
+    embedded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"YtSubtitleEmbedding(video_id={self.video_id!r}, "
+            f"lang={self.lang!r}, model_key={self.model_key!r})"
+        )
+
+
+class YtSubtitleChunkEmbedding(Base):
+    """One chunk of a video's subtitles — a run of its track's lines — as
+    one vector.
+
+    ``first_line`` and ``last_line`` are the run's positions in the
+    track's ``lines``. A chunk's time is the start of its first line and
+    its text is its lines joined, both read from ``yt_raw_subtitles`` when
+    a result line is printed and copied here never: what YouTube said
+    lives in ``yt_raw_*`` and nowhere else. ``vec`` is every embedding
+    table's float16 little-endian bytes, and the model's name is the
+    video's row's, in ``YtSubtitleEmbedding``.
+    """
+
+    __tablename__ = "yt_subtitle_chunk_embeddings"
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_subtitle_embeddings.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # Numbered from 1, in the track's order.
+    chunk_no: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=False
+    )
+    first_line: Mapped[int] = mapped_column(Integer)
+    last_line: Mapped[int] = mapped_column(Integer)
+    vec: Mapped[bytes] = mapped_column(LargeBinary)
+
+    def __repr__(self) -> str:
+        return (
+            f"YtSubtitleChunkEmbedding(video_id={self.video_id!r}, "
+            f"chunk_no={self.chunk_no})"
+        )

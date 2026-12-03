@@ -342,13 +342,16 @@ __itgraph_metrics_spec:
 __itgraph_job_resources:
   requests: {cpu: 100m, memory: 256Mi}
   limits: {memory: 1Gi}
-# The heavy profile carries the console and the baselines' fit. The
-# console's ceiling is set by `itgraph search`: the model (675 MiB)
-# plus the whole corpus as one float32 matrix (~340 MiB at 285k rows)
-# plus the row buffer peaks ≈1.4 GiB lean, and the corpus only grows.
+# The heavy profile carries the console, the baselines' fit and the
+# migrations. The console's ceiling is set by `itgraph search`: the
+# model (675 MiB) plus every vector as one float32 matrix, read in
+# blocks, a result's own fields read after the ranking. At the end of
+# the subtitles backfill that is 1,050k rows — posts, videos and
+# subtitle chunks — or 1.6 GB of matrix, about 2.5 GB together, and the
+# corpus grows by some 5 MB a day.
 __itgraph_heavy_job_resources:
   requests: {cpu: 100m, memory: 256Mi}
-  limits: {memory: 3Gi}
+  limits: {memory: 4Gi}
 # The embedding pass: CPU-bound on four ONNX threads, with the model
 # and a batch of texts in memory — measured on the collection host,
 # the loaded model takes 675 MiB and every text in the batch ~22 MiB

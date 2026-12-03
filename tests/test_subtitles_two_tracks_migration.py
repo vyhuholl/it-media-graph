@@ -174,7 +174,7 @@ def _at(url: URL) -> object:
 def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     # The revision before the one under test, so that this one is what the
     # upgrade runs: the kinds it adds and the rows that use them, in one
-    # `upgrade head`.
+    # upgrade — named, not `head`, since revisions follow it.
     yield migrated_database("subtitles_two_tracks", to=BEFORE)
 
 
@@ -182,7 +182,7 @@ def test_what_the_old_rule_left_is_put_right_once(migrated: URL) -> None:
     asyncio.run(run_as(migrated, SOWN))
     assert _columns(migrated) == "video_id,language,kind,lines,fetched_at"
 
-    up = alembic(migrated, "upgrade", "head")
+    up = alembic(migrated, "upgrade", REVISION)
     assert up.returncode == 0, up.stdout + up.stderr
     assert _at(migrated) == REVISION
 
@@ -222,7 +222,7 @@ def test_what_the_old_rule_left_is_put_right_once(migrated: URL) -> None:
     )
     stored = f"{kept},{video_id(10)}:en:translation,{video_id(10)}:ru:asr"
     assert _tracks(migrated) == stored
-    later = alembic(migrated, "upgrade", "head")
+    later = alembic(migrated, "upgrade", REVISION)
     assert later.returncode == 0, later.stdout + later.stderr
     assert "Running upgrade" not in later.stdout + later.stderr
     assert _tracks(migrated) == stored
@@ -253,7 +253,7 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
         )
     )
 
-    up = alembic(migrated, "upgrade", "head")
+    up = alembic(migrated, "upgrade", REVISION)
     assert up.returncode == 0, up.stdout + up.stderr
     assert _at(migrated) == REVISION
     # Up again: the dub's captions are marked once more, and the tracks

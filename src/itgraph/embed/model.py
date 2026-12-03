@@ -14,7 +14,10 @@ model was trained with them and nothing below this module adds them.
 
 One text yields exactly one vector: a text longer than the model's
 512-token window is head-truncated by the tokenizer, at a length this
-module names, not a library default.
+module names, not a library default. A text meant to reach the model
+whole is cut to fit before that — a subtitle track, by the chunker — and
+the wrapper says how much fits: it counts a text's tokens with the same
+tokenizer file loaded a second time, left untruncated for the count.
 """
 
 from collections.abc import Sequence
@@ -69,6 +72,21 @@ class TokenizerLike(Protocol):
     ) -> list[EncodingLike]: ...
 
 
+class CountingTokenizerLike(Protocol):
+    """The one method the wrapper calls to count a text's tokens.
+
+    ``tokenizers``' spelling again. The instance behind it is the same
+    file as the embedding tokenizer's with nothing switched on — neither
+    truncation nor padding — so a count is never the window's edge.
+    """
+
+    def encode(
+        self,
+        sequence: str,
+        add_special_tokens: bool = ...,
+    ) -> EncodingLike: ...
+
+
 class SessionLike(Protocol):
     """The inference session's one method the wrapper calls."""
 
@@ -82,14 +100,20 @@ class SessionLike(Protocol):
 class EmbeddingModel:
     """Passages in, float16 bytes out; one query at a time.
 
-    The session and tokenizer arrive by protocol rather than by class,
+    The sessions and tokenizers arrive by protocol rather than by class,
     so the tests stand in for both without the weights and without
     pretending a 235 MB file exists.
     """
 
-    def __init__(self, session: SessionLike, tokenizer: TokenizerLike) -> None:
+    def __init__(
+        self,
+        session: SessionLike,
+        tokenizer: TokenizerLike,
+        counting: CountingTokenizerLike,
+    ) -> None:
         self.session = session
         self.tokenizer = tokenizer
+        self.counting = counting
 
     @classmethod
     def load(cls, model_dir: Path) -> EmbeddingModel:
@@ -127,7 +151,28 @@ class EmbeddingModel:
         # runtime they are properties, so mypy cannot be shown what the
         # wrapper's every call proves. Everything inside is checked
         # against the protocol; only this handover is trusted.
-        return cls(session, cast(TokenizerLike, tokenizer))
+        return cls(
+            session,
+            cast(TokenizerLike, tokenizer),
+            # The same file again, as it came: no truncation, no padding.
+            cast(
+                CountingTokenizerLike, Tokenizer.from_file(str(tokenizer_file))
+            ),
+        )
+
+    def count_tokens(self, text: str) -> int:
+        """How many tokens the tokenizer makes of ``text``, past the
+        window too — the embedding tokenizer would stop at its edge."""
+        return len(self.counting.encode(text, add_special_tokens=False).ids)
+
+    def passage_budget(self) -> int:
+        """The tokens of text a passage may hold and reach the model whole.
+
+        The window, less what the tokenizer puts around every passage —
+        ``<s>``, the prefix and ``</s>``, as it counts the bare prefix.
+        """
+        frame = len(self.counting.encode(PASSAGE_PREFIX).ids)
+        return MAX_TOKENS - frame
 
     def embed_passages(self, texts: Sequence[str]) -> list[bytes]:
         """Embed stored texts: each becomes one float16 little-endian blob."""

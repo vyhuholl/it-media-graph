@@ -27,6 +27,13 @@ from itgraph.db.models import (
     DiscoverySource,
     RawMessage,
     TgPostEmbedding,
+    YtDiscoveryPath,
+    YtRawSubtitle,
+    YtRawVideo,
+    YtSubtitleChunkEmbedding,
+    YtSubtitleEmbedding,
+    YtSubtitleKind,
+    YtSubtitleLang,
 )
 from itgraph.embed import model as embed_model
 
@@ -100,7 +107,8 @@ def test_embed_runs_the_loop_and_prints_its_line(
     assert result.exit_code == 0
     # One texted post embedded; the media-only message is not a text.
     assert result.output.strip() == (
-        "embedded 1 Telegram and 0 YouTube texts (multilingual-e5-small-o4)"
+        "embedded 1 Telegram and 0 YouTube texts, and chunked 0 subtitle "
+        "tracks into 0 chunks (multilingual-e5-small-o4)"
     )
 
 
@@ -129,6 +137,117 @@ def test_search_with_nothing_embedded_says_so_cleanly(
 
     assert result.exit_code == 0
     assert "nothing to search yet" in result.output
+
+
+def _seed_fragment(url: str) -> None:
+    """A second video of the same channel, found by a chunk of its
+    subtitles: one track, one chunk, whose first line starts at 12:34."""
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                session.add(_video())
+                await session.flush()
+                session.add(
+                    YtRawSubtitle(
+                        video_id="fakevideo01",
+                        lang=YtSubtitleLang.EN,
+                        language="en",
+                        kind=YtSubtitleKind.ASR,
+                        lines=[
+                            {
+                                "start": 754_000,
+                                "duration": 900,
+                                "text": "the line that matches",
+                            }
+                        ],
+                        fetched_at=NOW,
+                    )
+                )
+                await session.flush()
+                session.add(
+                    YtSubtitleEmbedding(
+                        video_id="fakevideo01",
+                        lang=YtSubtitleLang.EN,
+                        track_read_at=NOW,
+                        model_key="multilingual-e5-small-o4",
+                    )
+                )
+                await session.flush()
+                session.add(
+                    YtSubtitleChunkEmbedding(
+                        video_id="fakevideo01",
+                        chunk_no=1,
+                        first_line=0,
+                        last_line=0,
+                        vec=vector(1.0),
+                    )
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _video() -> YtRawVideo:
+    return YtRawVideo(
+        video_id="fakevideo01",
+        payload={"snippet": {"title": "A Title That Says Nothing"}},
+        fetched_at=NOW,
+        discovered_at=NOW,
+        discovered_via=YtDiscoveryPath.FIRST,
+        due_at=None,
+    )
+
+
+def test_search_prints_a_fragment_with_its_time(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    """Found by a chunk of its subtitles: the line says where in the
+    video, and its link opens the video there. Both sources by default,
+    so the post is listed too."""
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed(cli_database, with_embedding=True)
+    _seed_fragment(cli_database)
+
+    result = runner.invoke(app, ["search", "anything"])
+
+    assert result.exit_code == 0
+    assert "telegram" in result.output
+    assert " youtube 12:34  " in result.output
+    assert "the line that matches" in result.output
+    assert (
+        "https://www.youtube.com/watch?v=fakevideo01&t=754s" in result.output
+    )
+
+
+def test_search_source_telegram_leaves_youtube_out(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed(cli_database, with_embedding=True)
+    _seed_fragment(cli_database)
+
+    result = runner.invoke(app, ["search", "anything", "--source", "tg"])
+
+    assert result.exit_code == 0
+    assert "telegram" in result.output
+    assert "youtube" not in result.output
+
+
+def test_search_source_youtube_leaves_telegram_out(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed(cli_database, with_embedding=True)
+    _seed_fragment(cli_database)
+
+    result = runner.invoke(app, ["search", "anything", "--source", "yt"])
+
+    assert result.exit_code == 0
+    assert "youtube 12:34" in result.output
+    assert "telegram" not in result.output
 
 
 def test_a_missing_model_fails_with_the_loaders_sentence(

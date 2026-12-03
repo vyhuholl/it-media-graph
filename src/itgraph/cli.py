@@ -43,6 +43,11 @@ from itgraph.db.models import (
     YtRejectReason,
     YtSearchType,
 )
+
+# At the top, where the other embedding imports stay inside the
+# commands: this module reads no environment, and an option's choices
+# are needed to describe the option.
+from itgraph.embed.search import Source
 from itgraph.yt.affiliation.signals import (
     DEFAULT_THRESHOLDS as YT_DEFAULT_THRESHOLDS,
 )
@@ -4386,8 +4391,12 @@ def embed() -> None:
     interrupted one is resumed by the next, and a model change re-embeds
     everything with no special mode. A YouTube text whose refreshed
     title or description changed is re-embedded; an unchanged one is
-    left alone. Makes no network request of any kind and takes no
-    session lease. Runs nightly on the host.
+    left alone. A video's subtitles are embedded as chunks of its
+    searchable track — the English one where one is stored, otherwise
+    the Russian one — and chunked again when that track is replaced by
+    a better one, when the English one arrives or when the model
+    changes. Makes no network request of any kind and takes no session
+    lease. Runs nightly on the host.
     """
     from itgraph.config import settings
     from itgraph.db.embed import run_embed
@@ -4414,15 +4423,23 @@ def search(
     top: Annotated[
         int, typer.Option(min=1, help="How many results to print.")
     ] = 20,
+    source: Annotated[
+        Source,
+        typer.Option(help="Where to look: Telegram, YouTube, or both."),
+    ] = Source.ALL,
 ) -> None:
     """Find posts and videos by what they are about, not by their words.
 
-    The query is embedded with the model the image carries, Telegram
-    texts and YouTube texts are ranked together by cosine, and the best
-    matches print with their channel, date and a link — a Russian query
-    finds English posts and the other way round. Says so and exits
-    cleanly when nothing has been embedded yet. Reaches nothing beyond
-    the database; run it through the console.
+    The query is embedded with the model the image carries, the texts of
+    the sources asked for are ranked together by cosine — Telegram posts;
+    YouTube videos by their title and description, or by a chunk of
+    their subtitles — and the best matches print with their channel,
+    date and a link: a Russian query finds English texts and the other
+    way round. A video is listed once, by its best vector; found by a
+    chunk of its subtitles, its line carries the chunk's time in the
+    video and its link opens the video there. Says so and exits cleanly
+    when nothing has been embedded yet. Reaches nothing beyond the
+    database; run it through the console.
     """
     from itgraph.config import settings
     from itgraph.db.session import Database
@@ -4433,7 +4450,9 @@ def search(
         model = EmbeddingModel.load(settings.embed_model_dir)
         database = Database()
         try:
-            hits = await run_search(database, model, query, top=top)
+            hits = await run_search(
+                database, model, query, top=top, source=source
+            )
         finally:
             await database.dispose()
         if not hits:
@@ -4443,8 +4462,11 @@ def search(
             )
             return
         for place, hit in enumerate(hits, start=1):
+            # A fragment's time follows its platform; nothing does for a
+            # post, or for a video found by its title.
+            where = f" {hit.at}" if hit.at else ""
             typer.echo(
-                f"{place:>3}  {hit.score:.3f}  {hit.platform}  "
+                f"{place:>3}  {hit.score:.3f}  {hit.platform}{where}  "
                 f"{hit.date}  {hit.channel}"
             )
             typer.echo(f"        {hit.body_head}")

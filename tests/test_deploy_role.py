@@ -1079,6 +1079,17 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
     assert "TELEGRAM_API_HASH" not in keys_read(objects, subtitles)
 
 
+def test_the_console_holds_the_search_and_the_whole_corpus(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """`itgraph search` runs in a console of any variant and holds the
+    model and every vector as one matrix: about 2.5 GB at the end of
+    the subtitles backfill, which is to sit inside the limit."""
+    for job in console_jobs(everything(rendered["a"])).values():
+        [container] = job["spec"]["template"]["spec"]["containers"]
+        assert container["resources"]["limits"]["memory"] == "4Gi"
+
+
 def test_nothing_ignored_is_in_the_image() -> None:
     """An allowlist, so `.env`, a session or a dump cannot be named by accident."""
     rules = [

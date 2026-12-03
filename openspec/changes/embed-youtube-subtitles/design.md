@@ -33,11 +33,11 @@ English where it is stored, otherwise Russian (2026-12-03): a video with both is
 
 ### 2. A chunk is as long as the window — **not covered by the requirements**
 
-512 tokens is about 150 seconds of speech. Why the window and not less: a vector costs 768 bytes in the database and 1,536 in the search's matrix, and rides in every full dump. Half the window would be twice the rows — about 1.5 million, 1.4 GB in the database and 2.3 GB in the matrix — to resolve moments of 75 seconds. Why no overlap: adjacent chunks sharing lines make a near-duplicate hit for every video, and a cut between lines already falls at a sentence's edge most of the time. What it costs: a statement of a few seconds is averaged with some forty others, so a query about a passing mention ranks its chunk below a query about the chunk's subject. The number is one constant, `CHUNK_TOKENS`; the tables and the job do not change with it, a re-chunk is one run, and it is the first thing to calibrate once a few thousand videos are in.
+512 tokens is about 150 seconds of speech. Why the window and not less: a vector costs 768 bytes in the database and 1,536 in the search's matrix, and rides in every full dump. Half the window would be twice the rows — about 1.5 million, 1.4 GB in the database and 2.3 GB in the matrix — to resolve moments of 75 seconds. Why no overlap: adjacent chunks sharing lines make a near-duplicate hit for every video, and a cut between lines already falls at a sentence's edge most of the time. What it costs: a statement of a few seconds is averaged with some forty others, so a query about a passing mention ranks its chunk below a query about the chunk's subject. The length is not a number of its own: the wrapper derives the budget from the window, and a shorter chunk is one cap on that budget — the tables and the job do not change with it, a re-chunk is one run, and it is the first thing to calibrate once a few thousand videos are in.
 
 ### 3. A cut falls between lines, at a pause where there is one — **not covered by the requirements**
 
-Lines are taken in order while their tokens fit the budget: the window, less the five the prefix and the special tokens take, less a small slack — lines are counted apart while the model reads them joined. When the next line would not fit, the chunk ends before it. Where a pause — an interval between starts longer than `PAUSE_MS`, 4,000 by the measured distribution — falls among the last fifth of the chunk, the chunk ends at the pause and the lines after it open the next one. A line too long for a window is split between words, its pieces in order; a line without text is not counted. Nothing else in a track is treated specially: sound tags are embedded as they stand, 7,726 lines in 3.4 million.
+Lines are taken in order while their tokens fit the budget: the window, less what the tokenizer puts around every passage — `<s>`, the `passage: ` prefix and `</s>`, five tokens of this tokenizer's, as the wrapper counts them. When the next line would not fit, the chunk ends before it. Where a pause — an interval between starts longer than `PAUSE_MS`, 4,000 by the measured distribution — falls among the last fifth of the chunk, the chunk ends at the pause and the lines after it open the next one. A line too long for a window is split between words, its pieces in order; a line without text is not counted. A chunk is closed only when its lines, read joined, fit: lines are counted one at a time to fill it and the model reads them joined, so the joined count is the one asked last, and a chunk gives lines back until it passes. Nothing else in a track is treated specially: sound tags are embedded as they stand, 7,726 lines in 3.4 million.
 
 Why pauses: a generated track carries no punctuation, so a pause is the only mark of a sentence's end, and a cut at one keeps the halves of a sentence out of two chunks. It is a preference — a third of the chunks find no pause in their last fifth and cut at the window's edge, as they would without the rule.
 
@@ -91,13 +91,13 @@ Rejected: a float16 matrix cast a block at a time (half the memory, another thin
 
 ## Risks / Trade-offs
 
-- [A chunk of 512 tokens dilutes a passing mention] → read first once a few thousand videos are chunked; `CHUNK_TOKENS` is one constant and a re-chunk is one run.
+- [A chunk of 512 tokens dilutes a passing mention] → read first once a few thousand videos are chunked; the budget is one number in the wrapper, and a re-chunk is one run.
 - [The merged list for `all` leans to the query's language] → measured; the operator's answer is `--source`; a merge that corrects it waits for lists in use.
 - [A chunk's cosine and a short post's are not on one scale] → the same reading; if `all` drifts to one kind, normalise within a kind, in a later change.
 - [Full dumps grow by about 2 GB] → about 1.3 GB of tracks from the subtitles change already deployed and 0.7 GB of chunks; the off-site tiers are checked before the release. Embeddings are derived, so a restore is completed by `itgraph embed`.
 - [The test environment after the deploy] → its embed job chunks the restored copy for hours on four vCPUs; the deploy and its checks are timed outside that run, as on 2026-11-22.
 - [The first weeks' nights] → the longest videos come first: 60,000 to 120,000 chunks a night, 3 to 6 hours on four threads, inside the deadline; a Job by hand is the alternative.
-- [Lines are counted apart while the model reads them joined] → the budget keeps a slack; the wrapper counts with the same tokenizer file loaded a second time, without truncation.
+- [Lines are counted apart while the model reads them joined] → a chunk is closed only when its lines, read joined, fit; the wrapper counts with the same tokenizer file loaded a second time, without truncation.
 - [A pause is not always a sentence's end] → a preference only; a cut elsewhere loses what the window's edge would have lost anyway.
 
 ## Migration Plan

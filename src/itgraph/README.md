@@ -1779,3 +1779,22 @@ uv run itgraph comments "https://t.me/some_channel/1234" --limit 3
 ```
 
 The command reaches nothing beyond the database: no request to either platform, no quota unit, no session lease. Where nothing has been read yet it says so — readings accumulate from the release onward, and the backfill switch fills older posts when it is turned on.
+
+## Text embeddings: `embed` and `search`
+
+A vector is made for what a text is about, so that it is found by its subject and not by its words. Nothing is collected for it: the texts are already stored — a Telegram post's text, a YouTube video's title and description, and a video's subtitles.
+
+```bash
+uv run itgraph embed                              # the nightly job: what is missing or stale, and nothing else
+uv run itgraph search "why do pods get evicted"   # Telegram and YouTube together
+uv run itgraph search "..." --source yt           # YouTube alone; `--source tg` is Telegram alone
+uv run itgraph search "..." --top 5
+```
+
+**What is embedded.** One vector for a Telegram text and one for a video's title with its description — a text longer than the model's window is embedded from its head and its tail discarded. A video's subtitles are too long for that and are embedded as chunks. The video's English track is the one embedded where a track is stored, otherwise its Russian one; it is cut at line boundaries into chunks that each fit the window — about 150 seconds of speech — at a pause where one falls near the cut, so that every line is in exactly one chunk and nothing is lost. A vector a chunk, in `yt_subtitle_chunk_embeddings`, naming the lines it was made from; a chunk's time and text are read from its track when a result prints them, never copied. A video is chunked again when its track is replaced by a better one or its English track arrives. The model is `intfloat/multilingual-e5-small`, carried in the image, and every row names it: another model is every row embedded again under the new name, never a migration.
+
+**The job.** `itgraph embed` embeds what is missing or stale, one committed batch at a time: the first run on a database is the backfill, an interrupted run is resumed by the next, and a day's increment is minutes. It runs once a day at 04:00 Moscow time, on the schedule the role is given (`itgraph_embed_schedule`), and reaches nothing beyond the database. The first pass over a database's subtitles is hours rather than minutes, and is left to successive nightly runs or taken at once by `scripts/on-host.sh embed`, which starts the job from its CronJob's template, with the memory and the deadline it needs.
+
+**The search.** `itgraph search` embeds the query with the same model and ranks by cosine, brute force over every vector in memory. A video is listed once, by its best vector — the one made from its title and description, or the best of its chunks; found by a chunk, its line carries the chunk's time in the video and its link opens the video there. `--source tg` or `--source yt` searches one platform; by default both are ranked in one list.
+
+**One list over both platforms is not an even one.** A text in the query's language scores a little above the same text in another language: measured on twelve synthetic pairs, by 0.01 for a Russian query and 0.03 for an English one, against 0.04 to 0.06 between a relevant and an unrelated text. A Russian query therefore leans to Telegram's posts and an English one to YouTube's; a source of its own is the way around it. Through the console, as [Running from the host](#running-from-the-host) says.

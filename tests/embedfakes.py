@@ -36,6 +36,10 @@ class FakeEmbeddingModel:
     text gets ``default``, so a test names only the vectors it means to
     reason about and the rest still embed as something valid. The query
     is always ``query`` — one query per search is the interface.
+
+    A token is a word and a passage's budget is ``budget`` tokens: what
+    the chunker needs, small enough that a track of a few lines makes
+    several chunks.
     """
 
     def __init__(
@@ -44,12 +48,20 @@ class FakeEmbeddingModel:
         passages: dict[str, bytes] | None = None,
         query: bytes | None = None,
         default: bytes | None = None,
+        budget: int = 4,
     ) -> None:
         self.passages = passages or {}
         self.query = query if query is not None else vector(1.0)
         self.default = default if default is not None else vector(0.0, 1.0)
+        self.budget = budget
         self.passages_seen: list[str] = []
         self.queries_seen: list[str] = []
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split())
+
+    def passage_budget(self) -> int:
+        return self.budget
 
     def embed_passages(self, texts: Sequence[str]) -> list[bytes]:
         self.passages_seen.extend(texts)
@@ -70,6 +82,12 @@ class FlakyModel:
     def __init__(self, inner: FakeEmbeddingModel, calls_before_failure: int):
         self.inner = inner
         self.calls_left = calls_before_failure
+
+    def count_tokens(self, text: str) -> int:
+        return self.inner.count_tokens(text)
+
+    def passage_budget(self) -> int:
+        return self.inner.passage_budget()
 
     def embed_passages(self, texts: Sequence[str]) -> list[bytes]:
         if self.calls_left <= 0:

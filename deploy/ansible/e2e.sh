@@ -766,12 +766,33 @@ kubectl -n "$namespace" delete job e2e-offer >/dev/null
 	fail "the copy's selection of the day was not recorded"
 ok "Telegram's rising selection is scheduled on the copy, and a run records its day"
 kubectl -n "$namespace" get cronjob itgraph-embed >/dev/null 2>&1 || fail "no embedding job where nothing is collected"
+# A synthetic track on a synthetic video, for the pass to chunk: the image's
+# tokenizer, the chunker and the model meet nowhere else. Three hundred made-up
+# lines, a line every 2.3 seconds as a generated track has them.
+psql_in "$namespace" "
+	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
+	VALUES ('e2eChunk001', jsonb_build_object('snippet', jsonb_build_object('title', 'A synthetic talk to chunk')),
+	        now(), now(), 'count');
+	INSERT INTO yt_raw_subtitles (video_id, lang, language, kind, lines, fetched_at)
+	SELECT 'e2eChunk001', 'en', 'en', 'asr',
+	       jsonb_agg(jsonb_build_object('start', number * 2300, 'duration', 4300,
+	                                     'text', 'an invented line about kubernetes evicting pods number ' || number)
+	                 ORDER BY number),
+	       now()
+	  FROM generate_series(0, 299) AS number;" >/dev/null
 kubectl -n "$namespace" create job e2e-embed --from=cronjob/itgraph-embed >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-embed --timeout=300s >/dev/null || fail 'the embedding pass failed on the copy'
 kubectl -n "$namespace" delete job e2e-embed >/dev/null
 [ "$(read_rows 'SELECT count(*) FROM tg_post_embeddings')" -gt 0 ] ||
 	fail "the copy's texts were not embedded"
-ok "the embedding pass is scheduled on the copy, and a run embeds its texts with the model from the image"
+# Chunked whole: every one of the 300 lines in exactly one chunk — their runs
+# sum to 300 — in order, from the first to the last.
+chunked="$(read_rows "SELECT COALESCE(sum(last_line - first_line + 1), 0) || ' lines in ' || count(*) || ' chunks, the last ending at line ' || COALESCE(max(last_line), -1) FROM yt_subtitle_chunk_embeddings WHERE video_id = 'e2eChunk001'")"
+[ "$chunked" != "0 lines in 0 chunks, the last ending at line -1" ] || fail "the copy's subtitles were not chunked"
+[ "$chunked" = "300 lines in ${chunked#300 lines in }" ] && [ "${chunked##*line }" = 299 ] ||
+	fail "the copy's subtitle track was not chunked whole: $chunked"
+psql_in "$namespace" "DELETE FROM yt_raw_videos WHERE video_id = 'e2eChunk001'" >/dev/null
+ok "the embedding pass is scheduled on the copy, a run embeds its texts with the model from the image, and chunks a subtitle track whole: $chunked"
 
 say 'a second restore, from a dump of the neutralised copy'
 dump_from_claim "$work/neutralised.dump"
