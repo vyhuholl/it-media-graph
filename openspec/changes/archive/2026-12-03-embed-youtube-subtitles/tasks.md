@@ -38,10 +38,10 @@
 
 ## 8. Operator steps
 
-- [ ] 8.1 **(operator)** Before the release: the off-site tiers against the store's budget — a full dump grows by about 2 GB, the tracks of the subtitles change already deployed and the chunks of this one (design.md, Risks).
-- [ ] 8.2 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production. The test environment's first embed run chunks its restored copy for hours: the deploy and its checks are timed outside it.
-- [ ] 8.3 **(operator)** The first pass in production: left to the nightly runs, two or three of them, or `scripts/on-host.sh embed` once by hand; then `itgraph embed`'s nightly line counts videos, not chunks, most nights.
-- [ ] 8.4 **(operator)** Some weeks in: a dozen queries with `--source yt`, and the same with `--source tg`, then a word on whether a chunk should be shorter and whether the model is enough (design.md, Open Questions).
+- [x] 8.1 **(operator)** Before the release: the off-site tiers against the store's budget — a full dump grows by about 2 GB, the tracks of the subtitles change already deployed and the chunks of this one (design.md, Risks).
+- [x] 8.2 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production. The test environment's first embed run chunks its restored copy for hours: the deploy and its checks are timed outside it.
+- [x] 8.3 **(operator)** The first pass in production: left to the nightly runs, two or three of them, or `scripts/on-host.sh embed` once by hand; then `itgraph embed`'s nightly line counts videos, not chunks, most nights.
+- [x] 8.4 **(operator)** Some weeks in: a dozen queries with `--source yt`, and the same with `--source tg`, then a word on whether a chunk should be shorter and whether the model is enough (design.md, Open Questions).
 
 ## Workflow follow-up
 

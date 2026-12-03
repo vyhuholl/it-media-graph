@@ -56,7 +56,7 @@ The system SHALL run the refresh daily on the collection host without an operato
 
 ### Requirement: Nothing Is Removed By Age
 
-YouTube data SHALL NOT be removed by age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, walk records and video embeddings stay until YouTube stops returning the object or the operator removes them. Answers guiding next requests — lookups, featured readings, search runs and results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); older ones stay unread until replaced.
+YouTube data SHALL NOT be removed by age: channel and video payloads, readings, comment threads, subtitle tracks, lookups, featured readings, search runs and results, walk records, video embeddings and subtitle embeddings stay until YouTube stops returning the object or the operator removes them. Answers guiding next requests — lookups, featured readings, search runs and results — SHALL be read only while younger than `youtube_answers_fresh_days` (30 by default); older ones stay unread until replaced.
 
 #### Scenario: An old payload is kept
 
@@ -68,7 +68,7 @@ YouTube data SHALL NOT be removed by age: channel and video payloads, readings, 
 
 - **GIVEN** a video whose payload was fetched 31 days ago, with readings taken 32 and 31 days ago
 - **WHEN** any YouTube command runs
-- **THEN** the video, both readings and its embedding are still there
+- **THEN** the video, both readings and its embeddings are still there
 
 #### Scenario: Old comment threads are kept
 
@@ -78,9 +78,9 @@ YouTube data SHALL NOT be removed by age: channel and video payloads, readings, 
 
 #### Scenario: An old subtitle track is kept
 
-- **GIVEN** a video whose subtitle track was read 60 days ago
+- **GIVEN** a video whose subtitle track was read 60 days ago and embedded
 - **WHEN** any YouTube command runs
-- **THEN** the track is still there
+- **THEN** the track is still there, with its embedding
 
 #### Scenario: An old lookup is kept and not read
 
@@ -183,13 +183,13 @@ A review file holds collected channel data. Its header SHALL say to delete it on
 
 ### Requirement: Videos That Disappear
 
-The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle tracks and its embedding. One missing video MUST NOT cost the other videos in the same request their reading.
+The system SHALL remove at once a tracked video YouTube no longer returns when asked for by id, with its readings, its comment threads, its subtitle tracks, its video embedding and its subtitle embeddings. One missing video MUST NOT cost the other videos in the same request their reading.
 
 #### Scenario: A deleted or private video
 
-- **GIVEN** a tracked video with readings, comment threads and two subtitle tracks
+- **GIVEN** a tracked video with readings, comment threads, two subtitle tracks and their embeddings
 - **WHEN** a request for it is answered without it
-- **THEN** its payload, every reading of it, its comment threads, its subtitle tracks and its embedding are removed
+- **THEN** its payload, every reading of it, its comment threads, its subtitle tracks and its embeddings are removed
 
 #### Scenario: One missing video in a batch
 
