@@ -1,0 +1,223 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: What Is Embedded
+
+The system SHALL embed the text of every Telegram message the raw layer holds, the title and description of every YouTube video the raw layer holds, title and description joined into one text, and the subtitles of every video that has a track, as chunks. A message without text SHALL NOT be embedded. A video without a description SHALL still be embedded from its title alone.
+
+#### Scenario: A post with text
+
+- **GIVEN** a Telegram message whose stored payload carries a non-empty text
+- **WHEN** the embedding job runs
+- **THEN** the text is embedded
+
+#### Scenario: A media-only message
+
+- **GIVEN** a Telegram message whose payload carries no text
+- **WHEN** the embedding job runs
+- **THEN** no embedding is made for it
+
+#### Scenario: A video without a description
+
+- **GIVEN** a YouTube video whose payload carries a title and an empty description
+- **WHEN** the embedding job runs
+- **THEN** the title alone is embedded
+
+#### Scenario: A video with subtitles and a description
+
+- **GIVEN** a video with a title, a description and a stored subtitle track
+- **WHEN** the embedding job runs
+- **THEN** the video keeps one embedding made from its title and description
+- **AND** its track gets one embedding a chunk
+
+### Requirement: Long Texts Are Embedded From The Head
+
+A Telegram text, or a YouTube title with description, longer than the model's input window SHALL be embedded from the head, its tail discarded, so one text yields exactly one vector. A subtitle track SHALL NOT be embedded that way: it is embedded whole, as chunks.
+
+#### Scenario: A post longer than the window
+
+- **GIVEN** a Telegram post whose text is longer than the model's input window
+- **WHEN** it is embedded
+- **THEN** one vector is made, from the beginning of the text
+
+#### Scenario: A long description
+
+- **GIVEN** a video whose joined title and description exceed the model's input window
+- **WHEN** it is embedded
+- **THEN** one vector is made, from the beginning of the joined text
+
+### Requirement: The Embedding Job
+
+`itgraph embed` SHALL embed texts and subtitle chunks whose embedding is missing or stale, and nothing else, in batches; an interrupted run SHALL be continued by the next, without re-embedding what is already done. The job SHALL reach nothing beyond the database: the model travels in the image, and nothing is downloaded at runtime.
+
+#### Scenario: The nightly increment
+
+- **GIVEN** posts and videos collected since the last run, beside rows embedded before
+- **WHEN** the embedding job runs
+- **THEN** the new texts are embedded and the earlier rows are not touched
+
+#### Scenario: An interrupted backfill resumes
+
+- **GIVEN** a backfill that stopped part way through the corpus
+- **WHEN** the job runs again
+- **THEN** it continues from where it stopped, embedding only what is still missing
+
+#### Scenario: A burst is spread over runs
+
+- **GIVEN** a day that added thousands of texts in a new seed's history walk
+- **WHEN** one run's batches end
+- **THEN** the run finishes and the next run's work is what remained
+
+#### Scenario: Nothing beyond the database
+
+- **WHEN** the job's pod is rendered
+- **THEN** it holds the configuration and the database's URL and no other secret, and may reach the database and nothing else
+
+#### Scenario: A long track among the day's texts
+
+- **GIVEN** a track due whose chunks take several batches to embed, beside the day's new posts
+- **WHEN** the embedding job runs
+- **THEN** every chunk of the track is embedded and stored with its video's row, and the posts are embedded too
+
+#### Scenario: A run that dies inside a track
+
+- **GIVEN** a track whose chunks are embedded in several batches
+- **WHEN** the run dies after the first of them and before the video is written
+- **THEN** no chunk of that video is stored
+- **AND** the next run chunks the video from its first line
+
+### Requirement: Semantic Search
+
+`itgraph search` SHALL embed the query with the configured model, rank Telegram and YouTube texts together by cosine similarity to it, and print the top results with each text's channel, date and a link to the post or video. It SHALL take the sources to search — Telegram, YouTube or both — and search both unless it is given them. It SHALL reach nothing beyond the database.
+
+#### Scenario: A query over both platforms
+
+- **WHEN** a query is searched
+- **THEN** Telegram posts and YouTube videos are ranked together, each result carrying its channel, date and link
+
+#### Scenario: Found by meaning, not by words
+
+- **GIVEN** a post about the query's subject that shares no word with the query
+- **WHEN** the query is searched
+- **THEN** the post is among the ranked results
+
+#### Scenario: Nothing to search yet
+
+- **GIVEN** a database with no embeddings
+- **WHEN** a query is searched
+- **THEN** the command says there is nothing to search and exits cleanly
+
+#### Scenario: Telegram alone
+
+- **WHEN** a query is searched with Telegram as its source
+- **THEN** every result is a Telegram post
+
+#### Scenario: YouTube alone
+
+- **WHEN** a query is searched with YouTube as its source
+- **THEN** every result is a video, found by its title and description or by a chunk of its subtitles
+
+## ADDED Requirements
+
+### Requirement: A Video's Subtitles Are Embedded As Chunks
+
+A video's subtitles SHALL be embedded from one track: its English track where one is stored, otherwise its Russian one. The track SHALL be cut into chunks that each fit the model's input window, in order, so that every line of the track is in exactly one chunk and nothing is discarded. A line too long for one window SHALL be split between words.
+
+#### Scenario: A video with both tracks
+
+- **GIVEN** a video with an English track and a Russian one stored
+- **WHEN** its subtitles are embedded
+- **THEN** the chunks are made from the English track alone
+
+#### Scenario: A video with Russian alone
+
+- **GIVEN** a video with a Russian track and no English one
+- **WHEN** its subtitles are embedded
+- **THEN** the chunks are made from the Russian track
+
+#### Scenario: A track longer than the window
+
+- **GIVEN** a track three windows long
+- **WHEN** its subtitles are embedded
+- **THEN** it yields at least three chunks, every chunk fits the window, and every line of the track is in one of them
+
+#### Scenario: A line longer than the window
+
+- **GIVEN** a track whose one line is longer than the window
+- **WHEN** its subtitles are embedded
+- **THEN** its words are split in order over as many chunks as they need, and none is lost
+
+#### Scenario: A track with nothing to say
+
+- **GIVEN** a stored track with no lines, or with none that carry text
+- **WHEN** the embedding job runs
+- **THEN** no chunk is made for it
+- **AND** it is not chunked again while it stays as it is
+
+### Requirement: A Cut Falls Between Lines, At A Pause Where There Is One
+
+A chunk SHALL end between two lines, never inside one. Where the next line would not fit, the chunk SHALL end before it; where a pause — a longer interval between two lines' starts than the track's lines usually have — falls among the last lines of the chunk, the chunk SHALL end at that pause instead.
+
+#### Scenario: No pause near the end
+
+- **GIVEN** lines of one length and no pause between them, more of them than one window holds
+- **WHEN** the track is chunked
+- **THEN** the first chunk holds every line that fits the window and no more
+- **AND** the second begins with the first line that did not fit
+
+#### Scenario: A pause near the end
+
+- **GIVEN** the same lines, with a pause between two lines near where the first chunk must end
+- **WHEN** the track is chunked
+- **THEN** the first chunk ends at the pause
+
+### Requirement: A Video Is Chunked Again When Its Track Changes
+
+A video's subtitle embedding SHALL name the track its chunks were made from — its language and the time it was read — and the model that made them. A track replaced by a better one, the arrival of the video's English track, or another configured model SHALL chunk the video again, whole. While its track stays as it is, a video's chunks MUST NOT be made again.
+
+#### Scenario: A better track replaces the stored one
+
+- **GIVEN** a video chunked from a generated track, and a reading that stores a track written by hand in its place
+- **WHEN** the embedding job runs
+- **THEN** the video's chunks are made again from the track written by hand, and none of the old chunks remains
+
+#### Scenario: The English track arrives
+
+- **GIVEN** a video chunked from its Russian track, and a later reading that stores its English track
+- **WHEN** the embedding job runs
+- **THEN** its chunks are made again from the English track, and no chunk of the Russian track remains
+
+#### Scenario: An unchanged track is left alone
+
+- **GIVEN** a video whose track was not replaced by its second reading
+- **WHEN** the embedding job runs
+- **THEN** its chunks are not made again
+
+#### Scenario: The configured model changes
+
+- **GIVEN** chunks made by one model, and a configuration that names another
+- **WHEN** the embedding job runs
+- **THEN** the video is chunked again under the new model's name
+
+### Requirement: A Video Is Listed Once
+
+`itgraph search` SHALL list a video at most once, by its best vector: the one made from its title and description, or the best of its chunks. A result found by a chunk SHALL carry the chunk's time in the video, and its link SHALL open the video at that time.
+
+#### Scenario: Found in its subtitles
+
+- **GIVEN** a video whose title and description rank below the last place printed, and one of whose chunks ranks above it
+- **WHEN** YouTube is searched
+- **THEN** the video is listed once, with the chunk's time and a link that opens the video at it
+
+#### Scenario: Found twice
+
+- **GIVEN** a video whose title and description and one of its chunks both rank
+- **WHEN** YouTube is searched
+- **THEN** it is listed once, by whichever ranks higher
+
+#### Scenario: Found by its title alone
+
+- **GIVEN** a video with no subtitle track whose title and description rank
+- **WHEN** YouTube is searched
+- **THEN** it is listed with a link to the video and no time
