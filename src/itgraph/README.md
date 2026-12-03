@@ -1314,6 +1314,16 @@ This is not a tunnel to Postgres. With a tunnel, local code could outpace the ho
 
 Each command runs in a dedicated Job built from what the role deployed, so it executes the deployed image rather than local code. The Job is deleted once the command exits. Maximum lifetime is four hours: a command running longer is terminated, and `backfill` resumes from where it left off on rerun.
 
+A long command is left to its Job instead, and the terminal is free. `embed` and a resume of the subtitles pass are; any other command is with `--detach`, after the variant flag — for a pass a schedule runs that has to be started by hand:
+
+```bash
+scripts/on-host.sh embed
+scripts/on-host.sh --subtitles yt subtitles --resume
+scripts/on-host.sh --detach yt backfill
+```
+
+There the command is the Job's own: `embed` from its CronJob's template, which carries the memory and the deadline it needs; any other from the console's manifest, with the command in the sleep's place and the same four hours as its bound. The script returns once the Job has run for twenty seconds without failing, printing what it has said so far, its name, and the commands to follow its logs, read its status and remove it — or at once if the Job has already ended, with what it said and its exit status. One that fails inside those seconds ends the script with status 1 and its last lines. Nothing is exec'd into the Job and nothing deletes it: an interrupted pass is resumed by the next run, the Job's own deadline ends a stuck one, and its logs stay — a day for a console's, until they are no longer wanted for `embed`'s. The two output streams arrive as one, and such a command reads no standard input: an argument of `-` alone is refused.
+
 Commands needing the Telegram session — `resolve`, `backfill`, `metadata` — conflict with the collector: [one process holds the session](#one-process-holds-the-session). Forgetting to stop it is not a disaster — the command refuses and names the holder — and the normal sequence is:
 
 ```bash
@@ -1324,10 +1334,11 @@ scripts/on-host.sh --loop start    # returns once the collector is ready again �
 
 Waiting for the pod to terminate is half of what `stop` does: without it, the next command races the shutting-down collector for the session and loses.
 
-The subtitles pass is run by hand through its own variant, which reaches the subtitles' proxy and the database and holds no Telegram credential — a first run before the ceiling is raised, a resume, a skip:
+The subtitles pass is run by hand through its own variant, which reaches the subtitles' proxy and the database and holds no Telegram credential — a first run before the ceiling is raised, a resume, a skip. The resume is a whole pass, so it is left to its Job as [above](#running-from-the-host); the others are read here:
 
 ```bash
 scripts/on-host.sh --subtitles yt subtitles --limit 3
+scripts/on-host.sh --subtitles yt subtitles --resume   # left to its Job: the terminal is free
 ```
 
 Printing what is stored needs neither: `scripts/on-host.sh yt subtitles <link or id>` reads the database alone.
@@ -1793,7 +1804,7 @@ uv run itgraph search "..." --top 5
 
 **What is embedded.** One vector for a Telegram text and one for a video's title with its description — a text longer than the model's window is embedded from its head and its tail discarded. A video's subtitles are too long for that and are embedded as chunks. The video's English track is the one embedded where a track is stored, otherwise its Russian one; it is cut at line boundaries into chunks that each fit the window — about 150 seconds of speech — at a pause where one falls near the cut, so that every line is in exactly one chunk and nothing is lost. A vector a chunk, in `yt_subtitle_chunk_embeddings`, naming the lines it was made from; a chunk's time and text are read from its track when a result prints them, never copied. A video is chunked again when its track is replaced by a better one or its English track arrives. The model is `intfloat/multilingual-e5-small`, carried in the image, and every row names it: another model is every row embedded again under the new name, never a migration.
 
-**The job.** `itgraph embed` embeds what is missing or stale, one committed batch at a time: the first run on a database is the backfill, an interrupted run is resumed by the next, and a day's increment is minutes. It runs once a day at 04:00 Moscow time, on the schedule the role is given (`itgraph_embed_schedule`), and reaches nothing beyond the database. The first pass over a database's subtitles is hours rather than minutes, and is left to successive nightly runs or taken at once by `scripts/on-host.sh embed`, which starts the job from its CronJob's template, with the memory and the deadline it needs.
+**The job.** `itgraph embed` embeds what is missing or stale, one committed batch at a time: the first run on a database is the backfill, an interrupted run is resumed by the next, and a day's increment is minutes. It runs once a day at 04:00 Moscow time, on the schedule the role is given (`itgraph_embed_schedule`), and reaches nothing beyond the database. The first pass over a database's subtitles is hours rather than minutes, and is left to successive nightly runs or taken at once by `scripts/on-host.sh embed`, which starts the job from its CronJob's template, with the memory and the deadline it needs, and returns once the job has started, leaving it to run and its logs to the Job.
 
 **The search.** `itgraph search` embeds the query with the same model and ranks by cosine, brute force over every vector in memory. A video is listed once, by its best vector — the one made from its title and description, or the best of its chunks; found by a chunk, its line carries the chunk's time in the video and its link opens the video there. `--source tg` or `--source yt` searches one platform; by default both are ranked in one list.
 

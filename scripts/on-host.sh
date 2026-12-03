@@ -33,8 +33,25 @@
 # Each command gets a Job of its own, made from what the deploy left in the
 # namespace, so it runs the deployed image and two commands cannot collide. The
 # Job is deleted when the command ends. A machine that goes away leaves it to
-# sleep out its time and go by itself. That time is four hours, and it bounds the
-# command too: one still running then is cut off.
+# sleep out its time and go by itself. That time is four hours, and it bounds
+# the command too: one still running then is cut off.
+#
+# A long command is left to its Job instead, and this terminal is free: `embed`,
+# which cannot run in the console's Job — a first backfill, or a model change,
+# is hours against the console's time, and only the nightly increment is
+# minutes, nor does the console cap its CPU; a resume of the subtitles pass,
+# which is a whole pass by nature; and any command started with `--detach`, for
+# a pass a schedule runs that has to be started by hand. There the command is
+# the Job's own — `embed` from its CronJob's template, which carries the cores,
+# the memory and the deadline the role sized for it; any other from the
+# console's manifest, bounded as the console's four hours are — so nothing is
+# exec'd into it, its two streams arrive as one, and it reads no standard input.
+# The script returns once the Job has held for twenty seconds without failing,
+# or at once if the Job has already ended, with what it said and its exit
+# status. The Job is left in place — an interrupted pass is resumed by the next
+# run, and the Job's own deadline ends a stuck one — and keeps its logs: a day
+# for a console's, until they are no longer wanted and it is removed by hand
+# for `embed`'s.
 #
 # Not an SSH tunnel to Postgres: code here could run ahead of the host's schema,
 # and DATABASE_URL would switch between the working database and a local one —
@@ -47,8 +64,25 @@ set -euo pipefail
 NAMESPACE=${ITGRAPH_NAMESPACE:-itgraph}
 
 usage() {
-	echo "usage: $0 [--session | --subtitles | --backups] <itgraph arguments>   e.g. $0 yt channels" >&2
+	echo "usage: $0 [--session | --subtitles | --backups] [--detach] <itgraph arguments>   e.g. $0 yt channels" >&2
+	echo "       $0 embed" >&2
 	echo "       $0 --loop stop|start" >&2
+}
+
+# One argument as a JSON string. The host is not assumed to hold jq, and an
+# argument may hold a quote, a backslash or a newline.
+json_string() {
+	local text=${1//\\/\\\\} out="" char code i
+	text=${text//\"/\\\"}
+	for ((i = 0; i < ${#text}; i++)); do
+		char=${text:i:1}
+		code=$(printf '%d' "'$char")
+		if [ "$code" -lt 32 ]; then
+			printf -v char '\\u%04x' "$code"
+		fi
+		out+=$char
+	done
+	printf '"%s"' "$out"
 }
 
 if [ "$#" -eq 0 ]; then
@@ -95,65 +129,121 @@ if [ "$1" = "--loop" ]; then
 	esac
 fi
 
-# `embed` is the one command that cannot run in the console's Job: a
-# first backfill, or a model change, measured nine hours on four threads
-# against the console's four, and only the nightly increment is minutes.
-# Nor does the console cap its CPU, and the pass takes every core it can
-# see. It runs from its CronJob's template instead, which carries the
-# cores, the memory and the deadline the role sized for it.
-# The Job runs the command itself, so nothing is exec'd into it: the
-# output arrives as logs, followed to the run's end. The Job is left
-# in place when this machine goes away — an interrupted pass is resumed
-# by the next run, and the Job's own deadline ends a stuck one — and
-# deleted by hand once its logs are no longer wanted.
-if [ "$1" = "embed" ]; then
-	exec ssh -T "$ITGRAPH_SSH" "$(cat <<EOF
-job=\$($KUBECTL create job --from=cronjob/itgraph-embed \\
-	itgraph-embed-manual-\$(date +%s) -o name </dev/null) || exit 1
-echo "started: \$job" >&2
+# Which commands are left to their Job: `embed`; a resume of the subtitles pass,
+# a whole pass by nature, while the pass's other forms — a few videos, a skip, a
+# track printed — are read here; and whatever is started with `--detach`.
+DETACH=false
+if [ "$1" = embed ]; then
+	DETACH=true
+else
+	VARIANT=plain
+	while :; do
+		case "${1-}" in
+		--session) VARIANT=session; shift ;;
+		--subtitles) VARIANT=subtitles; shift ;;
+		--backups) VARIANT=backups; shift ;;
+		--detach) DETACH=true; shift ;;
+		*) break ;;
+		esac
+	done
+	if [ "$#" -eq 0 ]; then
+		usage
+		exit 64
+	fi
+	if [ "$1" = yt ] && [ "${2-}" = subtitles ]; then
+		for arg in "$@"; do
+			if [ "$arg" = --resume ]; then
+				DETACH=true
+			fi
+		done
+	fi
+fi
+
+if [ "$DETACH" = true ]; then
+	for arg in "$@"; do
+		if [ "$arg" = - ]; then
+			echo "a command left to its Job reads no standard input," \
+				"so \`-\` cannot be its argument" >&2
+			exit 64
+		fi
+	done
+fi
+
+# The host's side of a command left to its Job, once the Job is made: the pod
+# is waited for in short looks, since one whose command ends at once is never
+# seen Ready, and the Job's own end is read in each; then twenty seconds in its
+# company, so a run that fails on its first breath is seen here; then what it
+# said if the Job has ended, or what it has said so far with its name and how
+# to follow it. The `$` are the host's; `$KUBECTL` is put in here. No `case`: a
+# heredoc inside `$( )` does not carry one under bash 3.2, which is what a Mac has.
+HANDOFF=$(cat <<EOF
+echo "starting: \$job" >&2
+# How the Job stands, as kubectl prints it: \`1/\` failed, \`/1\` ended, \`/\` running.
+state() { $KUBECTL get "\$job" -o jsonpath='{.status.failed}/{.status.succeeded}' </dev/null; }
+failed() {
+	$KUBECTL logs "\$job" -c itgraph --tail=20 </dev/null >&2 || :
+	echo "it failed: \$job" >&2
+	exit 1
+}
 tries=0
 until $KUBECTL wait --for=condition=Ready pod \\
-	-l "batch.kubernetes.io/job-name=\${job#*/}" --timeout=180s </dev/null >/dev/null 2>&1; do
+	-l "batch.kubernetes.io/job-name=\${job#*/}" --timeout=15s </dev/null >/dev/null 2>&1; do
 	tries=\$((tries + 1))
-	if [ "\$tries" -ge 30 ] \\
-		|| [ "\$($KUBECTL get "\$job" -o jsonpath='{.status.failed}' \\
-		</dev/null)" = "1" ]; then
-		echo "the pass did not start: \$job" >&2
-		$KUBECTL logs "\$job" -c itgraph --tail=20 </dev/null >&2 || :
+	standing=\$(state)
+	if [[ \$standing == 1/* ]]; then
+		failed
+	elif [[ \$standing == /1 ]]; then
+		break
+	fi
+	if [ "\$tries" -ge 320 ]; then
+		echo "it did not start: \$job" >&2
 		exit 1
 	fi
 	sleep 2
 done
-$KUBECTL logs -f "\$job" -c itgraph </dev/null
-if [ "\$($KUBECTL get "\$job" -o jsonpath='{.status.succeeded}' \\
-	</dev/null)" = "1" ]; then
+sleep 20
+standing=\$(state)
+if [[ \$standing == 1/* ]]; then
+	failed
+elif [[ \$standing == /1 ]]; then
+	$KUBECTL logs "\$job" -c itgraph </dev/null
 	exit 0
 fi
-echo "the pass failed: \$job" >&2
-exit 1
+$KUBECTL logs "\$job" -c itgraph </dev/null
+echo "started: \$job — it runs on its own, and this terminal is free." >&2
+echo "  follow: $KUBECTL logs -f \$job -c itgraph" >&2
+echo "  status: $KUBECTL get \$job" >&2
+echo "  remove: $KUBECTL delete \$job   once its logs are no longer wanted" >&2
+EOF
+)
+
+if [ "$DETACH" = true ]; then
+	if [ "$1" = embed ]; then
+		CREATE=$(cat <<EOF
+job=\$($KUBECTL create job --from=cronjob/itgraph-embed \\
+	itgraph-embed-manual-\$(date +%s) -o name </dev/null) || exit 1
+EOF
+		)
+	else
+		# The console's manifest with the command in the sleep's place: bounded as
+		# the sleep bounded it, and kept a day for its logs instead of a minute.
+		# Everything else in the manifest stays as the deploy left it.
+		args=""
+		for arg in "$@"; do
+			args+="${args:+,}$(json_string "$arg")"
+		done
+		patch="{\"spec\":{\"activeDeadlineSeconds\":14400,\"ttlSecondsAfterFinished\":86400,\"template\":{\"spec\":{\"containers\":[{\"name\":\"itgraph\",\"command\":[\"itgraph\"],\"args\":[$args]}]}}}}"
+		CREATE=$(cat <<EOF
+manifest=\$($KUBECTL get configmap itgraph-console -o 'jsonpath={.data.$VARIANT\.json}' </dev/null) || exit 1
+job=\$(printf '%s' "\$manifest" | $KUBECTL patch --local --type=strategic -f - -p $(printf '%q' "$patch") -o json | $KUBECTL create -f - -o name) || exit 1
+EOF
+		)
+	fi
+	exec ssh -T "$ITGRAPH_SSH" "$(cat <<EOF
+$CREATE
+$HANDOFF
 EOF
 )"
-fi
-
-VARIANT=plain
-case "$1" in
---session)
-	VARIANT=session
-	shift
-	;;
---subtitles)
-	VARIANT=subtitles
-	shift
-	;;
---backups)
-	VARIANT=backups
-	shift
-	;;
-esac
-
-if [ "$#" -eq 0 ]; then
-	usage
-	exit 64
 fi
 
 # Every argument quoted on its own, so one with spaces or quotes arrives as the

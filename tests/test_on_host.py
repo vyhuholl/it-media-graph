@@ -2,9 +2,11 @@
 
 The stub runs the remote command locally, with a fake `sudo` and `k3s` on the
 PATH that record their arguments — so what is checked is what the host would
-actually receive, quoting and all.
+actually receive, quoting and all. What the real `kubectl` makes of a patched
+manifest is the end-to-end run's to check, on a cluster.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -13,11 +15,16 @@ import pytest
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "on-host.sh"
 
-# Marks the start of each invocation, so that separate kubectl calls stay
-# separate. An `exec` reads standard input, which is what `-i` passes through.
+# Two invocations run side by side in a pipeline, and a write of several lines
+# is not one write: each records itself under a lock of its own. An `exec` reads
+# standard input, which is what `-i` passes through.
+# A Job's state is `FAKE_STATE` as kubectl prints it: `1/` failed, `/1` ended.
 FAKE_K3S = """#!/usr/bin/env bash
-echo '---' >> "$HOME/k3s-args.txt"
-for arg in "$@"; do printf '[%s]\\n' "$arg"; done >> "$HOME/k3s-args.txt"
+block=---
+for arg in "$@"; do block+=$'\\n'"[$arg]"; done
+until mkdir "$HOME/recording" 2>/dev/null; do :; done
+printf '%s\\n' "$block" >> "$HOME/k3s-args.txt"
+rmdir "$HOME/recording"
 case " $* " in
   *" exec "*)
     cat > "$HOME/stdin.txt"
@@ -29,6 +36,14 @@ case " $* " in
     printf 'job.batch/itgraph-embed-manual-fake\\n'
     exit 0
     ;;
+  *" patch --local "*)
+    cat
+    exit 0
+    ;;
+  *" logs "*)
+    printf '%s' "${FAKE_LOGS:-}"
+    exit 0
+    ;;
   *" create "*)
     cat > "$HOME/created.txt"
     if [ -n "${FAKE_CREATE_FAILS:-}" ]; then exit 1; fi
@@ -37,12 +52,8 @@ case " $* " in
     ;;
   *" get configmap "*) printf 'the-manifest'; exit 0 ;;
   *" wait "*) exit "${FAKE_WAIT_EXIT:-0}" ;;
-  *" get job.batch/"*"{.status.failed}"*)
-    printf '%s' "${FAKE_JOB_FAILED:-}"
-    exit 0
-    ;;
-  *" get job.batch/"*"{.status.succeeded}"*)
-    printf '%s' "${FAKE_JOB_SUCCEEDED:-}"
+  *" get job.batch/"*"{.status.failed}/{.status.succeeded}"*)
+    printf '%s' "${FAKE_STATE:-/}"
     exit 0
     ;;
   *" get "*) printf '%s' "${FAKE_PODS:-}"; exit 0 ;;
@@ -231,10 +242,8 @@ def test_a_pod_that_never_starts_fails_saying_so_and_goes(
     assert not [call for call in calls_of(env) if "exec" in call]
 
 
-def test_embed_runs_in_a_job_of_its_cronjob_and_leaves_it(
-    env: dict[str, str],
-) -> None:
-    done = run({**env, "FAKE_JOB_SUCCEEDED": "1"}, "embed")
+def test_embed_is_left_to_a_job_of_its_cronjob(env: dict[str, str]) -> None:
+    done = run(env, "embed")
 
     assert done.returncode == 0, done.stderr
     calls = calls_of(env)
@@ -242,10 +251,14 @@ def test_embed_runs_in_a_job_of_its_cronjob_and_leaves_it(
     assert "--from=cronjob/itgraph-embed" in created
     [waited] = [call for call in calls if "wait" in call]
     assert "batch.kubernetes.io/job-name=itgraph-embed-manual-fake" in waited
-    # The Job runs the command itself: its logs are read, nothing is exec'd
-    # into it, and it stays for the next run to resume and for its logs.
-    [followed] = [call for call in calls if "logs" in call]
-    assert followed[followed.index("-f") + 1 :] == [
+    # The Job runs the command itself: what it has said is read once, nothing
+    # is exec'd into it, and it stays for the next run to resume and for its logs.
+    [read] = [call for call in calls if "logs" in call]
+    assert read == [
+        "kubectl",
+        "-n",
+        "itgraph",
+        "logs",
         "job.batch/itgraph-embed-manual-fake",
         "-c",
         "itgraph",
@@ -253,28 +266,170 @@ def test_embed_runs_in_a_job_of_its_cronjob_and_leaves_it(
     assert not [
         call for call in calls if {"configmap", "exec", "delete"} & set(call)
     ]
+    # And the terminal is free: where the run is, and how to come back to it.
+    assert "started: job.batch/itgraph-embed-manual-fake" in done.stderr
+    assert (
+        "sudo -n k3s kubectl -n itgraph logs -f "
+        "job.batch/itgraph-embed-manual-fake -c itgraph"
+    ) in done.stderr
 
 
-def test_a_failed_pass_fails_the_command(env: dict[str, str]) -> None:
-    done = run(env, "embed")
-
-    assert done.returncode == 1
-    assert "the pass failed" in done.stderr
-    assert [call for call in calls_of(env) if "logs" in call]
-
-
-def test_a_pass_whose_job_failed_before_its_pod_was_ready_stops_waiting(
+def test_a_run_that_failed_at_its_start_is_shown_and_fails(
     env: dict[str, str],
 ) -> None:
-    done = run({**env, "FAKE_WAIT_EXIT": "1", "FAKE_JOB_FAILED": "1"}, "embed")
+    done = run(
+        {**env, "FAKE_STATE": "1/", "FAKE_LOGS": "a traceback\n"}, "embed"
+    )
+
+    assert done.returncode == 1
+    assert "it failed: job.batch/itgraph-embed-manual-fake" in done.stderr
+    assert "a traceback" in done.stderr
+    assert "started:" not in done.stderr
+    [read] = [call for call in calls_of(env) if "logs" in call]
+    assert "--tail=20" in read
+
+
+def test_a_run_that_ended_inside_the_twenty_seconds_prints_what_it_said(
+    env: dict[str, str],
+) -> None:
+    done = run(
+        {**env, "FAKE_STATE": "/1", "FAKE_LOGS": "the summary line\n"}, "embed"
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "the summary line\n"
+    assert "started:" not in done.stderr
+
+
+def test_a_job_that_failed_before_its_pod_was_ready_is_not_waited_out(
+    env: dict[str, str],
+) -> None:
+    done = run({**env, "FAKE_WAIT_EXIT": "1", "FAKE_STATE": "1/"}, "embed")
+
+    assert done.returncode == 1
+    assert "it failed" in done.stderr
+    # Not waited out, as a pod that is merely slow is: one look, and its
+    # last lines are on screen.
+    assert sum("wait" in call for call in calls_of(env)) == 1
+    assert any("--tail=20" in call for call in calls_of(env))
+
+
+def test_a_job_that_ended_before_its_pod_was_seen_ready_is_not_waited_out(
+    env: dict[str, str],
+) -> None:
+    done = run({**env, "FAKE_WAIT_EXIT": "1", "FAKE_STATE": "/1"}, "embed")
+
+    assert done.returncode == 0, done.stderr
+    assert sum("wait" in call for call in calls_of(env)) == 1
+    assert "started:" not in done.stderr
+
+
+def test_a_pod_that_never_starts_ends_the_waiting_saying_so(
+    env: dict[str, str],
+) -> None:
+    done = run({**env, "FAKE_WAIT_EXIT": "1"}, "embed")
 
     assert done.returncode == 1
     assert "did not start" in done.stderr
+    # As long as a command's pod is waited for, in looks short enough to catch
+    # a Job that has already ended.
+    assert sum("wait" in call for call in calls_of(env)) == 320
+
+
+def patch_of(env: dict[str, str]) -> tuple[list[str], dict[str, object]]:
+    """The call that patches the console's manifest, and the patch it carries."""
+    [call] = [c for c in calls_of(env) if "patch" in c]
+    return call, json.loads(call[call.index("-p") + 1])
+
+
+def test_a_command_started_with_detach_runs_as_its_job_s_own(
+    env: dict[str, str],
+) -> None:
+    done = run(env, "--detach", "yt", "channels")
+
+    assert done.returncode == 0, done.stderr
     calls = calls_of(env)
-    # Not waited out, as a pod that is merely slow is: one try, and its
-    # last lines are on screen.
-    assert sum("wait" in call for call in calls) == 1
-    assert any("--tail=20" in call for call in calls)
+    assert any("jsonpath={.data.plain\\.json}" in call for call in calls)
+    call, patch = patch_of(env)
+    assert call[3:8] == ["patch", "--local", "--type=strategic", "-f", "-"]
+    assert call[call.index("-p") + 2 :] == ["-o", "json"]
+    job = patch["spec"]
+    # The command in the sleep's place, bounded as the sleep bounded it, and
+    # kept a day for its logs instead of a minute.
+    assert job["activeDeadlineSeconds"] == 14400
+    assert job["ttlSecondsAfterFinished"] == 86400
+    assert job["template"]["spec"]["containers"] == [
+        {"name": "itgraph", "command": ["itgraph"], "args": ["yt", "channels"]}
+    ]
+    # The manifest goes through the patch into the Job, and nothing is exec'd
+    # into it or deleted after it.
+    assert (Path(env["HOME"]) / "created.txt").read_text() == "the-manifest"
+    assert not [c for c in calls if {"exec", "delete"} & set(c)]
+    assert "started: job.batch/itgraph-console-fake" in done.stderr
+
+
+def test_arguments_arrive_intact_when_a_command_is_left_to_its_job(
+    env: dict[str, str],
+) -> None:
+    tricky = (
+        'it\'s a "note" with spaces, a \\ backslash, a\ttab and a\nnewline'
+    )
+    done = run(env, "--subtitles", "--detach", "yt", "mark", "--note", tricky)
+
+    assert done.returncode == 0, done.stderr
+    assert any(
+        "jsonpath={.data.subtitles\\.json}" in call for call in calls_of(env)
+    )
+    _, patch = patch_of(env)
+    container = patch["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == ["yt", "mark", "--note", tricky]
+
+
+def test_a_resume_of_the_subtitles_pass_is_left_to_its_job_unasked(
+    env: dict[str, str],
+) -> None:
+    done = run(env, "--subtitles", "yt", "subtitles", "--resume")
+
+    assert done.returncode == 0, done.stderr
+    calls = calls_of(env)
+    assert not [call for call in calls if "exec" in call]
+    _, patch = patch_of(env)
+    container = patch["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == ["yt", "subtitles", "--resume"]
+
+
+def test_the_other_forms_of_the_subtitles_pass_are_read_here(
+    env: dict[str, str],
+) -> None:
+    done = run(env, "--subtitles", "yt", "subtitles", "--limit", "3")
+
+    assert done.returncode == 0, done.stderr
+    call = exec_call(env)
+    assert call[call.index("--") + 1 :] == [
+        "itgraph",
+        "yt",
+        "subtitles",
+        "--limit",
+        "3",
+    ]
+    assert not [call for call in calls_of(env) if "patch" in call]
+
+
+def test_a_command_left_to_its_job_cannot_read_standard_input(
+    env: dict[str, str],
+) -> None:
+    done = run(env, "--detach", "yt", "add", "--from-file", "-")
+
+    assert done.returncode == 64
+    assert "standard input" in done.stderr
+    assert not (Path(env["HOME"]) / "ssh-args.txt").exists()
+
+
+def test_detach_alone_is_a_usage_error(env: dict[str, str]) -> None:
+    done = run(env, "--detach")
+
+    assert done.returncode == 64
+    assert "usage" in done.stderr
 
 
 def test_a_job_that_cannot_be_made_runs_nothing(env: dict[str, str]) -> None:

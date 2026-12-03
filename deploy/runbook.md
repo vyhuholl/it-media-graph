@@ -140,13 +140,15 @@ scripts/on-host.sh yt channels
 
 Each command gets its own Job from what the role left in the namespace, so it executes the deployed image and two commands do not collide. The Job is deleted when the command finishes. If the connection drops, it finishes or times out on its own and disappears.
 
+A long command is left to its Job instead, and the terminal is free: `scripts/on-host.sh embed`, `scripts/on-host.sh --subtitles yt subtitles --resume`, and any other command with `--detach` (`src/itgraph/README.md`, "Running from the host"). The script returns once the Job has run for twenty seconds without failing, and prints its name with the commands to follow its logs, read its status and remove it. The Job keeps its logs: a day, or until they are removed by hand for `embed`'s.
+
 `--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps. `--subtitles` gives it the subtitles' proxy route and the database, and no Telegram credential; it exists only where a YouTube key is configured.
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
 ## Telegram session
 
-**The session is full account access.** No duplicate copy may exist, and it never enters a test environment: the same account on another address is what `docs/PLAN.md` calls a ban trigger, while the session lease lives in the database and cannot see across environments.
+**The session is full account access.** No duplicate copy may exist, and it never enters a test environment: the same account used from another address to get around a limit is what escalates it to a ban, while the session lease lives in the database and cannot see across environments.
 
 The role only checks the session: a pod with a read-only volume mount that does not read the file's contents. If the session is missing, the role stops and refuses to start the collector.
 

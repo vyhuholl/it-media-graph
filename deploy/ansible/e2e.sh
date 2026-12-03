@@ -542,6 +542,32 @@ sleep 3
 [ -z "$(kubectl -n "$namespace" get jobs -l itgraph/console=true -o name)" ] || fail 'a console Job was left behind'
 ok 'nothing of it is left behind'
 
+# A long command is left to its Job, on the real kubectl: `embed`, from its
+# CronJob's template, and a command started with `--detach`, from the console's
+# manifest. Both end inside the script's twenty seconds here, so the script
+# prints what they said; a run that outlives them is the operator's to follow,
+# and the script's own tests cover that side.
+say 'a long command is left to its Job through the script'
+embed_out="$(on_host embed 2>&1)" || fail "embed through the script failed: $embed_out"
+case "$embed_out" in
+	*'embedded '*|*'started: job.batch/itgraph-embed-manual-'*) ;;
+	*) fail "embed through the script said nothing of the pass: $embed_out" ;;
+esac
+manual="$(kubectl -n "$namespace" get jobs -o name | sed -n 's|^job.batch/\(itgraph-embed-manual-[0-9]*\)$|\1|p' | head -n 1)"
+[ -n "$manual" ] || fail 'the by-hand embedding Job is not left in place for its logs'
+kubectl -n "$namespace" wait --for=condition=complete "job/$manual" --timeout=300s >/dev/null || fail 'the by-hand embedding pass failed on the copy'
+kubectl -n "$namespace" delete job "$manual" >/dev/null
+ok 'embed is left to its Job through the script, and the pass runs to its end there'
+on_host --detach channels >"$work/detached.txt" 2>&1 || fail "a command left to its Job failed through the script: $(cat "$work/detached.txt")"
+kubectl -n "$namespace" wait --for=condition=complete job -l itgraph/console=true --timeout=180s >/dev/null || fail 'the command left to its Job did not end'
+left="$(kubectl -n "$namespace" get job -l itgraph/console=true -o jsonpath='{.items[0].spec.activeDeadlineSeconds} {.items[0].spec.ttlSecondsAfterFinished} {.items[0].spec.template.spec.containers[0].command} {.items[0].spec.template.spec.containers[0].args}')"
+[ "$left" = '14400 86400 ["itgraph"] ["channels"]' ] || fail "the Job is not the console's with the command in the sleep's place: $left"
+if [ -s "$work/channels.txt" ]; then
+	grep -qxF -- "$(tail -n 1 "$work/channels.txt")" "$work/detached.txt" || fail "the command left to its Job says other than it says when read: $(cat "$work/detached.txt")"
+fi
+kubectl -n "$namespace" delete job -l itgraph/console=true >/dev/null
+ok 'a command left to its Job runs as the Job'"'"'s own, bounded by four hours, kept a day, and says what it says when read'
+
 # --- restoring -------------------------------------------------------------------
 
 say 'a dump of seeded rows, as a backup run of the previous release makes it'

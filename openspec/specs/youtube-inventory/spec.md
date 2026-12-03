@@ -383,7 +383,7 @@ The system SHALL provide `itgraph yt channels`, showing the YouTube inventory so
 
 ### Requirement: Remote Operation
 
-The system SHALL provide `scripts/on-host.sh`, running an `itgraph` command in a short-lived Job of the collection namespace, from the operator's machine, over SSH to their own account and with sudo, with standard input, output and error passed through and the command's exit status returned. The same script SHALL stop and start the collection loop, so that a command needing the Telegram session can run.
+The system SHALL provide `scripts/on-host.sh`, running an `itgraph` command in a short-lived Job of the collection namespace, from the operator's machine, over SSH to their own account and with sudo, with standard input, output and error passed through and the command's exit status returned. The same script SHALL stop and start the collection loop, so that a command needing the Telegram session can run. A long command SHALL instead be left to the Job that runs it.
 
 #### Scenario: A review round trip from the operator's machine
 
@@ -419,12 +419,12 @@ The system SHALL provide `scripts/on-host.sh`, running an `itgraph` command in a
 
 #### Scenario: Nothing is left behind
 
-- **WHEN** a command run through the script ends, whatever its exit status
+- **WHEN** a command whose output is wired back ends, whatever its exit status
 - **THEN** its Job is deleted
 
 #### Scenario: A machine that went away
 
-- **GIVEN** an operator's machine that lost its connection during a command
+- **GIVEN** an operator's machine that lost its connection during a command whose output is wired back
 - **WHEN** the Job's bounded life ends
 - **THEN** the Job ends without failing, and is removed
 
@@ -449,3 +449,42 @@ The system SHALL provide `scripts/on-host.sh`, running an `itgraph` command in a
 
 - **WHEN** the operator starts the loop through the script
 - **THEN** the collector runs again with the deployed image
+
+### Requirement: A Long Command Is Left To Its Job
+
+`scripts/on-host.sh` SHALL leave `embed`, `yt subtitles --resume` and any command started with `--detach` to the Job that runs it, as the Job's own command, reading no standard input. The script SHALL return once the Job has run for twenty seconds without failing, naming the Job and how to follow it — or with status 1 and the Job's last lines when it fails inside them, or with what the Job said and its exit status when it ends inside them. The Job SHALL keep its logs after it ends.
+
+#### Scenario: A pass started by hand
+
+- **GIVEN** a database whose texts are not all embedded
+- **WHEN** the operator runs `scripts/on-host.sh embed`
+- **THEN** the script returns with status 0 while the pass is still running, naming the Job it started
+- **AND** the pass goes on without the operator's terminal
+
+#### Scenario: A run that fails on its first breath
+
+- **WHEN** the Job fails within its first twenty seconds
+- **THEN** the script exits with status 1, and the Job's last lines are on its error output
+
+#### Scenario: A run that ends at once
+
+- **WHEN** the Job ends within its first twenty seconds
+- **THEN** the script prints what the Job said and exits with the Job's status
+
+#### Scenario: A resume of the subtitles pass
+
+- **WHEN** the operator runs `scripts/on-host.sh --subtitles yt subtitles --resume`
+- **THEN** it is left to its Job as `embed` is
+- **AND** `scripts/on-host.sh --subtitles yt subtitles --limit 3` is not: its output is wired back
+
+#### Scenario: Any other long command
+
+- **WHEN** a command is started with `--detach`
+- **THEN** it runs as its Job's own command, in the variant asked for and bounded by four hours
+- **AND** its Job is kept, with its logs, for a day once it ends
+
+#### Scenario: An argument that reads standard input
+
+- **GIVEN** a command with an argument of `-` alone
+- **WHEN** it is started detached
+- **THEN** the script refuses without connecting, saying that such a command reads no standard input

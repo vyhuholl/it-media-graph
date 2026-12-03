@@ -1,6 +1,9 @@
 {#- What scripts/on-host.sh creates per command: a Job that sleeps, execed into and
     deleted. A machine that goes away leaves it to end by itself, with exit 0, so it
-    raises no failure, and the TTL takes it away. No secret is in here.
+    raises no failure, and the TTL takes it away. A command the script leaves to its
+    Job instead is made from the same manifest, with the command in the sleep's place,
+    the four hours as the Job's deadline and a day as its TTL — all three set by the
+    script, none of it in here. No secret is in here.
 
     The `subtitles` variant reaches the subtitles' proxy and the database and holds
     no Telegram credential: a first run of the subtitles pass by hand, a resume after
