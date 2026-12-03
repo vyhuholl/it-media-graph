@@ -705,7 +705,7 @@ The window is anchored at the lead alert and does not slide: six hours covers th
 
 Comments have no settled-history fallback: channels without enough recent posts do not have comments scored. Fewer than `alert_spike_comments_min` (10) comments never alerts, no matter how unusual for the channel. The alert reports the count and the channel's norm at that age: `"💬 Комментарии — 117, обычно меньше одного (z 14.2)"` ("Comments — 117, usually under one"). A baseline run lacking dispersion — from before this version — skips comment scoring and says so in the pass summary; the next `itgraph baselines` enables it.
 
-Replaying this code over the 16 days prior to November 7, 2026 with daily-refreshed baselines yielded 0.75 comment alerts per day; of the top twenty over 30 days, seventeen were organic reactions to news. Details and rejected models live in `docs/PLAN.md`.
+Replaying this code over the 16 days prior to November 7, 2026 with daily-refreshed baselines yielded 0.75 comment alerts per day; of the top twenty over 30 days, seventeen were organic reactions to news.
 
 `score` counts channels lacking a baseline instead of staying silent. A channel has a baseline if it has enough recent posts or enough settled history in the 28–120 day window; channels posting too rarely for either stay unbaselined. The settled median window is deliberately capped at 120 days: without an upper bound, the median covered the channel's entire history (median post six months old, oldest eight years), comparing a channel that had grown against its past self.
 
@@ -1145,7 +1145,7 @@ Nothing is stored redundantly, so nothing can drift out of sync with pairs. Merg
 
 ## YouTube
 
-English-language (and incidentally Russian-language) IT YouTube, following the same order as Telegram: first channel inventory, then polling, then alerts. What is already built and what is still pending lives in `docs/PLAN.md`, section "YouTube".
+English-language (and incidentally Russian-language) IT YouTube, following the same order as Telegram: first channel inventory, then polling, then alerts.
 
 All YouTube commands live under `itgraph yt`:
 
@@ -1515,7 +1515,7 @@ Neither command needs a YouTube API key: both read only stored videos and snapsh
 
 **One video — one alert per signal**, on its strongest reading. The alert links the snapshot that produced that score and takes the displayed comment count from that same snapshot. **A channel's spikes over 24 hours** (`youtube_alert_spike_fold_hours`, 24 h) fold into one event: the first becomes the lead message and later ones fold into it, so a conference uploading a batch of talks produces one alert rather than ten. Twenty-four hours rather than Telegram's six: video readings are spaced across hours and days, so videos from one upload batch cross threshold at different scheduled ages.
 
-**Dedicated threshold** — `youtube_alert_spike_z` shared across both languages, along with comment floor `youtube_alert_spike_comments_min`: `3.0` and `10`. Calibrated via replay of November 2–12, 2026 (`docs/PLAN.md`, "YouTube" → "Scoring"): yields roughly three English alerts per day, inside the target 2–5, with nearly all crossings holding. The comment floor stays at Telegram's 10 for now: in that replay, comments never crossed threshold at any tried floor.
+**Dedicated threshold** — `youtube_alert_spike_z` shared across both languages, along with comment floor `youtube_alert_spike_comments_min`: `3.0` and `10`. Calibrated via replay of November 2–12, 2026: yields roughly three English alerts per day, inside the target 2–5, with nearly all crossings holding. The comment floor stays at Telegram's 10 for now: in that replay, comments never crossed threshold at any tried floor.
 
 **Replay.**
 
@@ -1752,7 +1752,7 @@ New seeds are walked the next night by `yt backfill`: their descriptions and fea
 
 **Search.** Queries are your own words. Keep the file locally; committing it is unnecessary, and it holds no personal data. Blank lines and `#`-prefixed lines are skipped; inline `#` comments are not parsed so `"C# tutorial"` stays a valid query. Default is `--type video`: uploads from the last `YOUTUBE_ANSWERS_FRESH_DAYS` (30 days), ensuring every discovered channel is currently active since alerts need fresh videos. `--type channel` matches channels by their own metadata, including abandoned ones. Language is English (`relevanceLanguage=en`). Only each result's channel ID is read. A query of the same type already run inside the window skips for free; `--force` re-runs it — for videos, only since the previous run. In round one, run the same queries with both types and compare yield: whichever type finds more English seeds becomes the primary mode.
 
-**Round outcome.** After review, record the aggregates in `docs/PLAN.md`, "Rounds to 500": channel counts by source, status, and language. Numbers only — read-only SQL over `yt_channels`:
+**Round outcome.** After review, inspect the aggregates — channel counts by source, status, and language. Numbers only — read-only SQL over `yt_channels`:
 
 ```sql
 BEGIN TRANSACTION READ ONLY;

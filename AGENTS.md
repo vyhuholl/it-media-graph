@@ -1,8 +1,6 @@
 # AGENTS.md
 Analytics over the IT-media graph: who reposts, mentions and comments on whom. Telegram first, later YouTube / Threads / Instagram.
 
-Roadmap and phase breakdown live in `docs/PLAN.md`. Read it before proposing architectural changes — most "obvious improvements" are already scheduled for a later phase, or were deliberately rejected.
-
 The infrastructure requirements every project shares are in force, and this file keeps to them; read them before any work: @docs/INFRASTRUCTURE.md
 
 ## Hard rules

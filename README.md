@@ -23,7 +23,7 @@ Collection, curation, and real-time alerts are wired up as CLI commands and docu
 | path | contents |
 |---|---|
 | [`src/itgraph/`](src/itgraph/) | the `itgraph` CLI — channel collection and curation. Instructions: [src/itgraph/README.md](src/itgraph/README.md), module map: [src/itgraph/CLAUDE.md](src/itgraph/CLAUDE.md) |
-| [`docs/`](docs/) | documentation: [`docs/PLAN.md`](docs/PLAN.md) — roadmap and phase breakdown, [`docs/INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) — shared infrastructure requirements |
+| [`docs/`](docs/) | documentation: [`docs/INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) — shared infrastructure requirements |
 | [`notebooks/`](notebooks/) | analytics: scripts that build the repost graph, cluster channels, and compute who and what gets reposted the most |
 | `data/` | analytics outputs. Spreadsheets, GEXF files, and channel reports stay out of git — the spreadsheets include curation columns, and a report is sent once (keeping a copy in the repo would only invite sending it a second time); the cluster map is tracked, as it contains only seed channels and the graph between them |
 | [`deploy/`](deploy/) | Ansible role: runs the collector, bot, and analytics in a k3s namespace. [deploy/runbook.md](deploy/runbook.md) |
@@ -155,7 +155,7 @@ make test-e2e      # the role on a throwaway k3d cluster, ~15 min, outside valid
 - `make test` runs across eight workers (`pytest-xdist`), one database per worker: `itgraph_gw0_test`, `itgraph_gw1_test`, and so on. Each builds the schema once per run, and tables are cleared with `TRUNCATE` between tests. A full run takes a few minutes; tests are dispatched with `--dist worksteal`, with the rationale documented at the `test` target in `Makefile`. A killed run leaves its databases behind, and the next run cleans them up by dropping before creating. Reading a failing test is easier in a single process — `make test WORKERS=0`.
 - Schema changes go strictly through migrations: `uv run alembic revision --autogenerate -m "..."`. Migrations are verified on a scratch database whose name ends in `_test` — `alembic downgrade` is blocked on the working database because it drops tables along with manual curation.
 - Never commit `.env`, session files (`*.session` — full account access), or any database dumps.
-- Roadmap and architecture decisions live in [`docs/PLAN.md`](docs/PLAN.md) and [`openspec/`](openspec/); agent rules live in [`AGENTS.md`](AGENTS.md).
+- Architecture decisions live in [`openspec/`](openspec/); agent rules live in [`AGENTS.md`](AGENTS.md).
 
 ## License
 
