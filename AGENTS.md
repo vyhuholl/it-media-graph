@@ -23,6 +23,10 @@ uv run itgraph --help    # CLI entrypoint (typer)
 ```
 
 ## Architecture invariants
+- **Platform naming treats every platform as a peer; none is the unprefixed default.** CLI commands and database tables (along with views and platform-only enum types) follow these rules:
+  - **Platform-agnostic (not belonging to one platform): no prefix.** E.g. the `bot` command and the `bot_daily_summaries` table.
+  - **Single-platform only: `tg` prefix for Telegram, `yt` prefix for YouTube.** Tables use `tg_` / `yt_` (e.g. `tg_channels`, `yt_channels`); CLI commands live under the corresponding subcommand group (`itgraph tg ...`, `itgraph yt ...`).
+  - **Multi-platform CLI commands (callable for a single platform or for all): no prefix, with `--source <tg|yt|all>` (default `all`).** E.g. the `search` command.
 - **Collection is MTProto (Telethon), from a user account.** The Bot API cannot read channel history, so aiogram is never an option for collection. aiogram is used only for the alert bot that sends notifications to the user.
 - **The raw layer is immutable.** The collector writes raw payloads to `tg_raw_messages` and does nothing else. All parsing, enrichment and metrics derive from it and must be re-runnable from scratch. Never move parsing logic into the collector — re-fetching history is expensive and risks the account.
 - **One exception: what names a person is never stored.** A user's account, a mention of a user by id, a name signed under a post or carried by a forward — removed by `without_people` in `tg/payload.py` before any payload is written, and removed once from what was stored before by the revision `fb31bd0b6656`. Channels stay wherever they appear. Nothing derived reads any of it. A new kind of it goes into that rule, its tests and the restore's read-back, with a revision of its own for rows already stored.
