@@ -187,7 +187,7 @@ def run_role(
         "__itgraph_jobs_delay": 0,
         "__itgraph_stop_delay": 0,
         "__itgraph_route_delay": 0,
-        "__itgraph_polls_delay": 0,
+        "__itgraph_tg_polls_delay": 0,
         **(extra or {}),
     }
     done = subprocess.run(

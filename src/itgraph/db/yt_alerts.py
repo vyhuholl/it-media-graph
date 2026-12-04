@@ -24,7 +24,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from itgraph.db.alerts import OutstandingAlerts
 from itgraph.db.models import (
     YtAlert,
     YtAlertDelivery,
@@ -38,6 +37,7 @@ from itgraph.db.models import (
     YtRawVideoStat,
     YtVideoFormat,
 )
+from itgraph.db.tg_alerts import OutstandingAlerts
 from itgraph.derive.yt_videos import Counters, facts_of, format_of
 from itgraph.scoring.fold import Head, Placed
 from itgraph.scoring.score import Spike

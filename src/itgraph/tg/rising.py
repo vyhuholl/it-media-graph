@@ -30,15 +30,15 @@ from datetime import datetime, timedelta
 from telethon import TelegramClient
 
 from itgraph.config import settings
-from itgraph.db.floods import held_until
 from itgraph.db.models import CollectionCommand
-from itgraph.db.rising import (
+from itgraph.db.session import Database
+from itgraph.db.tg_floods import held_until
+from itgraph.db.tg_rising import (
     load_rising_rows,
     newest_resolution,
     resolutions_since,
 )
-from itgraph.db.session import Database
-from itgraph.derive.rising import rank_rising
+from itgraph.derive.tg_rising import rank_rising
 from itgraph.tg.backfill import FloodWaitTooLong
 from itgraph.tg.floods import FloodRecorder
 from itgraph.tg.pacing import pace

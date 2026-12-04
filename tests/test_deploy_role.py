@@ -133,8 +133,8 @@ def test_args_reach_the_entry_point(
     rendered: dict[str, dict[str, Objects]],
 ) -> None:
     # A container that gives only `args` runs them through the image's
-    # ENTRYPOINT; without one, `args: ["watch"]` asks the kubelet for a
-    # binary called `watch`.
+    # ENTRYPOINT; without one, `args: ["tg", "watch"]` asks the kubelet for a
+    # binary called `tg`.
     final_stage = (
         (REPO_ROOT / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
     )
@@ -273,7 +273,7 @@ SCHEDULES = {
     # The day's texts become vectors before anything else wakes; the
     # baselines' twenty-three hours, and twelve to re-embed the corpus.
     "itgraph-embed": ("0 4 * * *", 82800, 43200),
-    "itgraph-baselines": ("30 4 * * *", 82800, 10800),
+    "itgraph-tg-baselines": ("30 4 * * *", 82800, 10800),
     "itgraph-yt-refresh": ("0 5 * * *", 82800, 10800),
     # Both lookup queues, an hour after the refresh; a missed run starts
     # the same day, and the bounded pass needs no half hour.
@@ -285,9 +285,9 @@ SCHEDULES = {
     # Monday morning; six days to catch up a missed Monday.
     "itgraph-yt-weekly": ("0 10 * * 1", 518400, 1800),
     # Telegram's list, the same Monday morning and the same six days.
-    "itgraph-weekly": ("0 10 * * 1", 518400, 1800),
+    "itgraph-tg-weekly": ("0 10 * * 1", 518400, 1800),
     # Telegram's rising channels, daily; a missed run starts the same day.
-    "itgraph-offer": ("0 11 * * *", 46800, 1800),
+    "itgraph-tg-offer": ("0 11 * * *", 46800, 1800),
     # YouTube's, the same minute and the same thirteen hours.
     "itgraph-yt-offer": ("0 11 * * *", 46800, 1800),
     # Hourly, for a new seed; a late start gives way to the next hour's.
@@ -326,16 +326,18 @@ def test_detection_is_sibling_containers_and_derive_comes_before_alerts(
     detect = named(everything(rendered["a"]), "CronJob", "itgraph-detect")
     spec = detect["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     assert "initContainers" not in spec
-    alerts, score, reviews = spec["containers"]
-    assert alerts["command"] == [
+    tg_alerts, tg_score, reviews = spec["containers"]
+    assert tg_alerts["name"] == "tg-alerts"
+    assert tg_alerts["command"] == [
         "sh",
         "-c",
-        "itgraph derive && itgraph alerts",
+        "itgraph tg derive && itgraph tg alerts",
     ]
-    assert score["args"] == ["score"]
+    assert tg_score["name"] == "tg-score"
+    assert tg_score["args"] == ["tg", "score"]
     # Beside the other two, so that neither holds back a decision.
     assert reviews["args"] == ["apply-reviews"]
-    assert reviews["envFrom"] == score["envFrom"]
+    assert reviews["envFrom"] == tg_score["envFrom"]
 
 
 def test_every_container_of_ours_runs_in_moscow_time(
@@ -423,12 +425,12 @@ SECRET_KEYS = {
         ("Deployment", "itgraph-bot", {"TELEGRAM_BOT_TOKEN"}),
         ("Deployment", "itgraph-metrics", set()),
         ("CronJob", "itgraph-detect", set()),
-        ("CronJob", "itgraph-baselines", set()),
+        ("CronJob", "itgraph-tg-baselines", set()),
         ("CronJob", "itgraph-yt-score", set()),
         ("CronJob", "itgraph-yt-baselines", set()),
         ("CronJob", "itgraph-yt-weekly", set()),
-        ("CronJob", "itgraph-weekly", set()),
-        ("CronJob", "itgraph-offer", set()),
+        ("CronJob", "itgraph-tg-weekly", set()),
+        ("CronJob", "itgraph-tg-offer", set()),
         ("CronJob", "itgraph-yt-offer", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-backup", {"B2_APPLICATION_KEY"}),
         ("CronJob", "itgraph-yt-watch", {"YOUTUBE_API_KEY"}),
@@ -499,14 +501,14 @@ def test_a_key_absent_means_no_youtube_job_and_no_key(
     # YouTube's scoring needs no key, and runs whatever the key.
     assert jobs == {
         "itgraph-detect",
-        "itgraph-baselines",
+        "itgraph-tg-baselines",
         "itgraph-backup",
         "itgraph-embed",
         "itgraph-yt-score",
         "itgraph-yt-baselines",
         "itgraph-yt-weekly",
-        "itgraph-weekly",
-        "itgraph-offer",
+        "itgraph-tg-weekly",
+        "itgraph-tg-offer",
         "itgraph-yt-offer",
     }
     assert not [
@@ -535,13 +537,13 @@ def test_telegram_s_weekly_list_runs_in_every_environment(
     """Collecting or not: it reads collected data alone, so a test
     environment lists its restored copy into its own chat."""
     objects = everything(rendered[environment])
-    job = named(objects, "CronJob", "itgraph-weekly")
+    job = named(objects, "CronJob", "itgraph-tg-weekly")
     spec = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     [container] = spec["containers"]
-    assert container["args"] == ["weekly"]
+    assert container["args"] == ["tg", "weekly"]
     assert job["spec"]["schedule"] == "0 10 * * 1"
     assert job["spec"]["timeZone"] == "Europe/Moscow"
-    keys = keys_of(objects, "CronJob", "itgraph-weekly")
+    keys = keys_of(objects, "CronJob", "itgraph-tg-weekly")
     assert keys & SECRET_KEYS == set()
     assert "DATABASE_URL" in keys
     assert not [m for m in spec.get("volumes", []) if "session" in m["name"]]
@@ -560,13 +562,13 @@ def test_telegram_s_rising_selection_runs_in_every_environment(
     """Collecting or not: it reads collected data alone, so a test
     environment offers its restored copy into its own chat."""
     objects = everything(rendered[environment])
-    job = named(objects, "CronJob", "itgraph-offer")
+    job = named(objects, "CronJob", "itgraph-tg-offer")
     spec = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     [container] = spec["containers"]
-    assert container["args"] == ["offer"]
+    assert container["args"] == ["tg", "offer"]
     assert job["spec"]["schedule"] == "0 11 * * *"
     assert job["spec"]["timeZone"] == "Europe/Moscow"
-    keys = keys_of(objects, "CronJob", "itgraph-offer")
+    keys = keys_of(objects, "CronJob", "itgraph-tg-offer")
     assert keys & SECRET_KEYS == set()
     assert "DATABASE_URL" in keys
     assert not [m for m in spec.get("volumes", []) if "session" in m["name"]]
@@ -694,13 +696,13 @@ REACH = {
     "itgraph-bot": {"itgraph/database", "itgraph/internet"},
     "itgraph-metrics": {"itgraph/database"},
     "itgraph-detect": {"itgraph/database"},
-    "itgraph-baselines": {"itgraph/database"},
+    "itgraph-tg-baselines": {"itgraph/database"},
     "itgraph-yt-score": {"itgraph/database"},
     "itgraph-yt-baselines": {"itgraph/database"},
     "itgraph-yt-weekly": {"itgraph/database"},
-    "itgraph-weekly": {"itgraph/database"},
+    "itgraph-tg-weekly": {"itgraph/database"},
     "itgraph-embed": {"itgraph/database"},
-    "itgraph-offer": {"itgraph/database"},
+    "itgraph-tg-offer": {"itgraph/database"},
     # Where a key is configured, the one call that buys the day's
     # payloads rides with the selection.
     "itgraph-yt-offer": {"itgraph/database", "itgraph/internet"},
@@ -886,17 +888,17 @@ def test_no_value_of_one_set_is_in_the_others_objects(
         "itgraph_image",
         "itgraph_postgres_image",
         "itgraph_proxy_image",
-        "itgraph_telegram_api_id",
-        "itgraph_telegram_api_hash",
+        "itgraph_tg_api_id",
+        "itgraph_tg_api_hash",
         "itgraph_bot_token",
         "itgraph_alert_chat_id",
-        "itgraph_telegram_alert_topic",
-        "itgraph_youtube_alert_topic_en",
-        "itgraph_youtube_alert_topic_ru",
+        "itgraph_tg_alert_topic",
+        "itgraph_yt_alert_topic_en",
+        "itgraph_yt_alert_topic_ru",
         "itgraph_postgres_password",
         "itgraph_bot_postgres_password",
         "itgraph_metrics_postgres_password",
-        "itgraph_proxy_password",
+        "itgraph_tg_proxy_password",
     )
 
     def values(name: str) -> set[str]:
@@ -918,14 +920,14 @@ def test_no_secret_is_outside_the_secret_streams(
     secrets = [
         inputs[key]
         for key in (
-            "itgraph_telegram_api_hash",
+            "itgraph_tg_api_hash",
             "itgraph_bot_token",
             "itgraph_postgres_password",
             "itgraph_bot_postgres_password",
             "itgraph_metrics_postgres_password",
             "itgraph_reader_postgres_password",
-            "itgraph_proxy_password",
-            "itgraph_youtube_api_key",
+            "itgraph_tg_proxy_password",
+            "itgraph_yt_api_key",
             "itgraph_b2_application_key",
         )
     ]
@@ -1006,7 +1008,7 @@ def test_a_new_youtube_topic_restarts_the_bot_alone(
     changed = render_set(
         "a",
         tmp_path / "new-topic",
-        extra={"itgraph_youtube_alert_topic_ru": 7109},
+        extra={"itgraph_yt_alert_topic_ru": 7109},
     )
 
     def annotation(streams: dict[str, Objects], name: str) -> str:
@@ -1029,7 +1031,7 @@ def test_a_new_api_hash_restarts_the_collector_and_not_the_bot(
     changed = render_set(
         "a",
         tmp_path / "new-hash",
-        extra={"itgraph_telegram_api_hash": "fakeNewApiHash"},
+        extra={"itgraph_tg_api_hash": "fakeNewApiHash"},
     )
 
     def template(streams: dict[str, Objects], name: str) -> Any:
@@ -1138,9 +1140,11 @@ def test_defaults_are_held_to_the_code() -> None:
         defaults["itgraph_quiet_to_hour"]
         == fields["watch_quiet_to_hour"].default
     )
-    assert defaults["itgraph_alert_spike_z"] == fields["alert_spike_z"].default
     assert (
-        defaults["itgraph_youtube_alert_spike_z"]
+        defaults["itgraph_tg_alert_spike_z"] == fields["alert_spike_z"].default
+    )
+    assert (
+        defaults["itgraph_yt_alert_spike_z"]
         == fields["youtube_alert_spike_z"].default
     )
     # The restore's trial reads one window for whether the bot may speak:
@@ -1210,11 +1214,15 @@ def test_each_proxy_has_its_own_password_and_its_one_way_out(
     inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
     objects = everything(rendered["a"])
     pairs = (
-        ("itgraph-proxy", "itgraph_proxy_password", "itgraph_proxy_outbound"),
+        (
+            "itgraph-proxy",
+            "itgraph_tg_proxy_password",
+            "itgraph_tg_proxy_outbound",
+        ),
         (
             "itgraph-proxy-youtube",
-            "itgraph_proxy_password_youtube",
-            "itgraph_proxy_outbound_youtube",
+            "itgraph_yt_proxy_password",
+            "itgraph_yt_proxy_outbound",
         ),
     )
     for name, password, outbound in pairs:
@@ -1227,12 +1235,12 @@ def test_each_proxy_has_its_own_password_and_its_one_way_out(
         assert "routing" not in config
     # Two configs, not one given twice.
     assert (
-        inputs["itgraph_proxy_password"]
-        != inputs["itgraph_proxy_password_youtube"]
+        inputs["itgraph_tg_proxy_password"]
+        != inputs["itgraph_yt_proxy_password"]
     )
     assert (
-        inputs["itgraph_proxy_outbound"]
-        != inputs["itgraph_proxy_outbound_youtube"]
+        inputs["itgraph_tg_proxy_outbound"]
+        != inputs["itgraph_yt_proxy_outbound"]
     )
 
 
@@ -1253,7 +1261,7 @@ def test_the_collector_s_pod_and_secret_are_what_they_were(
         "PROXY_PASSWORD",
     }
     assert telegram["PROXY_HOST"] == "itgraph-proxy"
-    assert telegram["PROXY_PASSWORD"] == inputs["itgraph_proxy_password"]
+    assert telegram["PROXY_PASSWORD"] == inputs["itgraph_tg_proxy_password"]
     watch = named(objects, "Deployment", "itgraph-watch")["spec"]["template"]
     assert watch["metadata"]["labels"] == {
         "app": "itgraph-watch",
@@ -1284,10 +1292,12 @@ def test_the_subtitles_job_holds_its_own_proxy_s_settings_and_no_other_secret(
         "PROXY_HOST": "itgraph-proxy-youtube",
         "PROXY_PORT": "1080",
         "PROXY_USERNAME": "itgraph",
-        "PROXY_PASSWORD": inputs["itgraph_proxy_password_youtube"],
+        "PROXY_PASSWORD": inputs["itgraph_yt_proxy_password"],
     }
     # Not the collector's password, which that pod cannot reach.
-    assert exit_settings["PROXY_PASSWORD"] != inputs["itgraph_proxy_password"]
+    assert (
+        exit_settings["PROXY_PASSWORD"] != inputs["itgraph_tg_proxy_password"]
+    )
     job = named(objects, "CronJob", "itgraph-yt-subtitles")["spec"][
         "jobTemplate"
     ]["spec"]["template"]
@@ -1326,10 +1336,10 @@ def test_the_subtitles_settings_reach_the_pods_and_restart_nothing(
         "a",
         tmp_path / "subtitles-moved",
         extra={
-            "itgraph_subtitles_daily_videos": 500,
-            "itgraph_subtitles_run_videos": 100,
-            "itgraph_subtitles_monthly_gigabytes": 300,
-            "itgraph_subtitles_backfill_enabled": True,
+            "itgraph_yt_subtitles_daily_videos": 500,
+            "itgraph_yt_subtitles_run_videos": 100,
+            "itgraph_yt_subtitles_monthly_gigabytes": 300,
+            "itgraph_yt_subtitles_backfill_enabled": True,
         },
     )
     assert settings(moved) == ("500", "100", "300", "true")
@@ -1362,9 +1372,9 @@ def test_a_new_config_for_the_subtitles_exit_restarts_that_proxy_alone(
         return checksum
 
     for extra in (
-        {"itgraph_proxy_password_youtube": "fakeAnotherYoutubePasswordAaaa"},
+        {"itgraph_yt_proxy_password": "fakeAnotherYoutubePasswordAaaa"},
         {
-            "itgraph_proxy_outbound_youtube": {
+            "itgraph_yt_proxy_outbound": {
                 "protocol": "vless",
                 "settings": {
                     "vnext": [

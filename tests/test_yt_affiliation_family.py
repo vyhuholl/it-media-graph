@@ -1,6 +1,6 @@
 """Recording that YouTube channels share an owner.
 
-``test_affiliation_family.py``'s cases, carried over to the YouTube
+``test_tg_affiliation_family.py``'s cases, carried over to the YouTube
 tables: a family is a set with no main channel, the connected components
 of the confirmed pairs rather than anything stored, and a bridging
 confirmation merges two families exactly as a withdrawal can split one.

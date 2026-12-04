@@ -4,7 +4,7 @@ A module of its own for one reason, and it is not tidiness. ``cli.py``
 catches ``NotAuthorizedError`` in the wrapper every command runs through,
 so importing it from ``tg/client.py`` pulled Telethon into commands that
 never touch the network — and Telethon announces itself on import, so
-`itgraph derive` and `itgraph channels` printed a line about encryption
+`itgraph tg derive` and `itgraph tg channels` printed a line about encryption
 libraries while doing nothing but read Postgres.
 
 That is a small thing to look at and a bad thing to leave: this project's

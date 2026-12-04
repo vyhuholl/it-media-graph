@@ -11,7 +11,7 @@ of the two alert queues.
 because the poll comes round, whatever happened while the bot was down.
 
 The delivery ordering is claim → commit → send → mark, and it is spelled
-out in ``db/alerts.py``. The residual failure is a duplicate message, not
+out in ``db/tg_alerts.py``. The residual failure is a duplicate message, not
 a lost one, which is the right way round for something whose whole job is
 to tell you when something happened.
 
@@ -96,14 +96,14 @@ from itgraph.bot.render import (
     weekly_gone,
     weekly_header,
 )
-from itgraph.bot.review import (
+from itgraph.bot.summary import maybe_summary
+from itgraph.bot.tg_review import (
     CardView,
     Keyboard,
     channel_link,
     first_step,
     render_card,
 )
-from itgraph.bot.summary import maybe_summary
 from itgraph.bot.yt_review import (
     ChannelView,
     LinkCardView,
@@ -117,17 +117,17 @@ from itgraph.bot.yt_review import (
     first_step as yt_first_step,
 )
 from itgraph.config import settings
-from itgraph.db import weekly as tg_weekly
-from itgraph.db.alerts import alert_evidence, digest_is_due
+from itgraph.db import tg_weekly
 from itgraph.db.models import ChannelStatus, YtVideoFormat
-from itgraph.db.offers import (
+from itgraph.db.session import Database
+from itgraph.db.tg_alerts import alert_evidence, digest_is_due
+from itgraph.db.tg_offers import (
     PendingOffer,
     card_posts,
     claim_offers,
     mark_offer_delivered,
     mark_offer_failed,
 )
-from itgraph.db.session import Database
 from itgraph.db.yt_offers import (
     PendingOffer as YtPendingOffer,
 )

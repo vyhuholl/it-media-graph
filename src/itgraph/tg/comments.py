@@ -33,8 +33,8 @@ from telethon.tl.functions.messages import (
 from telethon.utils import get_input_peer
 
 from itgraph.config import settings
-from itgraph.db.comments import DuePost, mark_unreadable, record_read
 from itgraph.db.models import RawComment
+from itgraph.db.tg_comments import DuePost, mark_unreadable, record_read
 from itgraph.tg.backfill import (
     FloodWaitTooLong,
     cached_peer,

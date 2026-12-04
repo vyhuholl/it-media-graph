@@ -369,3 +369,111 @@ def test_refused_input_never_reaches_the_database(
 
     assert result.exit_code == 2
     assert "/c/ custom URL" in result.output
+
+
+def test_youtube_scoring_needs_no_key_and_asks_youtube_nothing(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    """Both run in a test environment, which holds no YouTube key."""
+    from itgraph.config import settings
+    from itgraph.yt import client as yt_client
+
+    monkeypatch.setattr(settings, "youtube_api_key", None)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("YouTube scoring must make no request")
+
+    monkeypatch.setattr(yt_client, "youtube", refuse)
+
+    refreshed = runner.invoke(app, ["yt", "baselines"])
+    assert refreshed.exit_code == 0, refreshed.output
+    assert "have a baseline" in refreshed.output
+
+    scored = runner.invoke(app, ["yt", "score"])
+    assert scored.exit_code == 0, scored.output
+
+    replayed = runner.invoke(app, ["yt", "score", "--replay", "--since", "2"])
+    assert replayed.exit_code == 0, replayed.output
+    assert "replay of 2 day(s)" in replayed.output
+
+
+def test_the_weekly_list_needs_no_key_and_asks_youtube_nothing(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    from itgraph.config import settings
+    from itgraph.yt import client as yt_client
+
+    monkeypatch.setattr(settings, "youtube_api_key", None)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the weekly list must make no request")
+
+    monkeypatch.setattr(yt_client, "youtube", refuse)
+    now = "2026-11-23T10:00:00+03:00"
+
+    previewed = runner.invoke(app, ["yt", "weekly", "--preview", "--now", now])
+    assert previewed.exit_code == 0, previewed.output
+    assert "week of 2026-11-16" in previewed.output
+    assert "preview, nothing written" in previewed.output
+    assert "nothing at or above the floor" in previewed.output
+
+    stored = runner.invoke(app, ["yt", "weekly", "--now", now])
+    assert stored.exit_code == 0, stored.output
+    assert "preview" not in stored.output
+
+    again = runner.invoke(
+        app, ["yt", "weekly", "--week", "2026-11-16", "--now", now]
+    )
+    assert again.exit_code == 0, again.output
+    assert "already has its lists" in again.output
+
+
+@pytest.mark.parametrize(
+    ("week", "says"),
+    [
+        ("2026-11-18", "not a Monday"),
+        ("2026-11-23", "has not ended"),
+        ("next monday", "not a date"),
+    ],
+)
+def test_the_weekly_list_refuses_a_week_it_cannot_list(
+    cli_database: str,
+    week: str,
+    says: str,
+) -> None:
+
+    result = runner.invoke(
+        app,
+        ["yt", "weekly", "--week", week, "--now", "2026-11-23T10:00:00+03:00"],
+    )
+
+    assert result.exit_code != 0
+    assert says in result.output
+
+
+def test_youtube_score_says_so_without_baselines(cli_database: str) -> None:
+
+    result = runner.invoke(app, ["yt", "score"])
+
+    assert result.exit_code == 0, result.output
+    assert "itgraph yt baselines" in result.output
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--since", "3"],
+        ["--list"],
+        ["--comments-min", "5"],
+        ["--late-settled"],
+        ["--threshold", "3.7", "--threshold", "4.5"],
+    ],
+)
+def test_youtube_replay_options_need_replay(
+    cli_database: str, option: list[str]
+) -> None:
+
+    result = runner.invoke(app, ["yt", "score", *option])
+
+    assert result.exit_code != 0
+    assert "--replay" in result.output

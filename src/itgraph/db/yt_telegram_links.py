@@ -25,8 +25,8 @@ from typing import Any
 from sqlalchemy import ColumnElement, Text, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from itgraph.db.affiliation import family_keys, family_of
 from itgraph.db.models import Channel, ChannelStatus, RawMessage
+from itgraph.db.tg_affiliation import family_keys, family_of
 from itgraph.db.yt_lookups import lookups_in_date
 from itgraph.db.yt_references import read_known
 from itgraph.derive.tg_youtube import (

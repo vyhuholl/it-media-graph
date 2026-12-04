@@ -1,6 +1,6 @@
 """Reads and writes of the YouTube affiliation tables: runs and pairs.
 
-``db/affiliation.py``'s split, carried over: ``yt_affiliation_runs``
+``db/tg_affiliation.py``'s split, carried over: ``yt_affiliation_runs``
 holds one row per detection run with the thresholds it used;
 ``yt_affiliation_candidates`` holds the pairs, their evidence, and the
 operator's decision about each. A candidate points back at the run that
@@ -111,7 +111,7 @@ async def load_inventory(session: AsyncSession) -> Inventory:
 
     No status filter. A family link on a rejected or candidate channel
     is true, costs nothing, and matters as soon as that channel is
-    accepted — the same reading ``db/affiliation.py`` made on Telegram,
+    accepted — the same reading ``db/tg_affiliation.py`` made on Telegram,
     and the pairs a hidden link would have spared the operator are
     exactly the ones a status filter would have hidden forever.
     """

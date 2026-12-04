@@ -14,7 +14,7 @@ from yt_alert_seed import seed_alert, seed_channel
 
 from itgraph.bot.app import BotStats, Sender, deliver_once
 from itgraph.bot.destinations import Destination
-from itgraph.bot.review import Keyboard
+from itgraph.bot.tg_review import Keyboard
 from itgraph.bot.yt_review import first_step
 from itgraph.config import settings
 from itgraph.db.models import (

@@ -2,6 +2,43 @@
 # The forms a type cannot say, before anything changes. A failure names the input
 # and never its value.
 
+# Every public variable the role stopped reading when its name took the platform's
+# mark, each with the name that replaced it. An inventory may still set one under
+# the old name, and nothing would say so: Ansible does not fail on a variable
+# nobody asks for, so the role would read the default instead — a subtitles pass
+# stopped at zero videos by a name. Refused first of all, naming both.
+- name: Assert no variable is set under a retired name
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.varnames', '^' ~ item[0] ~ '$') | length == 0
+    fail_msg: >-
+      {{ item[0] }} is a name this role no longer reads: set {{ item[1] }} instead.
+      Nothing would have read the old one, and the role would have run on its default.
+    quiet: true
+  loop:
+    - [itgraph_telegram_api, itgraph_tg_api]
+    - [itgraph_telegram_api_id, itgraph_tg_api_id]
+    - [itgraph_telegram_api_hash, itgraph_tg_api_hash]
+    - [itgraph_telegram_collection, itgraph_tg_collection]
+    - [itgraph_telegram_alert_topic, itgraph_tg_alert_topic]
+    - [itgraph_session_path, itgraph_tg_session_path]
+    - [itgraph_alert_spike_z, itgraph_tg_alert_spike_z]
+    - [itgraph_baselines_schedule, itgraph_tg_baselines_schedule]
+    - [itgraph_weekly_schedule, itgraph_tg_weekly_schedule]
+    - [itgraph_offer_schedule, itgraph_tg_offer_schedule]
+    - [itgraph_proxy_outbound, itgraph_tg_proxy_outbound]
+    - [itgraph_proxy_password, itgraph_tg_proxy_password]
+    - [itgraph_youtube_api_key, itgraph_yt_api_key]
+    - [itgraph_youtube_alert_topic_en, itgraph_yt_alert_topic_en]
+    - [itgraph_youtube_alert_topic_ru, itgraph_yt_alert_topic_ru]
+    - [itgraph_youtube_alert_spike_z, itgraph_yt_alert_spike_z]
+    - [itgraph_youtube_backfill_enabled, itgraph_yt_backfill_enabled]
+    - [itgraph_subtitles_daily_videos, itgraph_yt_subtitles_daily_videos]
+    - [itgraph_subtitles_run_videos, itgraph_yt_subtitles_run_videos]
+    - [itgraph_subtitles_monthly_gigabytes, itgraph_yt_subtitles_monthly_gigabytes]
+    - [itgraph_subtitles_backfill_enabled, itgraph_yt_subtitles_backfill_enabled]
+    - [itgraph_proxy_outbound_youtube, itgraph_yt_proxy_outbound]
+    - [itgraph_proxy_password_youtube, itgraph_yt_proxy_password]
+
 - name: Assert the namespace is a DNS label
   ansible.builtin.assert:
     that: itgraph_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
@@ -43,8 +80,8 @@
     - itgraph_postgres_password
     - itgraph_bot_postgres_password
     - itgraph_metrics_postgres_password
-    - itgraph_proxy_password
-    - itgraph_proxy_password_youtube
+    - itgraph_tg_proxy_password
+    - itgraph_yt_proxy_password
   no_log: false
 
 # Empty is a choice and not a gap: the reader then cannot log in.
@@ -63,12 +100,12 @@
 - name: Assert the alert chat comes with all its topics
   ansible.builtin.assert:
     that: >-
-      [itgraph_alert_chat_id, itgraph_telegram_alert_topic,
-       itgraph_youtube_alert_topic_en, itgraph_youtube_alert_topic_ru]
+      [itgraph_alert_chat_id, itgraph_tg_alert_topic,
+       itgraph_yt_alert_topic_en, itgraph_yt_alert_topic_ru]
       | map('int') | select('ne', 0) | list | length == 4
     fail_msg: >-
-      itgraph_alert_chat_id, itgraph_telegram_alert_topic, itgraph_youtube_alert_topic_en and
-      itgraph_youtube_alert_topic_ru go together: the one chat and its three topics, all four.
+      itgraph_alert_chat_id, itgraph_tg_alert_topic, itgraph_yt_alert_topic_en and
+      itgraph_yt_alert_topic_ru go together: the one chat and its three topics, all four.
     quiet: true
 
 # Each proxy's one outbound: the collector's and the subtitles'.
@@ -76,15 +113,15 @@
   ansible.builtin.assert:
     that: >-
       {{ (lookup('ansible.builtin.vars', item).protocol | default('') == 'blackhole')
-         != (itgraph_telegram_collection | bool) }}
+         != (itgraph_tg_collection | bool) }}
     fail_msg: >-
-      {% if itgraph_telegram_collection | bool %}This environment collects, and {{ item }}
+      {% if itgraph_tg_collection | bool %}This environment collects, and {{ item }}
       closes every connection.{% else %}This environment does not collect, and {{ item }}
       is not `protocol: blackhole`: a real exit has no business here.{% endif %}
     quiet: true
   loop:
-    - itgraph_proxy_outbound
-    - itgraph_proxy_outbound_youtube
+    - itgraph_tg_proxy_outbound
+    - itgraph_yt_proxy_outbound
   no_log: false
 
 - name: Assert no outbound is one with no exit at all
@@ -95,8 +132,8 @@
       from the host's own address.
     quiet: true
   loop:
-    - itgraph_proxy_outbound
-    - itgraph_proxy_outbound_youtube
+    - itgraph_tg_proxy_outbound
+    - itgraph_yt_proxy_outbound
   no_log: false
 
 # The one API project's quota and its data, and production's store: neither belongs
@@ -104,13 +141,13 @@
 - name: Assert an environment that does not collect holds no YouTube key and sends nothing off-site
   ansible.builtin.assert:
     that:
-      - itgraph_youtube_api_key | length == 0
+      - itgraph_yt_api_key | length == 0
       - itgraph_backup_offsite == 'none'
     fail_msg: >-
-      This environment does not collect, so itgraph_youtube_api_key must be empty and
+      This environment does not collect, so itgraph_yt_api_key must be empty and
       itgraph_backup_offsite must be none.
     quiet: true
-  when: not (itgraph_telegram_collection | bool)
+  when: not (itgraph_tg_collection | bool)
   no_log: false
 
 - name: Assert the off-site settings are whole

@@ -14,7 +14,6 @@ import httpx
 import pytest
 from conftest import FIXTURES
 from sqlalchemy import func, select
-from subtitles_seed import LINES, NOW, due_video, seed_channel, seed_video
 from test_yt_subtitles_pass import (
     FakeEngine,
     bot_check,
@@ -22,6 +21,7 @@ from test_yt_subtitles_pass import (
     route_down,
 )
 from typer.testing import CliRunner
+from yt_subtitles_seed import LINES, NOW, due_video, seed_channel, seed_video
 from ytfakes import video_id
 
 from itgraph.cli import SKIPPED_BY_OPERATOR, app

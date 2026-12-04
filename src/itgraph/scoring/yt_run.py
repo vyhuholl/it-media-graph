@@ -1,6 +1,6 @@
 """The YouTube scoring pass: load, score, raise, report — and its replay.
 
-Telegram's pass (``scoring/run.py``) for videos. It reads the newest
+Telegram's pass (``scoring/tg_run.py``) for videos. It reads the newest
 complete baseline run and the readings of every scored video published in
 the last eight and a half days, scores each reading in a band on views,
 likes and comments, takes each video's best, folds a channel's spikes into

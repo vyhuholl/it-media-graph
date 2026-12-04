@@ -37,7 +37,14 @@ from telethon.tl.types import Channel as TLChannel
 from telethon.tl.types import PeerChannel
 
 from itgraph.config import settings
-from itgraph.db.channels import (
+from itgraph.db.models import (
+    CollectionCommand,
+    DiscoverySource,
+    ResolutionKind,
+    ResolutionOutcome,
+)
+from itgraph.db.session import Database
+from itgraph.db.tg_channels import (
     NOT_A_CHANNEL,
     DiscoveredChannel,
     channels_awaiting_resolution,
@@ -45,20 +52,13 @@ from itgraph.db.channels import (
     record_channel_resolve_failure,
     record_channel_resolved,
 )
-from itgraph.db.edges import (
+from itgraph.db.tg_edges import (
     count_pending_mention_sources,
     delete_pending_mention,
     pending_mentions_to_resolve,
     record_pending_failure,
 )
-from itgraph.db.models import (
-    CollectionCommand,
-    DiscoverySource,
-    ResolutionKind,
-    ResolutionOutcome,
-)
-from itgraph.db.rising import record_resolution
-from itgraph.db.session import Database
+from itgraph.db.tg_rising import record_resolution
 from itgraph.tg.backfill import (
     FloodWaitTooLong,
     RequestTimedOut,
@@ -232,7 +232,7 @@ async def resolve_inventory(
                     # identical in the ordering and opposite in meaning,
                     # so say which.
                     logger.warning(
-                        "no mention sources recorded: run `itgraph derive` "
+                        "no mention sources recorded: run `itgraph tg derive` "
                         "to fill them, or this queue stays in arrival order"
                     )
                 for mention in pending:

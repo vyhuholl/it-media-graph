@@ -18,7 +18,7 @@
 # holds the Telegram credentials too, and can reach only the proxy:
 #
 #   scripts/on-host.sh --loop stop
-#   scripts/on-host.sh --session resolve
+#   scripts/on-host.sh --session tg resolve
 #   scripts/on-host.sh --loop start
 #
 # `--backups` mounts the dumps instead, for reading one by hand.

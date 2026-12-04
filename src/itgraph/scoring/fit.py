@@ -5,8 +5,8 @@ out. No database and no settings — the floors, the bands and the rule a
 channel's own reference is taken by arrive as arguments, so Telegram's
 refresh and YouTube's run the same arithmetic under their own numbers.
 
-Moved here from ``scoring/refresh.py`` unchanged in what it computes, when
-YouTube's refresh became its second caller; ``test_telegram_scoring_record``
+Moved here from ``scoring/tg_refresh.py`` unchanged in what it computes, when
+YouTube's refresh became its second caller; ``test_tg_scoring_record``
 holds Telegram's answers to what they were before the move.
 """
 

@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 from telethon.tl.custom import Dialog
 
-from itgraph.db.channels import DiscoveredChannel, upsert_channels
 from itgraph.db.models import DiscoverySource
+from itgraph.db.tg_channels import DiscoveredChannel, upsert_channels
 
 __all__ = ["ImportCounts", "import_dialogs"]
 

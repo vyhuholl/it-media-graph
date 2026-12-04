@@ -9,7 +9,7 @@ reading, a failure, a refusal, a skip and a run write.
 from datetime import datetime, timedelta
 
 import pytest
-from subtitles_seed import (
+from yt_subtitles_seed import (
     CHANNEL,
     LINES,
     NOW,

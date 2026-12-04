@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     # How deep the poll loop walks a new seed's history: the date every
     # seed of the first inventory was walked to, so a new seed's graph
     # covers the same period as everyone else's. A fixed date, not "a year
-    # back": the common window is the point. `itgraph backfill` takes its
+    # back": the common window is the point. `itgraph tg backfill` takes its
     # own `--since` and is not bound by this.
     history_walk_since: AwareDatetime = datetime(2025, 7, 24, tzinfo=UTC)
 

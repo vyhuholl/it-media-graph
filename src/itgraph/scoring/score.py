@@ -133,7 +133,7 @@ class Spike[C, P]:
 
     What a raise needs: which post, and the single score it is being
     raised under. Kept here beside ``Score`` rather than in the pass, for
-    the reason ``Cascade`` lives in ``alerts/cascade.py`` — the queue
+    the reason ``Cascade`` lives in ``tg/alerts/cascade.py`` — the queue
     writer takes this type, and a type defined in the pass would make the
     two import each other.
 

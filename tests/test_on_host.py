@@ -215,13 +215,13 @@ def test_output_and_errors_stay_apart(env: dict[str, str]) -> None:
 def test_a_flag_picks_what_the_job_holds(
     env: dict[str, str], flag: str, variant: str
 ) -> None:
-    done = run(env, flag, "resolve")
+    done = run(env, flag, "tg", "resolve")
 
     assert done.returncode == 0, done.stderr
     calls = calls_of(env)
     assert any(f"jsonpath={{.data.{variant}\\.json}}" in c for c in calls)
     call = exec_call(env)
-    assert call[call.index("--") + 1 :] == ["itgraph", "resolve"]
+    assert call[call.index("--") + 1 :] == ["itgraph", "tg", "resolve"]
 
 
 def test_a_flag_alone_is_a_usage_error(env: dict[str, str]) -> None:

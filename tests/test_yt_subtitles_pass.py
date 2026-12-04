@@ -14,7 +14,10 @@ import httpx
 import pytest
 from conftest import FIXTURES
 from sqlalchemy import func, select
-from subtitles_seed import (
+from yt_dlp.extractor.common import ExtractorError
+from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.utils import DownloadError
+from yt_subtitles_seed import (
     NOW,
     reading,
     runs,
@@ -23,9 +26,6 @@ from subtitles_seed import (
     stored_track,
     track,
 )
-from yt_dlp.extractor.common import ExtractorError
-from yt_dlp.networking.exceptions import TransportError
-from yt_dlp.utils import DownloadError
 from ytfakes import video_id
 
 from itgraph.config import ProxyType, settings

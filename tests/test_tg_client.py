@@ -8,7 +8,7 @@ import pytest
 from pydantic import SecretStr
 
 from itgraph.config import ProxyType
-from itgraph.db import session_lease as session_lease_module
+from itgraph.db import tg_session_lease as session_lease_module
 from itgraph.tg import client as tg_client
 from itgraph.tg.errors import NotAuthorizedError
 

@@ -31,9 +31,8 @@ from itgraph.bot.render import (
     render_yt_top_comments,
 )
 from itgraph.config import settings
-from itgraph.db import alerts as tg
+from itgraph.db import tg_alerts as tg
 from itgraph.db import yt_alerts as yt
-from itgraph.db.comments import load_post_comments
 from itgraph.db.followups import (
     DuePost,
     DueVideo,
@@ -51,6 +50,7 @@ from itgraph.db.models import (
     YtAlertRoute,
 )
 from itgraph.db.session import Database
+from itgraph.db.tg_comments import load_post_comments
 from itgraph.db.yt_comments import load_video_comments
 
 __all__ = [

@@ -12,15 +12,15 @@
 {%- set variants = {
       'plain': {
         'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_internet),
-        'env': [__itgraph_from_config, __itgraph_from_database] + ([__itgraph_from_youtube] if __itgraph_has_youtube | bool else []),
+        'env': [__itgraph_from_config, __itgraph_from_database] + ([__itgraph_from_yt] if __itgraph_has_yt | bool else []),
         'mounts': [],
         'volumes': [],
       },
       'session': {
-        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_proxy),
-        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_telegram],
-        'mounts': [__itgraph_session_mount],
-        'volumes': [__itgraph_session_volume],
+        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_tg),
+        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_tg],
+        'mounts': [__itgraph_tg_session_mount],
+        'volumes': [__itgraph_tg_session_volume],
       },
       'backups': {
         'labels': __itgraph_may_reach_database,
@@ -30,12 +30,12 @@
       },
     } | combine({
       'subtitles': {
-        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_youtube),
-        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_youtube_exit],
+        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_yt),
+        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_yt_exit],
         'mounts': [],
         'volumes': [],
       },
-    } if __itgraph_has_youtube | bool else {}) -%}
+    } if __itgraph_has_yt | bool else {}) -%}
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     # Under `TYPE_CHECKING` so importing the client does not drag in the
     # database layer; the lease itself is imported inside the function
     # that takes it.
-    from itgraph.db.session_lease import SessionLease
+    from itgraph.db.tg_session_lease import SessionLease
 
 __all__ = [
     "build_client",
@@ -149,7 +149,7 @@ async def connected_with_lease(
 
     Deliberately never starts an interactive login: collection runs
     unattended, and an auth prompt in the middle of a backfill means the
-    session is wrong. Authorize once via ``itgraph login``.
+    session is wrong. Authorize once via ``itgraph tg login``.
 
     The session lease is taken here rather than in each command, and
     ``command`` is required rather than defaulted for the same reason:
@@ -167,7 +167,7 @@ async def connected_with_lease(
     still holds the session, which a command that exits in minutes never
     does. Everything else uses ``connected`` and never sees it.
     """
-    from itgraph.db.session_lease import session_lease
+    from itgraph.db.tg_session_lease import session_lease
 
     async with session_lease(command) as lease:
         client = build_client()
@@ -176,7 +176,7 @@ async def connected_with_lease(
             if not await client.is_user_authorized():
                 raise NotAuthorizedError(
                     f"No authorized session at {settings.telegram_session}; "
-                    "run `itgraph login` once — see the Telegram "
+                    "run `itgraph tg login` once — see the Telegram "
                     "authorization section of src/itgraph/README.md."
                 )
             logger.debug("connected as an authorized user")

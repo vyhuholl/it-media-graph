@@ -19,9 +19,9 @@ if TYPE_CHECKING:
     # Under `TYPE_CHECKING` because importing it for real would pull in
     # `settings`, and `itgraph --help` has to work before there is a
     # `.env` to read.
-    from itgraph.affiliation.run import DetectionSummary
-    from itgraph.db.affiliation import CandidateRow
+    from itgraph.db.tg_affiliation import CandidateRow
     from itgraph.db.yt_affiliation import CandidateRow as YtCandidateRow
+    from itgraph.tg.affiliation.run import DetectionSummary
     from itgraph.tg.backfill import FloodWaitTooLong
     from itgraph.yt.affiliation.run import (
         DetectionSummary as YtDetectionSummary,
@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from itgraph.yt.lookup_pass import LookupSummary
     from itgraph.yt.rising_lookups import RisingLookupsSummary
 
-from itgraph.affiliation.signals import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
 from itgraph.db.models import (
     BackfillState,
     Channel,
@@ -48,6 +47,7 @@ from itgraph.db.models import (
 # commands: this module reads no environment, and an option's choices
 # are needed to describe the option.
 from itgraph.embed.search import Source
+from itgraph.tg.affiliation.signals import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
 from itgraph.yt.affiliation.signals import (
     DEFAULT_THRESHOLDS as YT_DEFAULT_THRESHOLDS,
 )
@@ -57,7 +57,7 @@ from itgraph.yt.affiliation.signals import (
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Collect and store the IT-media Telegram graph.",
+    help="Collect and store the IT-media graph.",
 )
 
 
@@ -69,8 +69,8 @@ def _run(body: Coroutine[Any, Any, None]) -> None:
     operator needs the sentence, not a traceback ending in a Postgres
     function nobody asked about.
     """
-    from itgraph.db.channels import ChannelLookupError
-    from itgraph.db.session_lease import LeaseLostError, SessionBusyError
+    from itgraph.db.tg_channels import ChannelLookupError
+    from itgraph.db.tg_session_lease import LeaseLostError, SessionBusyError
 
     # From `tg.errors`, not `tg.client`: every command runs through this
     # wrapper, and `tg.client` imports Telethon, which announces itself
@@ -134,7 +134,20 @@ def main(
     )
 
 
-@app.command()
+# --- Telegram ----------------------------------------------------------
+#
+# A sub-app of its own, as YouTube's below: `itgraph --help` lists what
+# belongs to neither platform and the two groups, `itgraph tg --help`
+# Telegram's commands and `itgraph yt --help` YouTube's.
+
+tg_app = typer.Typer(
+    no_args_is_help=True,
+    help="Telegram's session, inventory and poll loop.",
+)
+app.add_typer(tg_app, name="tg")
+
+
+@tg_app.command()
 def login(
     qr: Annotated[
         bool,
@@ -147,7 +160,7 @@ def login(
     """Authorize the MTProto session (asks for phone number and code)."""
     from getpass import getpass
 
-    from itgraph.db.session_lease import session_lease
+    from itgraph.db.tg_session_lease import session_lease
     from itgraph.tg.auth import authorize_qr
     from itgraph.tg.client import build_client
 
@@ -179,7 +192,7 @@ def login(
     _run(run())
 
 
-@app.command("dump-dialogs")
+@tg_app.command("dump-dialogs")
 def dump_dialogs() -> None:
     """Import the public channels and groups the account is subscribed to."""
     from itgraph.db.session import Database
@@ -204,7 +217,7 @@ def dump_dialogs() -> None:
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def add(
     usernames: Annotated[
         list[str] | None,
@@ -264,8 +277,8 @@ def add(
     lines.
 
     `--seed` is refused with `--from-file`. A list nobody has re-read is
-    where a typo gets accepted into scope unseen; run `itgraph channels
-    --status candidate` and `itgraph mark` instead.
+    where a typo gets accepted into scope unseen; run `itgraph tg channels
+    --status candidate` and `itgraph tg mark` instead.
     """
     from itgraph.db.session import Database
     from itgraph.tg.client import connected
@@ -279,8 +292,8 @@ def add(
     if from_file is not None and (seed or kind is not None):
         raise typer.BadParameter(
             "--seed and --kind only apply to usernames given as arguments; "
-            "review a list with `itgraph channels --status candidate` and "
-            "`itgraph mark` once you have seen what it resolved to"
+            "review a list with `itgraph tg channels --status candidate` and "
+            "`itgraph tg mark` once you have seen what it resolved to"
         )
     if kind is not None and not seed:
         raise typer.BadParameter("--kind needs --seed")
@@ -351,7 +364,7 @@ def _channel_ref(value: str) -> int | str:
     return int(text) if text.lstrip("-").isdigit() else text
 
 
-@app.command()
+@tg_app.command()
 def mark(
     channel_ref: Annotated[
         str,
@@ -383,8 +396,8 @@ def mark(
     ] = None,
 ) -> None:
     """Record the review outcome for one channel."""
-    from itgraph.db.channels import mark_channel
     from itgraph.db.session import Database
+    from itgraph.db.tg_channels import mark_channel
 
     if sum((seed, maybe, reject)) != 1:
         raise typer.BadParameter(
@@ -423,7 +436,7 @@ def mark(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def backfill(
     since: Annotated[
         datetime,
@@ -465,7 +478,7 @@ def backfill(
     loose on everything.
 
     Descriptions and linked chats are not touched here — see
-    `itgraph metadata`, which spends the quota-bearing request they cost.
+    `itgraph tg metadata`, which spends the quota-bearing request they cost.
     """
     from itgraph.db.session import Database
     from itgraph.tg.backfill import backfill_channels
@@ -500,7 +513,7 @@ def backfill(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def metadata(
     limit: Annotated[
         int | None,
@@ -530,7 +543,7 @@ def metadata(
     here costs nothing but the rest of this queue.
 
     Channels the session file has no peer for are skipped rather than
-    resolved: `itgraph resolve` is the one command allowed to spend that.
+    resolved: `itgraph tg resolve` is the one command allowed to spend that.
     """
     from itgraph.db.session import Database
     from itgraph.tg.client import connected
@@ -555,7 +568,7 @@ def metadata(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def watch(
     cycles: Annotated[
         int | None,
@@ -574,7 +587,7 @@ def watch(
 
     Each poll is one `messages.getHistory` and answers two questions at
     once — whether the channel published anything, and what its recent
-    posts' counters are now. Nothing is derived; run `itgraph derive`
+    posts' counters are now. Nothing is derived; run `itgraph tg derive`
     over the collected messages as usual.
 
     A reading missed while this was not running is skipped rather than
@@ -619,7 +632,7 @@ def watch(
     _run(run())
 
 
-@app.command("watch-status")
+@tg_app.command("watch-status")
 def watch_status() -> None:
     """Report what the poll loop has been doing, without disturbing it.
 
@@ -628,9 +641,9 @@ def watch_status() -> None:
     nobody can observe.
     """
     from itgraph.config import settings
-    from itgraph.db.metrics import count_snapshots
-    from itgraph.db.poll import queue_lag
     from itgraph.db.session import Database
+    from itgraph.db.tg_metrics import count_snapshots
+    from itgraph.db.tg_poll import queue_lag
     from itgraph.schedule import quiet_until
 
     async def run() -> None:
@@ -678,7 +691,7 @@ def watch_status() -> None:
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def alerts() -> None:
     """Find posts being carried by several unaffiliated channels.
 
@@ -687,7 +700,7 @@ def alerts() -> None:
     put on a short schedule — a second pass over unchanged edges writes
     nothing.
 
-    Its evidence is only as fresh as `itgraph derive`, and the summary
+    Its evidence is only as fresh as `itgraph tg derive`, and the summary
     says how stale that is. That line matters: an alerting system's
     healthy state is silence, so "nothing travelled" and "nothing was
     derived" have to be distinguishable.
@@ -696,8 +709,8 @@ def alerts() -> None:
     sixty days of dense collection, and not measured again since — at
     the only threshold that is not noise.
     """
-    from itgraph.alerts.run import run_cascades
     from itgraph.db.session import Database
+    from itgraph.tg.alerts.run import run_cascades
 
     async def run() -> None:
         database = Database()
@@ -745,13 +758,13 @@ def _moment(value: str | None) -> datetime | None:
     return moment
 
 
-@app.command()
+@tg_app.command()
 def baselines(now: NowOption = None) -> None:
     """Recompute what a normal post looks like on every channel.
 
     Reads the raw layer and the snapshots, writes baselines, and touches
     nothing else — no Telegram request, no session lease. Run it before
-    `itgraph score`, which has nothing to compare against otherwise, and
+    `itgraph tg score`, which has nothing to compare against otherwise, and
     then about weekly: a channel that has doubled its audience is being
     scored against the channel it used to be.
 
@@ -760,7 +773,7 @@ def baselines(now: NowOption = None) -> None:
     therefore safe — the previous baselines stay in use.
     """
     from itgraph.db.session import Database
-    from itgraph.scoring.refresh import refresh_baselines
+    from itgraph.scoring.tg_refresh import refresh_baselines
 
     moment = _moment(now)
 
@@ -775,7 +788,7 @@ def baselines(now: NowOption = None) -> None:
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def score(
     threshold: Annotated[
         float | None,
@@ -818,8 +831,8 @@ def score(
     """
     from itgraph.config import settings
     from itgraph.db.session import Database
-    from itgraph.scoring.run import run_scoring
     from itgraph.scoring.score import COUNTED
+    from itgraph.scoring.tg_run import run_scoring
 
     if since is not None and not replay:
         # --since bounds a replay's history. On a live pass the window is
@@ -866,7 +879,7 @@ def score(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def weekly(
     week: Annotated[
         str | None,
@@ -898,7 +911,7 @@ def weekly(
     host.
     """
     from itgraph.db.session import Database
-    from itgraph.scoring.weekly import run_weekly
+    from itgraph.scoring.tg_weekly import run_weekly
     from itgraph.scoring.weeks import WeekRefused
 
     moment = _moment(now)
@@ -1108,8 +1121,8 @@ def comments(
     """
     kind, channel_ref, msg_id = _parse_ref(ref)
 
-    from itgraph.db.comments import load_post_comments
     from itgraph.db.session import Database
+    from itgraph.db.tg_comments import load_post_comments
     from itgraph.db.yt_comments import load_video_comments
 
     async def run() -> None:
@@ -1227,7 +1240,7 @@ def metrics() -> None:
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def derive(
     rebuild: Annotated[
         bool,
@@ -1246,11 +1259,11 @@ def derive(
     Reads stored messages and writes forward and mention edges. Touches no
     network and is safe to re-run at any time: a pass over unchanged raw
     data writes nothing. Mention edges to a not-yet-known channel appear
-    only after `itgraph resolve` turns the username into a channel and
+    only after `itgraph tg resolve` turns the username into a channel and
     this command runs again.
     """
     from itgraph.db.session import Database
-    from itgraph.derive.edges import derive_graph
+    from itgraph.derive.tg_edges import derive_graph
 
     async def run() -> None:
         database = Database()
@@ -1265,7 +1278,7 @@ def derive(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def resolve(
     tg_id: Annotated[
         int | None,
@@ -1273,7 +1286,7 @@ def resolve(
             metavar="[TG_ID]",
             help=(
                 "Resolve only this channel, by the id the inventory "
-                "stores — the one `itgraph channels` prints, without a "
+                "stores — the one `itgraph tg channels` prints, without a "
                 "`-100` prefix."
             ),
         ),
@@ -1324,8 +1337,8 @@ def resolve(
     run failed on without `--retry-failed`, is refused before anything
     connects to Telegram.
     """
-    from itgraph.db.channels import channel_to_resolve
     from itgraph.db.session import Database
+    from itgraph.db.tg_channels import channel_to_resolve
     from itgraph.tg.client import connected
     from itgraph.tg.resolve import resolve_inventory
 
@@ -1343,7 +1356,7 @@ def resolve(
             if tg_id is not None:
                 # Before `connected`, deliberately: the session is held
                 # under an exclusive lease, and a run that will refuse
-                # must not be the reason `itgraph watch` cannot start.
+                # must not be the reason `itgraph tg watch` cannot start.
                 async with database.session() as session:
                     await channel_to_resolve(
                         session, tg_id, retry_failed=retry_failed
@@ -1366,7 +1379,7 @@ def resolve(
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def rising() -> None:
     """Telegram's rising candidates: newly referred to by several seed
     families at once.
@@ -1382,9 +1395,9 @@ def rising() -> None:
     scheduled job, whose output the cluster keeps.
     """
     from itgraph.config import settings
-    from itgraph.db.rising import load_rising_rows, resolutions_since
     from itgraph.db.session import Database
-    from itgraph.derive.rising import rank_rising, report
+    from itgraph.db.tg_rising import load_rising_rows, resolutions_since
+    from itgraph.derive.tg_rising import rank_rising, report
 
     async def run() -> None:
         database = Database()
@@ -1415,7 +1428,7 @@ def rising() -> None:
     _run(run())
 
 
-@app.command()
+@tg_app.command()
 def offer(
     preview: Annotated[
         bool,
@@ -1436,7 +1449,7 @@ def offer(
     terminal.
     """
     from itgraph.db.session import Database
-    from itgraph.derive.offers import run_offer
+    from itgraph.derive.tg_offers import run_offer
 
     moment = _moment(now)
 
@@ -1457,14 +1470,14 @@ def offer(
 def apply_reviews() -> None:
     """Apply the decisions taken on rising offers in the bot.
 
-    Both platforms', each once, oldest first, as `itgraph mark` and
+    Both platforms', each once, oldest first, as `itgraph tg mark` and
     `itgraph yt mark` would apply them, to a channel still a candidate
     or a maybe; a channel reviewed some other way since keeps that
     review. Run by the detection job every 15 minutes. Prints counts
     only.
     """
     from itgraph.db.session import Database
-    from itgraph.derive.offers import apply_reviews as run_apply
+    from itgraph.derive.tg_offers import apply_reviews as run_apply
     from itgraph.derive.yt_offers import apply_reviews as run_yt_apply
 
     async def run() -> None:
@@ -1623,11 +1636,11 @@ def _candidate_lines(summary: DetectionSummary) -> list[str]:
         lines.extend(f"  {_candidate_row(other)}" for other in shown)
         # The confirmation, ready to run: retyping five usernames is
         # where a decision of this shape gets made wrong.
-        lines.append(f"  itgraph family {' '.join(group.members)}")
+        lines.append(f"  itgraph tg family {' '.join(group.members)}")
     return lines
 
 
-@app.command()
+@tg_app.command()
 def affiliates(
     min_out_edges: Annotated[
         int,
@@ -1709,20 +1722,20 @@ def affiliates(
     """Find channels that may share an author, and rank them for review.
 
     Reads the inventory, the derived edges and the descriptions stored by
-    `itgraph metadata`. Makes no network request, so it is free to re-run
+    `itgraph tg metadata`. Makes no network request, so it is free to re-run
     under different thresholds as often as you like — a re-run refreshes
     every score and evidence column and never touches a decision you have
     already made.
 
     It proposes and never decides: no run of this command writes a family
-    link. Confirm a pair with `itgraph family`.
+    link. Confirm a pair with `itgraph tg family`.
 
     Five signals, and they rarely agree with each other, so any one of
     them is enough to propose a pair and the weights mostly decide which
     list you read first.
 
     The pairs one signed handle proposed are printed as a block with the
-    `itgraph family` line that would confirm them: an author's five
+    `itgraph tg family` line that would confirm them: an author's five
     channels are nine pairs and one decision.
 
     Only pairs with at least one seed in them are shown; the rest are
@@ -1731,10 +1744,10 @@ def affiliates(
     the collector walked, and it walks seeds, so three of the four
     signals always have a seed on one side anyway.
     """
-    from itgraph.affiliation.detect import InvalidParameterError
-    from itgraph.affiliation.run import run_detection
-    from itgraph.affiliation.signals import Thresholds, Weights
     from itgraph.db.session import Database
+    from itgraph.tg.affiliation.detect import InvalidParameterError
+    from itgraph.tg.affiliation.run import run_detection
+    from itgraph.tg.affiliation.signals import Thresholds, Weights
 
     thresholds = Thresholds(
         min_out_edges=min_out_edges,
@@ -1783,7 +1796,7 @@ def affiliates(
         raise typer.BadParameter(str(exc)) from exc
 
 
-@app.command()
+@tg_app.command()
 def family(
     channel_refs: Annotated[
         # Optional because `--reject-all` names no channel: it answers
@@ -1823,7 +1836,7 @@ def family(
 ) -> None:
     """Record that channels share an author — or that two do not.
 
-    This is the only command that records a family. `itgraph affiliates`
+    This is the only command that records a family. `itgraph tg affiliates`
     proposes pairs and ranks them; nothing it finds becomes a fact until
     it is confirmed here.
 
@@ -1846,16 +1859,16 @@ def family(
     simply know. Those pairs are recorded as having come from you rather
     than from a signal.
     """
-    from itgraph.db.channels import (
+    from itgraph.db.session import Database
+    from itgraph.db.tg_channels import (
         confirm_affiliation,
         count_shown_pending,
         reject_affiliation,
         withdraw_affiliation,
     )
-    from itgraph.db.channels import (
+    from itgraph.db.tg_channels import (
         reject_all as reject_all_pairs,
     )
-    from itgraph.db.session import Database
 
     refs = [_channel_ref(ref) for ref in channel_refs or []]
 
@@ -1953,7 +1966,7 @@ def _backfill_column(state: BackfillState | None) -> str:
     return state.status.value
 
 
-@app.command()
+@tg_app.command()
 def channels(
     status: Annotated[
         ChannelStatus | None,
@@ -1973,14 +1986,14 @@ def channels(
     ] = False,
 ) -> None:
     """List the inventory, or summarise review progress."""
-    from itgraph.db.affiliation import family_keys, family_of
-    from itgraph.db.channels import (
+    from itgraph.db.session import Database
+    from itgraph.db.tg_affiliation import family_keys, family_of
+    from itgraph.db.tg_channels import (
         count_by_status,
         count_families,
         find_channel,
         list_channels,
     )
-    from itgraph.db.session import Database
 
     async def run() -> None:
         database = Database()
@@ -2025,8 +2038,7 @@ def channels(
 
 # --- YouTube ------------------------------------------------------------
 #
-# A sub-app of its own, so `itgraph --help` keeps listing Telegram's
-# commands and `itgraph yt --help` lists YouTube's.
+# A sub-app of its own, as Telegram's above: `itgraph yt --help` lists YouTube's.
 
 yt_app = typer.Typer(
     no_args_is_help=True,

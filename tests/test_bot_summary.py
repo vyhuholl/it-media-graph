@@ -47,7 +47,7 @@ def destination(
 
 
 class Recorder:
-    """A sender that remembers, as `test_bot.py`'s does."""
+    """A sender that remembers, as `test_bot_tg.py`'s does."""
 
     def __init__(self, *, fail_on: frozenset[int] = frozenset()) -> None:
         self.messages: list[tuple[str, Destination]] = []
@@ -477,8 +477,8 @@ async def test_the_cap_and_the_alerts_are_untouched(
 ) -> None:
     """The summary sends already-delivered rows and writes nothing of
     the queue: its marker is the only row it makes."""
-    from itgraph.db.alerts import count_delivered_since
     from itgraph.db.models import AlertDelivery
+    from itgraph.db.tg_alerts import count_delivered_since
 
     await seed_alert(
         database,

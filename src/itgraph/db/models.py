@@ -751,7 +751,7 @@ class Channel(Base):
 
     # No family column. Which channels share an author is the transitive
     # closure of the confirmed pairs in `tg_affiliation_candidates`, read
-    # through the `tg_channel_families` view — see `db/affiliation.py`. It
+    # through the `tg_channel_families` view — see `db/tg_affiliation.py`. It
     # was a column once, pointing at a "canonical" channel every member
     # named, and that shape could not hold what the data turned out to
     # be: the pairs among one author's channels form an arbitrary graph,
@@ -762,7 +762,7 @@ class Channel(Base):
     # enforce in application code because a CHECK could not see it.
 
     # Resolution state. A channel discovered by forward carries only its
-    # id; `itgraph resolve` fills in username and title from Telegram and
+    # id; `itgraph tg resolve` fills in username and title from Telegram and
     # stamps `resolved_at`. `resolved_at IS NULL` is the whole "still
     # needs resolving" predicate — the same shape `reviewed_at` uses for
     # review. Attempts are counted so a cache miss (see the resolve pass)
@@ -1269,7 +1269,7 @@ class PendingMention(Base):
     A forward names an id, which is a channel's primary key, so its row is
     created in the same pass. A mention names only a ``@username``, which
     resolves to no id without a Telegram lookup — so it waits here,
-    keyed by the normalized username, until ``itgraph resolve`` turns it
+    keyed by the normalized username, until ``itgraph tg resolve`` turns it
     into a channel. The *next* derivation run then writes the edge.
 
     This keeps unresolved state out of ``tg_edges``: the table analysis reads
@@ -1668,7 +1668,7 @@ class Alert(Base):
     )
 
     # Null until it has actually been sent. Never set in the same
-    # transaction as the send is attempted: see `db/alerts.py` for why
+    # transaction as the send is attempted: see `db/tg_alerts.py` for why
     # at-least-once is the honest guarantee here.
     delivered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
@@ -1999,7 +1999,7 @@ class Resolution(Base):
     """One resolution of a channel's id or a username, by any command.
 
     What the poll loop's cap is read from: resolutions in the last 24
-    hours, `itgraph resolve`'s, `itgraph add`'s and its own alike, since
+    hours, `itgraph tg resolve`'s, `itgraph tg add`'s and its own alike, since
     the quota they spend is the account's. Written with the answer, in the
     transaction that records it.
 
@@ -2122,7 +2122,7 @@ class RisingOffer(Base):
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     last_error: Mapped[str | None] = mapped_column(Text)
 
-    # The decision pressed, as `itgraph mark` would record it.
+    # The decision pressed, as `itgraph tg mark` would record it.
     decision: Mapped[ChannelStatus | None] = mapped_column(
         _pg_enum(ChannelStatus, "channel_status")
     )

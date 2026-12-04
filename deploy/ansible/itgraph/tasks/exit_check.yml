@@ -7,7 +7,7 @@
 
 - name: Read the address direct
   ansible.builtin.include_tasks: one_shot.yml
-  when: itgraph_telegram_collection | bool
+  when: itgraph_tg_collection | bool
   vars:
     __itgraph_shot:
       name: itgraph-check-direct
@@ -22,7 +22,7 @@
 - name: Keep the direct reading
   ansible.builtin.set_fact:
     __itgraph_direct_address: "{{ __itgraph_shot_result }}"
-  when: itgraph_telegram_collection | bool
+  when: itgraph_tg_collection | bool
   no_log: true
 
 # The password is expanded by the pod's shell from its environment: never an
@@ -31,13 +31,13 @@
 - name: Read the address through each proxy
   ansible.builtin.include_tasks: exit_probe.yml
   loop: >-
-    {{ [{'name': 'itgraph-proxy', 'probe': 'proxied', 'labels': __itgraph_may_reach_proxy,
-         'env': __itgraph_from_telegram, 'exit': 'the proxy',
-         'outbound': 'itgraph_proxy_outbound'}]
+    {{ [{'name': 'itgraph-proxy', 'probe': 'proxied', 'labels': __itgraph_may_reach_tg,
+         'env': __itgraph_from_tg, 'exit': 'the proxy',
+         'outbound': 'itgraph_tg_proxy_outbound'}]
         + ([{'name': 'itgraph-proxy-youtube', 'probe': 'proxied-youtube',
-             'labels': __itgraph_may_reach_youtube, 'env': __itgraph_from_youtube_exit,
-             'exit': "the subtitles' proxy", 'outbound': 'itgraph_proxy_outbound_youtube'}]
-           if __itgraph_has_youtube | bool else []) }}
+             'labels': __itgraph_may_reach_yt, 'env': __itgraph_from_yt_exit,
+             'exit': "the subtitles' proxy", 'outbound': 'itgraph_yt_proxy_outbound'}]
+           if __itgraph_has_yt | bool else []) }}
   loop_control:
     loop_var: __itgraph_exit
 
@@ -70,7 +70,7 @@
       route line cannot catch. Check {{ own | map(attribute='outbound') | join(' and ') }}.
       {%- endif %}
     quiet: true
-  when: itgraph_telegram_collection | bool
+  when: itgraph_tg_collection | bool
 
 - name: Assert nothing leaves where this environment does not collect
   ansible.builtin.assert:
@@ -81,4 +81,4 @@
       succeeded, in an environment whose proxy should close every one. Stop and read
       {{ __itgraph_proxied | rejectattr('phase', 'eq', 'Failed') | map(attribute='outbound') | join(' and ') }}.
     quiet: true
-  when: not (itgraph_telegram_collection | bool)
+  when: not (itgraph_tg_collection | bool)

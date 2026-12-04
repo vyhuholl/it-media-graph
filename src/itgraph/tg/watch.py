@@ -61,7 +61,9 @@ from telethon import TelegramClient
 from telethon.errors import RPCError
 
 from itgraph.config import settings
-from itgraph.db.backfill import (
+from itgraph.db.models import CollectionCommand, FailureKind
+from itgraph.db.session import Database
+from itgraph.db.tg_backfill import (
     AwaitingWalk,
     advance_newest,
     oldest_held,
@@ -70,7 +72,7 @@ from itgraph.db.backfill import (
     record_skip,
     seeds_awaiting_walk,
 )
-from itgraph.db.comments import (
+from itgraph.db.tg_comments import (
     backfill_reads_today,
     due_posts,
     note_readings,
@@ -78,9 +80,8 @@ from itgraph.db.comments import (
     seed_into_schedule,
     seeding_page,
 )
-from itgraph.db.metrics import latest_observations, store_metrics
-from itgraph.db.models import CollectionCommand, FailureKind
-from itgraph.db.poll import (
+from itgraph.db.tg_metrics import latest_observations, store_metrics
+from itgraph.db.tg_poll import (
     DueChannel,
     due_channels,
     live_post_dates,
@@ -89,9 +90,8 @@ from itgraph.db.poll import (
     queue_lag,
     record_poll,
 )
-from itgraph.db.raw import store_messages
-from itgraph.db.session import Database
-from itgraph.db.session_lease import SessionLease
+from itgraph.db.tg_raw import store_messages
+from itgraph.db.tg_session_lease import SessionLease
 from itgraph.derive.metrics import Counters, counters_of
 from itgraph.schedule import (
     horizon,
@@ -815,7 +815,7 @@ async def _walk_once(
     walker.current = seed.tg_id
 
     if not seed.username:
-        # As `itgraph backfill` leaves it: nothing to ask for by name, and
+        # As `itgraph tg backfill` leaves it: nothing to ask for by name, and
         # nothing to resolve here either.
         await _set_aside(database, walker, seed, skip="no username")
         stats.walks_set_aside += 1

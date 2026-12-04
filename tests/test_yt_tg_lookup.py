@@ -376,7 +376,7 @@ def _given(database_url: str, tg_id: int, *urls: str) -> None:
 def test_the_command_needs_no_telegram_session(
     database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from itgraph.db.session_lease import SessionLease
+    from itgraph.db.tg_session_lease import SessionLease
 
     async def held(self: object) -> None:
         raise AssertionError("tg-lookup asked for the Telegram session")

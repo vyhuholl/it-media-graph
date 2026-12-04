@@ -14,7 +14,6 @@ from sqlalchemy import func, select
 from tglinks import post, tg_channel, tg_posts
 from ytfakes import channel_id, channel_resource, video_id
 
-from itgraph.db.channels import confirm_affiliation
 from itgraph.db.models import (
     ChannelStatus,
     RawMessage,
@@ -23,6 +22,7 @@ from itgraph.db.models import (
     YtRawLookup,
 )
 from itgraph.db.session import Database
+from itgraph.db.tg_channels import confirm_affiliation
 from itgraph.db.yt_channels import create_channels, store_payloads
 from itgraph.db.yt_lookups import store_lookups
 from itgraph.db.yt_telegram_links import TelegramLinks, read_telegram_links

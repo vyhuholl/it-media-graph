@@ -13,9 +13,9 @@ A post or video with any of its alerts carrying it is answered, so a
 later alert about it — a digest's, or a band crossed late — sends no
 second message.
 
-Timing and delivery only, like ``db/poll.py`` and ``db/comments.py``
+Timing and delivery only, like ``db/tg_poll.py`` and ``db/tg_comments.py``
 beside which it sits: nothing here reads a comment. What the message
-says is read by the bot, from what the loaders of ``db/comments.py`` and
+says is read by the bot, from what the loaders of ``db/tg_comments.py`` and
 ``db/yt_comments.py`` return.
 """
 

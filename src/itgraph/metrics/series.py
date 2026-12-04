@@ -22,8 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.config import settings
 from itgraph.db import yt_alerts
-from itgraph.db.alerts import failing_alerts, outstanding_alerts
-from itgraph.db.backfill import awaiting_walk
 from itgraph.db.models import (
     BackfillState,
     BaselineRun,
@@ -55,10 +53,12 @@ from itgraph.db.models import (
 from itgraph.db.models import (
     YtRisingOfferDay as YtOfferDay,
 )
-from itgraph.db.poll import queue_lag
-from itgraph.db.rising import resolutions_since
+from itgraph.db.tg_alerts import failing_alerts, outstanding_alerts
+from itgraph.db.tg_backfill import awaiting_walk
+from itgraph.db.tg_poll import queue_lag
+from itgraph.db.tg_rising import resolutions_since
 from itgraph.db.yt_quota import pool_cap
-from itgraph.derive.rising import RESOLVING_COMMANDS
+from itgraph.derive.tg_rising import RESOLVING_COMMANDS
 from itgraph.schedule import in_quiet_hours
 from itgraph.yt_quota import day_start, quota_day
 

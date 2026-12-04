@@ -8,26 +8,26 @@ itgraph_postgres_access_ip: 10.43.0.250
 itgraph_scraper_namespace: monitoring
 itgraph_scraper_labels:
   app.kubernetes.io/name: prometheus
-itgraph_telegram_collection: false
-itgraph_telegram_api_id: 30507090
-itgraph_telegram_api_hash: fakeApiHashSetE
+itgraph_tg_collection: false
+itgraph_tg_api_id: 30507090
+itgraph_tg_api_hash: fakeApiHashSetE
 itgraph_bot_token: "333:fakeBotTokenSetE"
 # The one alert chat is a forum with its three topics, so its id is a
 # forum's: negative, which is how the Bot API stand-in tells one.
 itgraph_alert_chat_id: -100000003
-itgraph_telegram_alert_topic: 7303
-itgraph_youtube_alert_topic_en: 7301
-itgraph_youtube_alert_topic_ru: 7302
+itgraph_tg_alert_topic: 7303
+itgraph_yt_alert_topic_en: 7301
+itgraph_yt_alert_topic_ru: 7302
 itgraph_postgres_password: fakeOwnerPasswordSetEeeee
 itgraph_bot_postgres_password: fakeBotPasswordSetEeeeeee
 itgraph_metrics_postgres_password: fakeMetricsPasswordSetEee
 itgraph_reader_postgres_password: ""
-itgraph_proxy_password: fakeProxyPasswordSetEeeee
-itgraph_proxy_outbound:
+itgraph_tg_proxy_password: fakeProxyPasswordSetEeeee
+itgraph_tg_proxy_outbound:
   protocol: blackhole
-itgraph_proxy_password_youtube: fakeYoutubeProxyPasswordSetE2Eeee
-itgraph_proxy_outbound_youtube:
+itgraph_yt_proxy_password: fakeYoutubeProxyPasswordSetE2Eeee
+itgraph_yt_proxy_outbound:
   protocol: blackhole
-itgraph_youtube_api_key: ""
+itgraph_yt_api_key: ""
 itgraph_backup_offsite: none
 itgraph_restore_allowed: true

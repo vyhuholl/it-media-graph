@@ -1,6 +1,6 @@
 """Which videos' comments are due, and what a read stored.
 
-The YouTube counterpart of ``db/comments.py``: the state row is
+The YouTube counterpart of ``db/tg_comments.py``: the state row is
 ``YtCommentRead``, the raw rows are ``YtRawCommentThread``, and a read
 replaces what was stored rather than accumulating. The count a video is
 due on is its newest reading's comment count — the number the poll loop

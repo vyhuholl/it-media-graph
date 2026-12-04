@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
-from test_bot import Recorder
+from test_bot_tg import Recorder
 from test_comments_cli import comment as payload_of
 from test_followups_db import (
     CHANNEL,
@@ -32,7 +32,6 @@ from yt_alert_seed import fake_video
 from itgraph.bot.app import BATCH, BotStats, deliver_once
 from itgraph.bot.destinations import Destination
 from itgraph.config import settings
-from itgraph.db.alerts import outstanding_alerts
 from itgraph.db.models import (
     RawComment,
     YtAlertRoute,
@@ -40,6 +39,7 @@ from itgraph.db.models import (
     YtRawCommentThread,
 )
 from itgraph.db.session import Database
+from itgraph.db.tg_alerts import outstanding_alerts
 
 # 29 November 2026, 12:00 UTC; the zone is UTC in these tests, and the
 # readings were taken an hour before (test_followups_db.READ).

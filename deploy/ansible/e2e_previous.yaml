@@ -200,3 +200,49 @@ spec:
           restartPolicy: Never
           containers:
             - {name: itgraph, image: IMAGE, command: [sleep, "1"]}
+---
+# The schedules as the release before the Telegram commands took the `tg` group
+# named them. Suspended, since nothing they would do is at stake: what is, is that
+# the role deletes each by name — left standing, it would run the previous image
+# and the previous arguments beside its `itgraph-tg-*`.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: itgraph-baselines, namespace: NAMESPACE}
+spec:
+  suspend: true
+  schedule: "30 4 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - {name: itgraph, image: IMAGE, command: [sleep, "1"]}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: itgraph-weekly, namespace: NAMESPACE}
+spec:
+  suspend: true
+  schedule: "0 10 * * 1"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - {name: itgraph, image: IMAGE, command: [sleep, "1"]}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: itgraph-offer, namespace: NAMESPACE}
+spec:
+  suspend: true
+  schedule: "0 11 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - {name: itgraph, image: IMAGE, command: [sleep, "1"]}

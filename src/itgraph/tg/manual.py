@@ -29,14 +29,6 @@ from telethon import TelegramClient
 from telethon.errors import RPCError
 
 from itgraph.config import settings
-from itgraph.db.channels import (
-    NOT_A_CHANNEL,
-    DiscoveredChannel,
-    create_resolved_channel,
-    existing_usernames,
-)
-from itgraph.db.edges import delete_pending_mention
-from itgraph.db.floods import latest_flood_for_method
 from itgraph.db.models import (
     Channel,
     ChannelKind,
@@ -46,8 +38,16 @@ from itgraph.db.models import (
     ResolutionKind,
     ResolutionOutcome,
 )
-from itgraph.db.rising import record_resolution
 from itgraph.db.session import Database
+from itgraph.db.tg_channels import (
+    NOT_A_CHANNEL,
+    DiscoveredChannel,
+    create_resolved_channel,
+    existing_usernames,
+)
+from itgraph.db.tg_edges import delete_pending_mention
+from itgraph.db.tg_floods import latest_flood_for_method
+from itgraph.db.tg_rising import record_resolution
 from itgraph.tg.backfill import FloodWaitTooLong, waiting_out_floods
 from itgraph.tg.client import persist_peers
 from itgraph.tg.floods import FloodRecorder

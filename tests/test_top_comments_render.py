@@ -17,7 +17,7 @@ from itgraph.bot.render import (
     render_yt_top_comments,
     units,
 )
-from itgraph.db.comments import CommentLine, PostTop
+from itgraph.db.tg_comments import CommentLine, PostTop
 from itgraph.db.yt_comments import ReplyLine, ThreadLine, VideoTop
 
 READ = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)

@@ -42,7 +42,9 @@ from telethon.tl.types import PeerChannel
 from telethon.utils import maybe_async
 
 from itgraph.config import settings
-from itgraph.db.backfill import (
+from itgraph.db.models import CollectionCommand, FailureKind
+from itgraph.db.session import Database
+from itgraph.db.tg_backfill import (
     channels_in_scope,
     count_deferred_chats,
     count_stale_metadata,
@@ -54,9 +56,7 @@ from itgraph.db.backfill import (
     start_channel,
     was_completed_to,
 )
-from itgraph.db.models import CollectionCommand, FailureKind
-from itgraph.db.raw import count_messages, store_messages
-from itgraph.db.session import Database
+from itgraph.db.tg_raw import count_messages, store_messages
 from itgraph.tg.floods import FloodRecorder
 from itgraph.tg.pacing import pace, pause_between_channels
 from itgraph.tg.payload import encode_payload
@@ -175,7 +175,7 @@ class RunSummary:
     ``stale_metadata`` is the same kind of number for a different queue:
     in-scope channels whose description and linked chat are absent or
     out of date. A walk no longer fetches any of that, so without this
-    the only sign that ``itgraph metadata`` was never run would be
+    the only sign that ``itgraph tg metadata`` was never run would be
     silence. Counting costs a query and no request.
     """
 
@@ -203,7 +203,7 @@ class RunSummary:
             line += (
                 f"; {self.stale_metadata} channel"
                 f"{'' if self.stale_metadata == 1 else 's'} "
-                "awaiting `itgraph metadata`"
+                "awaiting `itgraph tg metadata`"
             )
         return line
 
@@ -413,7 +413,7 @@ async def walk_page(
     """Ask for one page of a channel's history, older than what is held.
 
     One request at most, so that whoever calls it decides what comes
-    between two pages: `itgraph backfill` asks for the next at once, the
+    between two pages: `itgraph tg backfill` asks for the next at once, the
     poll loop only once nothing is due. Everything a page needs is read
     from the database each time — the cursor, the rows held against the
     ceiling — which is what lets the loop take one page, poll a dozen
@@ -423,7 +423,7 @@ async def walk_page(
     records the walk complete once nothing older is to be asked for: the
     cutoff crossed, the history run out, or the ceiling filled. A channel
     already at its ceiling makes no request and records nothing
-    (``asked`` false), as `itgraph backfill` has always left it.
+    (``asked`` false), as `itgraph tg backfill` has always left it.
     """
     size = batch_size or settings.backfill_batch_size
     delay = (
@@ -575,7 +575,7 @@ async def backfill_channels(
     if summary.stale_metadata:
         logger.info(
             "%d channel(s) have no current description or linked chat; "
-            "run `itgraph metadata`",
+            "run `itgraph tg metadata`",
             summary.stale_metadata,
         )
 

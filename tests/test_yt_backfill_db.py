@@ -24,7 +24,7 @@ from itgraph.db.models import (
     YtRejectReason,
 )
 from itgraph.db.session import Database
-from itgraph.db.session_lease import SessionLease
+from itgraph.db.tg_session_lease import SessionLease
 from itgraph.db.yt_backfill import (
     BACKFILL_LOCK_KEY,
     BackfillBusyError,

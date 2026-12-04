@@ -97,9 +97,9 @@ RUN set -eux; \
     python -c "import socksio, yt_dlp; from yt_dlp.networking._helper import make_socks_proxy_opts; make_socks_proxy_opts('socks5h://itgraph:test-proxy-password@proxy.invalid:1080')"
 
 USER itgraph
-# What the manifests' `args` are handed to: `args: ["watch"]` runs
-# `itgraph watch`. Without it the base image's `python3` is the command,
-# `args` replace it, and the kubelet looks for a binary called `watch`.
+# What the manifests' `args` are handed to: `args: ["tg", "watch"]` runs
+# `itgraph tg watch`. Without it the base image's `python3` is the command,
+# `args` replace it, and the kubelet looks for a binary called `tg`.
 # The console's `command: sleep` and every `kubectl exec` name their own
 # executable and are unaffected.
 ENTRYPOINT ["itgraph"]

@@ -15,9 +15,9 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any
 
-from itgraph.db.floods import store_flood_event
 from itgraph.db.models import CollectionCommand
 from itgraph.db.session import Database
+from itgraph.db.tg_floods import store_flood_event
 
 __all__ = ["UNKNOWN_METHOD", "FloodRecorder", "method_name"]
 

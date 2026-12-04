@@ -1,8 +1,8 @@
 """How a metric accrues with a post's age, fitted from observed snapshots.
 
 Pure functions over plain rows — no database, no clock of its own, every
-input passed in. The same shape ``affiliation/signals.py`` and
-``alerts/cascade.py`` have, and for the same reason: what a curve is will
+input passed in. The same shape ``tg/affiliation/signals.py`` and
+``tg/alerts/cascade.py`` have, and for the same reason: what a curve is will
 be re-fitted over data already collected, so it must be re-computable and
 testable without any of the machinery that gathered it.
 

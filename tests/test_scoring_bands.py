@@ -2,7 +2,7 @@
 
 `scoring/` fits Telegram's posts and YouTube's videos alike: each brings
 its own bands and its own kind of key. Telegram's are pinned elsewhere by
-`test_telegram_scoring_record.py`; what is tested here is that YouTube's
+`test_tg_scoring_record.py`; what is tested here is that YouTube's
 bands are the ones `add-youtube-virality-scoring` decided, and that nothing
 in the pure modules assumes an integer key.
 """

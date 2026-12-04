@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 import yaml
-from roleharness import INPUTS, Run, rule, run_role
+from roleharness import ANSIBLE_DIR, INPUTS, Run, rule, run_role
 
 HEAD = "b7d2e4f19a30"
 OLD = "a89cb273f885"
@@ -20,14 +20,14 @@ HISTORY = (
     f"<base> -> {OLD}, the past\n{OLD} -> {HEAD} (head), the metrics role\n"
 )
 SECRETS = (
-    "itgraph_telegram_api_hash",
+    "itgraph_tg_api_hash",
     "itgraph_bot_token",
     "itgraph_postgres_password",
     "itgraph_bot_postgres_password",
     "itgraph_metrics_postgres_password",
     "itgraph_reader_postgres_password",
-    "itgraph_proxy_password",
-    "itgraph_youtube_api_key",
+    "itgraph_tg_proxy_password",
+    "itgraph_yt_api_key",
     "itgraph_b2_application_key",
 )
 
@@ -92,37 +92,35 @@ def proxied_answers(
             "itgraph_reader_postgres_password",
         ),
         (
-            {"itgraph_proxy_password": "has a @ in it and is long enough"},
-            "itgraph_proxy_password",
+            {"itgraph_tg_proxy_password": "has a @ in it and is long enough"},
+            "itgraph_tg_proxy_password",
         ),
         (
-            {"itgraph_proxy_outbound": {"protocol": "blackhole"}},
+            {"itgraph_tg_proxy_outbound": {"protocol": "blackhole"}},
             "closes every connection",
         ),
-        ({"itgraph_proxy_outbound": {"protocol": "freedom"}}, "`freedom`"),
+        ({"itgraph_tg_proxy_outbound": {"protocol": "freedom"}}, "`freedom`"),
         # The subtitles' proxy is held to the same, each on its own.
         (
-            {
-                "itgraph_proxy_password_youtube": "has a @ in it and is long enough"
-            },
-            "itgraph_proxy_password_youtube",
+            {"itgraph_yt_proxy_password": "has a @ in it and is long enough"},
+            "itgraph_yt_proxy_password",
         ),
         (
-            {"itgraph_proxy_outbound_youtube": {"protocol": "blackhole"}},
-            "itgraph_proxy_outbound_youtube closes every connection",
+            {"itgraph_yt_proxy_outbound": {"protocol": "blackhole"}},
+            "itgraph_yt_proxy_outbound closes every connection",
         ),
         (
-            {"itgraph_proxy_outbound_youtube": {"protocol": "freedom"}},
-            "itgraph_proxy_outbound_youtube has no protocol",
+            {"itgraph_yt_proxy_outbound": {"protocol": "freedom"}},
+            "itgraph_yt_proxy_outbound has no protocol",
         ),
         ({"itgraph_b2_application_key": ""}, "all three"),
         ({"itgraph_backup_age_recipient": ""}, "all three"),
         (
-            {"itgraph_youtube_alert_topic_ru": 0},
-            "itgraph_youtube_alert_topic_ru go together",
+            {"itgraph_yt_alert_topic_ru": 0},
+            "itgraph_yt_alert_topic_ru go together",
         ),
         (
-            {"itgraph_telegram_alert_topic": 0},
+            {"itgraph_tg_alert_topic": 0},
             "the one chat and its three topics",
         ),
     ],
@@ -144,7 +142,7 @@ def test_a_real_outbound_is_refused_where_collection_is_off(
         tmp_path,
         "main",
         inputs="b",
-        extra={"itgraph_proxy_outbound": {"protocol": "vless"}},
+        extra={"itgraph_tg_proxy_outbound": {"protocol": "vless"}},
     )
 
     assert run.failed
@@ -159,11 +157,11 @@ def test_a_real_second_outbound_is_refused_where_collection_is_off(
         tmp_path,
         "main",
         inputs="b",
-        extra={"itgraph_proxy_outbound_youtube": {"protocol": "vless"}},
+        extra={"itgraph_yt_proxy_outbound": {"protocol": "vless"}},
     )
 
     assert run.failed
-    assert "itgraph_proxy_outbound_youtube is not `protocol: blackhole`" in (
+    assert "itgraph_yt_proxy_outbound is not `protocol: blackhole`" in (
         run.output
     )
     assert run.calls == []
@@ -172,7 +170,7 @@ def test_a_real_second_outbound_is_refused_where_collection_is_off(
 @pytest.mark.parametrize(
     "extra",
     [
-        {"itgraph_youtube_api_key": "fakeYoutubeKeyGivenByMistake"},
+        {"itgraph_yt_api_key": "fakeYoutubeKeyGivenByMistake"},
         {
             "itgraph_backup_offsite": "b2",
             "itgraph_b2_key_id": "fake-key-id",
@@ -187,7 +185,7 @@ def test_a_key_or_a_store_is_refused_where_collection_is_off(
     run = run_role(tmp_path, "main", inputs="b", extra=extra)
 
     assert run.failed
-    assert "itgraph_youtube_api_key must be empty" in run.output
+    assert "itgraph_yt_api_key must be empty" in run.output
     assert run.calls == []
     assert "fakeYoutubeKeyGivenByMistake" not in run.output
     assert "fake-application-key" not in run.output
@@ -196,7 +194,7 @@ def test_a_key_or_a_store_is_refused_where_collection_is_off(
 @pytest.mark.parametrize(
     "name",
     [
-        "itgraph_telegram_collection",
+        "itgraph_tg_collection",
         # Empty is how the reader is left out, so leaving it out is refused.
         "itgraph_reader_postgres_password",
     ],
@@ -216,6 +214,76 @@ def test_a_missing_input_is_refused_by_name(tmp_path: Path, name: str) -> None:
     assert run.failed
     assert name in run.output
     assert run.calls == []
+
+
+# Every public variable whose name took its platform's mark, with the name that
+# replaced it. An inventory may still set one under the old name, and nothing would
+# read it or say so: the role refuses the run and names both.
+RETIRED_VARIABLES = [
+    ("itgraph_telegram_api", "itgraph_tg_api"),
+    ("itgraph_telegram_api_id", "itgraph_tg_api_id"),
+    ("itgraph_telegram_api_hash", "itgraph_tg_api_hash"),
+    ("itgraph_telegram_collection", "itgraph_tg_collection"),
+    ("itgraph_telegram_alert_topic", "itgraph_tg_alert_topic"),
+    ("itgraph_session_path", "itgraph_tg_session_path"),
+    ("itgraph_alert_spike_z", "itgraph_tg_alert_spike_z"),
+    ("itgraph_baselines_schedule", "itgraph_tg_baselines_schedule"),
+    ("itgraph_weekly_schedule", "itgraph_tg_weekly_schedule"),
+    ("itgraph_offer_schedule", "itgraph_tg_offer_schedule"),
+    ("itgraph_proxy_outbound", "itgraph_tg_proxy_outbound"),
+    ("itgraph_proxy_password", "itgraph_tg_proxy_password"),
+    ("itgraph_youtube_api_key", "itgraph_yt_api_key"),
+    ("itgraph_youtube_alert_topic_en", "itgraph_yt_alert_topic_en"),
+    ("itgraph_youtube_alert_topic_ru", "itgraph_yt_alert_topic_ru"),
+    ("itgraph_youtube_alert_spike_z", "itgraph_yt_alert_spike_z"),
+    ("itgraph_youtube_backfill_enabled", "itgraph_yt_backfill_enabled"),
+    ("itgraph_subtitles_daily_videos", "itgraph_yt_subtitles_daily_videos"),
+    ("itgraph_subtitles_run_videos", "itgraph_yt_subtitles_run_videos"),
+    (
+        "itgraph_subtitles_monthly_gigabytes",
+        "itgraph_yt_subtitles_monthly_gigabytes",
+    ),
+    (
+        "itgraph_subtitles_backfill_enabled",
+        "itgraph_yt_subtitles_backfill_enabled",
+    ),
+    ("itgraph_proxy_outbound_youtube", "itgraph_yt_proxy_outbound"),
+    ("itgraph_proxy_password_youtube", "itgraph_yt_proxy_password"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), RETIRED_VARIABLES)
+def test_a_variable_under_a_retired_name_is_refused(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    run = run_role(tmp_path, "inputs", extra={old: "set under the old name"})
+
+    assert run.failed
+    assert f"{old} is a name this role no longer reads" in run.output
+    assert f"set {new} instead" in run.output
+    assert run.calls == []
+
+
+def an_accepted_value(name: str) -> Any:
+    """What the role already runs on for this variable: the synthetic set's
+    value where it gives one, and elsewhere the role's own default."""
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    if name in inputs:
+        return inputs[name]
+    defaults = yaml.safe_load(
+        (ANSIBLE_DIR / "itgraph" / "defaults" / "main.yml").read_text()
+    )
+    assert name in defaults, name
+    return defaults[name]
+
+
+@pytest.mark.parametrize(("old", "new"), RETIRED_VARIABLES)
+def test_the_same_variable_under_its_new_name_passes(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    run = run_role(tmp_path, "inputs", extra={new: an_accepted_value(new)})
+
+    assert not run.failed, run.output
 
 
 @pytest.mark.parametrize("password", ["", "fakeReaderPasswordLongEnough"])
@@ -588,7 +656,10 @@ SCHEDULES = {
     "items": [
         {"metadata": {"name": "itgraph-detect"}, "spec": {}},
         {"metadata": {"name": "itgraph-backup"}, "spec": {"suspend": False}},
-        {"metadata": {"name": "itgraph-baselines"}, "spec": {"suspend": True}},
+        {
+            "metadata": {"name": "itgraph-tg-baselines"},
+            "spec": {"suspend": True},
+        },
     ]
 }
 
@@ -773,8 +844,11 @@ def test_the_schedules_go_back_as_they_were_found(tmp_path: Path) -> None:
         tmp_path,
         "resume",
         extra={
-            "__itgraph_all_schedules": ["itgraph-detect", "itgraph-baselines"],
-            "__itgraph_suspended_before": ["itgraph-baselines"],
+            "__itgraph_all_schedules": [
+                "itgraph-detect",
+                "itgraph-tg-baselines",
+            ],
+            "__itgraph_suspended_before": ["itgraph-tg-baselines"],
         },
     )
 
@@ -1118,7 +1192,7 @@ def test_the_proxy_password_is_never_an_argument(tmp_path: Path) -> None:
     run = run_role(tmp_path, "exit_check", rules=exit_rules(ADDRESS, OTHER))
 
     secret = yaml.safe_load((INPUTS / "a.yml").read_text())[
-        "itgraph_proxy_password"
+        "itgraph_tg_proxy_password"
     ]
     for call in run.calls:
         assert secret not in " ".join(call["args"])
@@ -1175,7 +1249,7 @@ def test_no_session_stops_the_run_and_says_not_to_make_one(
     )
 
     assert run.failed
-    assert "itgraph login" in run.output
+    assert "itgraph tg login" in run.output
     assert "deploy/runbook.md" in run.output
 
 
@@ -1212,7 +1286,7 @@ def test_the_collector_spec_must_log_its_route_and_fail(
     [created] = run.called("create")
     pod = yaml.safe_load(created["stdin"])
     [container] = pod["spec"]["containers"]
-    assert container["args"] == ["watch", "--cycles", "1"]
+    assert container["args"] == ["tg", "watch", "--cycles", "1"]
     assert pod["spec"]["restartPolicy"] == "Never"
     assert pod["metadata"]["labels"]["itgraph/telegram"] == "true"
     assert {"name": "session", "mountPath": "/session"} in container[
@@ -1463,7 +1537,7 @@ def test_polls_that_never_come_fail(tmp_path: Path) -> None:
             rule("startedAt", "2026-11-06T09:00:00Z"),
             rule("count\\(\\*\\) FROM tg_poll_state", "0\n"),
         ],
-        extra={"__itgraph_now_hour": 12, "__itgraph_polls_retries": 1},
+        extra={"__itgraph_now_hour": 12, "__itgraph_tg_polls_retries": 1},
     )
 
     assert run.failed
@@ -1485,7 +1559,7 @@ def test_polls_are_not_waited_for_into_quiet_hours(tmp_path: Path) -> None:
         extra={
             "__itgraph_now_hour": 1,
             "__itgraph_now_minute": 57,
-            "__itgraph_polls_delay": 10,
+            "__itgraph_tg_polls_delay": 10,
         },
     )
 
@@ -1504,7 +1578,7 @@ def test_polls_with_the_wait_to_spare_are_waited_for(tmp_path: Path) -> None:
         extra={
             "__itgraph_now_hour": 1,
             "__itgraph_now_minute": 50,
-            "__itgraph_polls_delay": 10,
+            "__itgraph_tg_polls_delay": 10,
         },
     )
 
@@ -1971,6 +2045,31 @@ def test_a_run_where_collection_is_off(tmp_path: Path) -> None:
     assert "get pod itgraph-check-collector" in joined
     assert "polls: not collecting here" in run.output
     assert_no_secret_anywhere(run, "b")
+
+
+def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
+    tmp_path: Path,
+) -> None:
+    """Each old CronJob would go on launching the previous release's image and
+    arguments beside `itgraph-tg-*`: deleted by name, in the run that applies."""
+    run = run_role(
+        tmp_path,
+        "main",
+        inputs="b",
+        rules=[
+            rule("^diff ", rc=1),
+            rule("get namespace itgraph-b", "namespace/itgraph-b"),
+            *pod_answers("itgraph-check-proxied", phase="Failed"),
+            *pod_answers(
+                "itgraph-check-collector", phase="Failed", logs=ROUTE
+            ),
+            *whole_run_rules(version=OLD),
+        ],
+    )
+
+    assert not run.failed, run.output
+    for name in ("itgraph-baselines", "itgraph-weekly", "itgraph-offer"):
+        assert run.called("delete", "cronjob", name, "--ignore-not-found")
 
 
 DUMP = "/tmp/fake-dump.dump"

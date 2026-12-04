@@ -11,12 +11,6 @@ from typer.testing import CliRunner
 
 from itgraph.cli import app
 from itgraph.db import session as db_session
-from itgraph.db.backfill import seeds_awaiting_walk
-from itgraph.db.channels import (
-    DiscoveredChannel,
-    mark_channel,
-    upsert_channels,
-)
 from itgraph.db.models import (
     Channel,
     ChannelKind,
@@ -24,9 +18,15 @@ from itgraph.db.models import (
     DiscoverySource,
     RejectReason,
 )
-from itgraph.db.offers import NewOffer, record_decision, store_day
 from itgraph.db.session import Database
-from itgraph.derive.offers import apply_reviews
+from itgraph.db.tg_backfill import seeds_awaiting_walk
+from itgraph.db.tg_channels import (
+    DiscoveredChannel,
+    mark_channel,
+    upsert_channels,
+)
+from itgraph.db.tg_offers import NewOffer, record_decision, store_day
+from itgraph.derive.tg_offers import apply_reviews
 
 runner = CliRunner()
 

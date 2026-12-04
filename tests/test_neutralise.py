@@ -18,9 +18,9 @@ from typing import Any
 
 import asyncpg
 import pytest
-from people_cases import ALL, CASES, ONE_OF_EACH, Case, newest_rule
 from roleharness import ANSIBLE_DIR
 from sqlalchemy.engine import make_url
+from tg_people_cases import ALL, CASES, ONE_OF_EACH, Case, newest_rule
 
 from itgraph.db.models import Base
 from itgraph.db.session import Database

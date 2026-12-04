@@ -44,7 +44,8 @@ from aiogram.types import (
 
 from itgraph.bot.app import Sender
 from itgraph.bot.destinations import Destination, Platform
-from itgraph.bot.review import (
+from itgraph.bot.status import telegram_status, youtube_status
+from itgraph.bot.tg_review import (
     Decision,
     Keyboard,
     Press,
@@ -55,7 +56,6 @@ from itgraph.bot.review import (
     parse,
     reasons,
 )
-from itgraph.bot.status import telegram_status, youtube_status
 from itgraph.bot.yt_review import (
     Decision as YtDecision,
 )
@@ -85,8 +85,8 @@ from itgraph.bot.yt_review import (
 )
 from itgraph.config import settings
 from itgraph.db.models import YtAlertRoute, YtChannelKind, YtLang
-from itgraph.db.offers import offer_state, record_decision
 from itgraph.db.session import Database
+from itgraph.db.tg_offers import offer_state, record_decision
 from itgraph.db.yt_offers import (
     offer_state as yt_offer_state,
 )
@@ -104,7 +104,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-# What a rising offer's buttons send; `bot/review.py` and
+# What a rising offer's buttons send; `bot/tg_review.py` and
 # `bot/yt_review.py` read the rest.
 REVIEW_BUTTON = r"^rv:"
 YT_REVIEW_BUTTON = r"^yv:"
@@ -169,7 +169,7 @@ class BotSender(Sender):
 
 
 def markup(keyboard: Keyboard) -> InlineKeyboardMarkup:
-    """A keyboard of `bot/review.py`, as Telegram takes it."""
+    """A keyboard of `bot/tg_review.py`, as Telegram takes it."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [

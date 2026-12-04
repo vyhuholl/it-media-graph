@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     # Under `TYPE_CHECKING` so that importing the renderer pulls in no
     # settings: `itgraph.config` validates the environment as it loads,
     # and the wording stays importable on a machine without a `.env`.
-    from itgraph.db.comments import PostTop
+    from itgraph.db.tg_comments import PostTop
     from itgraph.db.yt_comments import VideoTop
 
 __all__ = [

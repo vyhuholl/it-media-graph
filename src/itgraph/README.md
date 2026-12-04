@@ -195,7 +195,7 @@ Compare the seed channel count with the count on the collection host — that is
 One-time operation. Data collection runs over MTProto from a regular user account rather than a bot: the Bot API cannot read channel history.
 
 ```bash
-uv run itgraph login
+uv run itgraph tg login
 ```
 
 The command asks for your phone number, the code from Telegram, and your two-factor password if enabled, and creates a session file (`TELEGRAM_SESSION`, `itgraph.session` by default).
@@ -205,7 +205,7 @@ The command asks for your phone number, the code from Telegram, and your two-fac
 For a third-party `api_id`, Telegram sends the login code **only as a message in the "Telegram" service chat** — there is no SMS. Sometimes the server reports "sent" and the message never arrives; that cannot be fixed from the client side. When that happens, use QR login, which bypasses code delivery altogether:
 
 ```bash
-uv run itgraph login --qr
+uv run itgraph tg login --qr
 ```
 
 A QR code appears in the terminal; on your phone open **Settings → Devices → Link Desktop Device** and scan it. The token lives for about half a minute and the command reissues it automatically — scan whichever code is currently on screen. Your two-factor password, if enabled, is asked after scanning. The result is the exact same session file as regular login.
@@ -270,9 +270,9 @@ Changing the IP of an **already-authorized** session does not require re-authori
 Nothing can be collected until there is a list of channels to collect from. The list comes from your own subscriptions and is curated manually.
 
 ```bash
-uv run itgraph dump-dialogs   # import public subscriptions
-uv run itgraph channels       # status summary + full list
-uv run itgraph mark <tg_id|@username> --seed|--maybe|--reject ...
+uv run itgraph tg dump-dialogs   # import public subscriptions
+uv run itgraph tg channels       # status summary + full list
+uv run itgraph tg mark <tg_id|@username> --seed|--maybe|--reject ...
 ```
 
 A channel can be addressed by numeric `tg_id` or username — with or without `@`, case-insensitive. If a username somehow belongs to two channels in the inventory (the old owner has not been re-imported yet), the command refuses to guess and asks for the numeric ID.
@@ -284,22 +284,22 @@ Only publicly addressable entities enter the inventory: channels and supergroups
 ### Curation workflow
 
 ```bash
-uv run itgraph dump-dialogs
-uv run itgraph channels --status candidate
+uv run itgraph tg dump-dialogs
+uv run itgraph tg channels --status candidate
 
 # an author's IT channel about their work — promote to seed
-uv run itgraph mark 1234567890 --seed --kind personal
+uv run itgraph tg mark 1234567890 --seed --kind personal
 
 # job feed — same thing by username
-uv run itgraph mark @example_jobs --seed --kind vacancies
+uv run itgraph tg mark @example_jobs --seed --kind vacancies
 
 # off-topic — reject, reason is required
-uv run itgraph mark 1234567892 --reject --reason crypto --note "trading signals"
+uv run itgraph tg mark 1234567892 --reject --reason crypto --note "trading signals"
 
 # unsure, revisit later
-uv run itgraph mark 1234567893 --maybe
+uv run itgraph tg mark 1234567893 --maybe
 
-uv run itgraph channels        # how many remain unreviewed
+uv run itgraph tg channels        # how many remain unreviewed
 ```
 
 `--kind` values: `personal`, `aggregator`, `company`, `vacancies`, `media`, `community`, `event`. This describes what the channel **is**, not what topics it posts about.
@@ -311,8 +311,8 @@ uv run itgraph channels        # how many remain unreviewed
 `dump-dialogs` pulls what the account subscribes to; `resolve` pulls what turned up in links. Channels you already know about enter through a third door:
 
 ```bash
-uv run itgraph add @example_channel
-uv run itgraph add --from-file channels.txt --limit 25
+uv run itgraph tg add @example_channel
+uv run itgraph tg add --from-file channels.txt --limit 25
 ```
 
 **Subscribing is unnecessary, and never was cheaper.** To open a channel by name, any client still has to spend `contacts.resolveUsername` — the exact same request this command makes. Subscribing adds `channels.joinChannel` on top, the single strongest ban signal available, and buys nothing in return. It also drags the entire public dialog list of whichever account subscribed into the inventory. `add` joins nothing and never reads dialog lists.
@@ -325,7 +325,7 @@ The quota on `contacts.resolveUsername` is roughly two hundred per day, unbatche
 
 Every lookup is logged in the resolution journal (`tg_resolutions`) under command `add`: timestamp, by name, and outcome — channel, not a channel, or failure (a long flood wait counts as failure too). The name itself is omitted from the journal: a name could turn out to be a person. From this journal `watch` reads its daily ceiling — `resolution_cap` resolutions per rolling 24 hours across all commands combined (see [Rising candidates](#rising-candidates)), so an `add` run consumes part of the loop's budget. `add` itself is not stopped by that ceiling.
 
-`--seed` and `--kind` only work with names passed on the command line and are rejected alongside `--from-file`. A typo resolves to whoever holds the wrong username, and with `--seed` it would slip straight into scope unseen by a human; a list nobody re-read is the exact failure case. For file imports, curation stays the usual two steps: `itgraph channels --status candidate`, then `mark`.
+`--seed` and `--kind` only work with names passed on the command line and are rejected alongside `--from-file`. A typo resolves to whoever holds the wrong username, and with `--seed` it would slip straight into scope unseen by a human; a list nobody re-read is the exact failure case. For file imports, curation stays the usual two steps: `itgraph tg channels --status candidate`, then `mark`.
 
 Names that failed to resolve are printed at the end. `--failures-out failed.txt` also writes them to a file in the exact format `--from-file` reads, with the failure reason in a comment — turning the next pass's input into a byproduct instead of manual retyping. When zero failures occur, no file is created: an empty file would be ambiguous to interpret.
 
@@ -336,7 +336,7 @@ Names that failed to resolve are printed at the end. `--failures-out failed.txt`
 Curation answers which channels to collect from. `backfill` does the collecting — fetching message history into the raw layer.
 
 ```bash
-uv run itgraph backfill --since 2026-01-01
+uv run itgraph tg backfill --since 2026-01-01
 ```
 
 You do not need to walk a new seed manually: `watch` walks it automatically, a page at a time when no poll is overdue, down to `history_walk_since` (see [walking new seeds](#walking-new-seeds)). Both use the exact same walk, sharing the same cursor and message ceiling. `backfill` remains for deeper walks and the initial pass over the inventory — and for `backfill`, as before, the watch loop must be stopped.
@@ -351,7 +351,7 @@ You do not need to walk a new seed manually: `watch` walks it automatically, a p
 | `--batch-size` | messages per request | 100 |
 | `--max-messages` | at most this many messages per channel — ever; `0` for no cap | 2000 |
 
-`backfill` does not touch channel descriptions or linked discussion chats — that is a separate command, [`itgraph metadata`](#channel-metadata), split not for neatness but because the two cost different quotas.
+`backfill` does not touch channel descriptions or linked discussion chats — that is a separate command, [`itgraph tg metadata`](#channel-metadata), split not for neatness but because the two cost different quotas.
 
 The `--max-messages` cap bounds a channel, not a run. Without it, a handful of high-volume news aggregators posting dozens of times a day would dominate the database — while being the least informative nodes in the graph: they repost everyone and nobody reposts them. Once a channel hits the cap, it is closed **permanently**: the walk stops and future runs skip it even with an older `--since`. The cap counts rows already in the raw layer, so messages from previous runs count toward it. The report counts these channels separately as `capped`, and `cutoff_at` records the timestamp of the oldest actually saved message rather than the date passed to `--since`.
 
@@ -361,9 +361,9 @@ A full pass across 200+ channels is several thousand requests and **hours of run
 
 ```bash
 # two channels, shallow — see what actually happens
-uv run itgraph backfill --since 2026-06-01 --limit 2
+uv run itgraph tg backfill --since 2026-06-01 --limit 2
 
-uv run itgraph channels --backfill   # inspect the result
+uv run itgraph tg channels --backfill   # inspect the result
 ```
 
 Once everything looks sensible, gradually raise `--limit` and move `--since` earlier. Interrupting the command is safe: each channel's progress commits in the same transaction as the messages it covers — the next run resumes from where it stopped rather than starting over.
@@ -378,7 +378,7 @@ Interrupting is still safe, and `--limit` is still there: it helps inspect behav
 
 The delay before each request is not fixed. It is sampled uniformly around `--delay` (±50%, i.e. `[2, 6]` seconds at the default), and occasionally — roughly once every fifty requests — replaced by a long pause of 20–60 seconds. Between channels there is a separate 10–40 second pause — a boundary where previously there was no pause at all.
 
-Keep clear what solves what. Jitter does not reduce the **count** of requests per day, so it does nothing for daily counters — it is cheap camouflage, not protection. Daily quota is saved not by jitter, but by removing quota-bearing calls from the walk: peers come from the session cache, and descriptions plus linked chats moved to [`itgraph metadata`](#channel-metadata). On top of that, a long `FloodWait` aborts the run instead of sitting idle in it for a day.
+Keep clear what solves what. Jitter does not reduce the **count** of requests per day, so it does nothing for daily counters — it is cheap camouflage, not protection. Daily quota is saved not by jitter, but by removing quota-bearing calls from the walk: peers come from the session cache, and descriptions plus linked chats moved to [`itgraph tg metadata`](#channel-metadata). On top of that, a long `FloodWait` aborts the run instead of sitting idle in it for a day.
 
 | setting (`.env`) | what it controls | default |
 |---|---|---|
@@ -397,7 +397,7 @@ Leave these untouched during normal operation. The time to adjust them is after 
 ### Reading collection state
 
 ```bash
-uv run itgraph channels --backfill
+uv run itgraph tg channels --backfill
 ```
 
 The last column shows how far collection has progressed:
@@ -420,14 +420,14 @@ On a `FloodWaitError` shorter than `flood_abort_threshold` (30 minutes by defaul
 Waits longer than the threshold are not slept out in-process. The command prints its normal summary (actual committed work already saved), prints to stderr how long to wait and when work can resume, and exits with status 1:
 
 ```
-completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph metadata`
+completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph tg metadata`
 FloodWait of 86400s exceeds the 1800s halt threshold; stopping.
 Work may resume after 2026-07-27 14:05 UTC.
 ```
 
 There is only one thing to do: wait until the stated time and run the same command again. The walk resumes from its saved cursor like after any interruption; the channel it stopped on is not marked failed and is not dropped from future runs. The non-zero exit code prevents a halted scheduled run from looking successful.
 
-The trailing clause reports how many channels await `itgraph metadata`. It prints whenever there are any, computed from the database with zero network calls.
+The trailing clause reports how many channels await `itgraph tg metadata`. It prints whenever there are any, computed from the database with zero network calls.
 
 A day-long wait on this command now signals something new rather than the old daily quota: history walking no longer touches quota-bearing methods. Check `tg_flood_events` to see which method triggered it before changing settings.
 
@@ -467,7 +467,7 @@ A channel's description and linked discussion chat arrive in one request — `ch
 That is why it is its own command rather than a step inside history collection:
 
 ```bash
-uv run itgraph metadata --limit 50
+uv run itgraph tg metadata --limit 50
 ```
 
 | option | what it does | default |
@@ -485,17 +485,17 @@ Practical cadence: `backfill` whenever needed, `metadata` roughly once a month. 
 Hard to forget to run it: `backfill` prints at the end of its report how many channels are waiting for it.
 
 ```
-completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph metadata`
+completed 34, capped 2, skipped 1, failed 0; 5120 new messages; 12 channels awaiting `itgraph tg metadata`
 ```
 
-Just like `backfill`, the command skips channels missing from the session file instead of resolving their usernames: resolution belongs to [`itgraph resolve`](#resolve) and its budget. Flood wait behavior is the same: sleeps through short `FloodWait`s, exits with code 1 on long ones and prints when to resume.
+Just like `backfill`, the command skips channels missing from the session file instead of resolving their usernames: resolution belongs to [`itgraph tg resolve`](#resolve) and its budget. Flood wait behavior is the same: sleeps through short `FloodWait`s, exits with code 1 on long ones and prints when to resume.
 
 ## Real-time watching
 
 `backfill` collects history and finishes. `watch` never finishes: it polls seed channels on schedule, appends new posts to the raw layer, and records **metric snapshots** — how many views, forwards, reactions, and comments a post has at that moment.
 
 ```bash
-uv run itgraph watch
+uv run itgraph tg watch
 ```
 
 Snapshots are necessary because `tg_raw_messages` is immutable by design: the first fetch of a message wins, so live counters cannot live there. Every view count in the raw table is a single sample taken when `backfill` happened to reach the channel, on a post of arbitrary age. A spike is invisible from one sample: whether 5,000 views is high or low depends on the channel and how many hours old the post is.
@@ -538,9 +538,9 @@ Polling pauses overnight: 02:00–07:00 in `watch_timezone` by default. Real use
 This is the first long-running process in the project, and it occupies the session file for its entire lifetime. Two processes sharing a session file means a corrupted file and, at worst, a revoked authorization, so **every networked command takes an exclusive lease**, and a command that cannot acquire it refuses to run:
 
 ```
-$ uv run itgraph backfill --since 2026-05-01
+$ uv run itgraph tg backfill --since 2026-05-01
 the Telegram session itgraph.session is in use by itgraph watch pid=4131@olga-mini (since 2026-08-03 09:12).
-One process at a time may hold it — two would corrupt the session file. Stop the running command (or the `itgraph watch` loop) and try again.
+One process at a time may hold it — two would corrupt the session file. Stop the running command (or the `itgraph tg watch` loop) and try again.
 ```
 
 In practice: to run `backfill`, `metadata`, `resolve`, or `add`, stop the watch loop first. The lease is a Postgres advisory lock on a dedicated connection, so a killed process releases it automatically: nothing to clean up, no PID files.
@@ -573,7 +573,7 @@ An idle run does not trigger it: an empty queue, quiet hours, and a rate-limit-s
 ### Inspecting status
 
 ```bash
-uv run itgraph watch-status
+uv run itgraph tg watch-status
 ```
 
 ```
@@ -586,11 +586,11 @@ This command takes no session lease — otherwise you could not run it while the
 
 ### Walking new seeds
 
-Any seed whose history walk is incomplete is walked by `watch` itself — whether marked via `itgraph mark --seed`, `itgraph add --seed`, or a bot button. There is no need to stop the loop and run `backfill` manually for it.
+Any seed whose history walk is incomplete is walked by `watch` itself — whether marked via `itgraph tg mark --seed`, `itgraph tg add --seed`, or a bot button. There is no need to stop the loop and run `backfill` manually for it.
 
 - **How deep.** Down to `history_walk_since` — July 24, 2025 by default, the date the initial inventory was walked to. The same `backfill_max_messages` ceiling applies as in `backfill`. A channel hitting the cap is recorded as walked to its oldest saved post rather than to a date it does not have.
 - **When.** One page (`backfill_batch_size` messages) at a time, and only when no poll is overdue. After each page, the loop re-checks quiet hours, the connection, and overdue polls. Pre-request pacing matches `backfill`; no walking happens during quiet hours. Seeds run one at a time, oldest-marked first. The next seed waits at least the inter-channel pause, though the loop polls or waits during that time rather than sleeping idle.
-- **Completed walks.** Once a seed's walk is marked complete, the loop leaves it alone regardless of depth. Going deeper is still `itgraph backfill --since`, which still requires stopping the loop.
+- **Completed walks.** Once a seed's walk is marked complete, the loop leaves it alone regardless of depth. Going deeper is still `itgraph tg backfill --since`, which still requires stopping the loop.
 - **Failures.** A seed missing from the session cache is recorded as `skipped` with a reason; its username is not resolved. Transient errors record `failed/transient`. In both cases the seed is set aside for an hour while the loop walks others. Permanent errors (private or deleted channel) drop the channel from scope: it is neither walked nor polled again. Deferrals live in process memory, so on restart the loop retries all waiting seeds once — at most one request per seed.
 - **Rate limits.** A long `FloodWait` on a walk page shifts the poll schedule just like on a poll, holding the walk until the same timestamp.
 
@@ -633,7 +633,7 @@ In the loop's summary line: `resolved 2 rising candidate(s)`, and `resolution he
 
 ### What `watch` does not do
 
-It does not build edges, compute scores, send notifications anywhere, or alter channel statuses in the inventory. It writes raw payloads and snapshots; `itgraph derive` still runs separately and parses what was collected just like everything else.
+It does not build edges, compute scores, send notifications anywhere, or alter channel statuses in the inventory. It writes raw payloads and snapshots; `itgraph tg derive` still runs separately and parses what was collected just like everything else.
 
 The `backfill_max_messages` cap does not apply to forward collection: it bounds how far into the past is worth paying to walk, not ongoing collection. A channel that hit the backfill cap is one of the busiest in the inventory, and having a blind spot on it going forward would be the worst possible gap. Walking new seeds inside the loop honors the cap just like `backfill`.
 
@@ -642,8 +642,8 @@ The `backfill_max_messages` cap does not apply to forward collection: it bounds 
 While `watch` accumulates snapshots, the one thing you can compute without warm-up is **repost cascades**: a post picked up by several independent channels.
 
 ```bash
-uv run itgraph alerts    # detect cascades, record alerts
-uv run itgraph bot       # deliver to the operator
+uv run itgraph tg alerts    # detect cascades, record alerts
+uv run itgraph bot          # deliver to the operator
 ```
 
 ### How often it will alert
@@ -668,11 +668,11 @@ Median time to the second family is 4 hours 37 minutes. Cascades unfold over hou
 The second alert source is not "who got reposted" but "how much engagement it drew," computed from the snapshots `watch` collects:
 
 ```bash
-uv run itgraph baselines   # recompute what is normal per channel
-uv run itgraph score       # detect spikes, record alerts
+uv run itgraph tg baselines   # recompute what is normal per channel
+uv run itgraph tg score       # detect spikes, record alerts
 ```
 
-**`baselines` is required before the first `score`.** Without it there is nothing to compare against, so `score` honestly does nothing and says so aloud instead of inventing defaults. After that, run it **daily** (CronJob `itgraph-baselines`, 04:30 Moscow time): a channel's reference comes from its own recent posts and is only as fresh as the latest baseline run.
+**`baselines` is required before the first `score`.** Without it there is nothing to compare against, so `score` honestly does nothing and says so aloud instead of inventing defaults. After that, run it **daily** (CronJob `itgraph-tg-baselines`, 04:30 Moscow time): a channel's reference comes from its own recent posts and is only as fresh as the latest baseline run.
 
 The score is a z-score, read as: **z 3 means "roughly three times what a post of this age on this channel normally gets."** Not "three times the channel's average": post age is accounted for separately, so a 15-minute-old post and an 8-hour-old post are each judged against their own norm.
 
@@ -703,7 +703,7 @@ The window is anchored at the lead alert and does not slide: six hours covers th
 
 **Comments are scored as a count**, not as a log-ratio: more than half of comment readings are exact zero, which log-ratio cannot model (at threshold 3.7 it produced 0.1 messages a day). Expected count is the mean 8-hour comment count across the channel's 20 recent posts including zeros, multiplied by a curve computed as a ratio of sums (zeros included). The count is modeled as negative binomial with that mean and a per-kind dispersion fitted by maximum likelihood and stored on the baseline run (`metric_baselines.dispersion`). Score is a z-equivalent on the same right tail, so the threshold stays `alert_spike_z` and a post still gets one alert on its strongest metric.
 
-Comments have no settled-history fallback: channels without enough recent posts do not have comments scored. Fewer than `alert_spike_comments_min` (10) comments never alerts, no matter how unusual for the channel. The alert reports the count and the channel's norm at that age: `"💬 Комментарии — 117, обычно меньше одного (z 14.2)"` ("Comments — 117, usually under one"). A baseline run lacking dispersion — from before this version — skips comment scoring and says so in the pass summary; the next `itgraph baselines` enables it.
+Comments have no settled-history fallback: channels without enough recent posts do not have comments scored. Fewer than `alert_spike_comments_min` (10) comments never alerts, no matter how unusual for the channel. The alert reports the count and the channel's norm at that age: `"💬 Комментарии — 117, обычно меньше одного (z 14.2)"` ("Comments — 117, usually under one"). A baseline run lacking dispersion — from before this version — skips comment scoring and says so in the pass summary; the next `itgraph tg baselines` enables it.
 
 Replaying this code over the 16 days prior to November 7, 2026 with daily-refreshed baselines yielded 0.75 comment alerts per day; of the top twenty over 30 days, seventeen were organic reactions to news.
 
@@ -714,9 +714,9 @@ Replaying this code over the 16 days prior to November 7, 2026 with daily-refres
 ### Tuning the threshold without waiting a day
 
 ```bash
-uv run itgraph score --replay                    # what would have fired over the past week
-uv run itgraph score --replay --threshold 2.5    # same at a different threshold
-uv run itgraph score --replay --since 3          # past three days
+uv run itgraph tg score --replay                    # what would have fired over the past week
+uv run itgraph tg score --replay --threshold 2.5    # same at a different threshold
+uv run itgraph tg score --replay --since 3          # past three days
 ```
 
 `--replay` writes nothing and sends nothing: it prints the posts that would have triggered, along with z, actual vs expected values, and age; folded alerts show which lead post they folded into. It runs the exact same scoring pass given a past timestamp, not a second reimplementation — otherwise the replay would match live on every test case anyone checked and diverge on the one case that matters.
@@ -726,12 +726,12 @@ uv run itgraph score --replay --since 3          # past three days
 Once a week — the channels whose posts over the week outperformed their usual level the most. Same shape as YouTube's list (`yt weekly`), except there is one list and it goes to the Telegram topic of the alerts chat.
 
 ```bash
-uv run itgraph weekly                          # list for the latest completed week
-uv run itgraph weekly --preview                # same by ID, writes nothing
-uv run itgraph weekly --week 2026-11-16        # another completed week, by its Monday
+uv run itgraph tg weekly                          # list for the latest completed week
+uv run itgraph tg weekly --preview                # same by ID, writes nothing
+uv run itgraph tg weekly --week 2026-11-16        # another completed week, by its Monday
 ```
 
-The command reads only already-collected data: it never touches Telegram, takes no session or lease, and runs alongside the collector or in an environment that collects nothing. On the host, CronJob `itgraph-weekly` runs it Mondays at 10:00; a missed run catches up for six days and still computes that same completed week. In the test environment, the list goes to the test chat.
+The command reads only already-collected data: it never touches Telegram, takes no session or lease, and runs alongside the collector or in an environment that collects nothing. On the host, CronJob `itgraph-tg-weekly` runs it Mondays at 10:00; a missed run catches up for six days and still computes that same completed week. In the test environment, the list goes to the test chat.
 
 **Week** is Monday 00:00 to next Monday 00:00 Moscow time, by post publication time. Telegram scoring bands end at 9.5 hours, so a Sunday evening post is already fully scored by Monday 10:00; later snapshots (`add-late-readings`) match no band and do not score.
 
@@ -774,10 +774,10 @@ A drop in views does not count as a second wind.
 
 ### Data freshness
 
-Alerts are only as fresh as `itgraph derive`. A full pass takes around 11 seconds and never hits the network, so the answer is scheduling rather than incremental processing:
+Alerts are only as fresh as `itgraph tg derive`. A full pass takes around 11 seconds and never hits the network, so the answer is scheduling rather than incremental processing:
 
 ```bash
-uv run itgraph derive && uv run itgraph alerts
+uv run itgraph tg derive && uv run itgraph tg alerts
 ```
 
 The alerts pass itself prints the age of the edges it read. That is not decoration: the normal state of an alert system is silence, and without that line "nothing cascaded" and "derive hasn't run since Tuesday" look identical.
@@ -873,16 +873,16 @@ At startup, the bot queries Telegram for the configured chat and **refuses to st
 
 A public channel would be a different product, not a config change: `/status` exposes operational internals and must never be published.
 
-The bot takes no session lease and opens no MTProto connection, so it runs happily alongside `itgraph watch`.
+The bot takes no session lease and opens no MTProto connection, so it runs happily alongside `itgraph tg watch`.
 
 ## Graph: reposts and mentions
 
 The raw layer stores whole messages without parsing anything inside them. `derive` builds graph edges from those rows — who reposts and mentions whom — while `resolve` fetches usernames and titles for channels discovered via links. They are separate commands because operationally they have nothing in common: `derive` is fast, repeatable, and **never hits the network**; `resolve` is slow, rate-limited, and carries the same account risk as all networked code in the project.
 
 ```bash
-uv run itgraph derive     # build edges from the raw layer
-uv run itgraph resolve    # resolve newly discovered channels (hits the network)
-uv run itgraph derive     # second pass writes mention edges
+uv run itgraph tg derive     # build edges from the raw layer
+uv run itgraph tg resolve    # resolve newly discovered channels (hits the network)
+uv run itgraph tg derive     # second pass writes mention edges
 ```
 
 ### Why two passes instead of one
@@ -934,8 +934,8 @@ Every request is logged to the resolution journal (`tg_resolutions`) under comma
 The ID queue runs in `tg_id` order, so `--limit 1` resolves the **smallest** pending ID rather than whichever channel you have a question about. To query one specific channel, pass it directly:
 
 ```bash
-uv run itgraph resolve 2000000001                  # one request, and only this channel
-uv run itgraph resolve 2000000001 --retry-failed   # same, after a previous failure
+uv run itgraph tg resolve 2000000001                  # one request, and only this channel
+uv run itgraph tg resolve 2000000001 --retry-failed   # same, after a previous failure
 ```
 
 The mentions queue is completely untouched — neither queried nor read. `--limit` and `--min-sources` are rejected alongside `TG_ID`: the first caps a run that already takes one request, and the second sorts a queue that is not even consulted.
@@ -944,13 +944,13 @@ The mentions queue is completely untouched — neither queried nor read. `--limi
 
 | state | what to do |
 |---|---|
-| channel not in inventory | `itgraph add`, or check the ID |
+| channel not in inventory | `itgraph tg add`, or check the ID |
 | already resolved | nothing; username and title are already present |
 | failed previously | retry with `--retry-failed` |
 
-Refusal happens **before connecting to Telegram**: no session lease is taken, so a nonexistent ID can never keep `itgraph watch` from starting.
+Refusal happens **before connecting to Telegram**: no session lease is taken, so a nonexistent ID can never keep `itgraph tg watch` from starting.
 
-Use the ID in the form the inventory stores — as printed by `itgraph channels`, without the `-100` prefix shown by some clients.
+Use the ID in the form the inventory stores — as printed by `itgraph tg channels`, without the `-100` prefix shown by some clients.
 
 ### The mentions queue is ordered by evidence weight
 
@@ -970,8 +970,8 @@ Measurement on the real queue: **nine out of ten usernames are mentioned by just
 The queue is therefore ordered by descending count of **distinct** channels mentioning the username; `first_seen_at` breaks ties so `--limit` stays deterministic within a run. Mentioning the same username repeatedly inside one channel still counts as one channel's vote, not two.
 
 ```bash
-uv run itgraph resolve --limit 200 --min-sources 2   # head of queue, two days
-uv run itgraph resolve --limit 200                   # tail afterward, same order
+uv run itgraph tg resolve --limit 200 --min-sources 2   # head of queue, two days
+uv run itgraph tg resolve --limit 200                   # tail afterward, same order
 ```
 
 Order can shift between runs: a new `derive` adds sources and promotes a username higher. That is by design — new evidence should reprioritize — though it means the mentions queue makes a weaker ordering promise than the ID queue, which always walks rows in fixed order.
@@ -982,7 +982,7 @@ Order can shift between runs: a new `derive` adds sources and promotes a usernam
 
 > **After the "rising candidates" migration, source timestamps stay null until `derive` runs.** Columns are added empty; the very first pass reads the raw layer and fills them — on the host that is the next `itgraph-detect` within 15 minutes. Until then, the ranking treats dateless pairs as no evidence inside the window: pending names do not rise, while channels are unaffected.
 
-> **After migration, the sources table is empty until `derive` runs.** Until then, every username has zero sources, `--min-sources 2` returns empty, and plain `resolve` silently falls back to arrival order. Populating it in a migration is impossible: counts come from parsing payloads, and freezing a copy of the parser inside an Alembic revision is a bad idea. `resolve` detects this and logs a warning. The fix is one plain `itgraph derive` — offline, no `--rebuild`.
+> **After migration, the sources table is empty until `derive` runs.** Until then, every username has zero sources, `--min-sources 2` returns empty, and plain `resolve` silently falls back to arrival order. Populating it in a migration is impossible: counts come from parsing payloads, and freezing a copy of the parser inside an Alembic revision is a bad idea. `resolve` detects this and logs a warning. The fix is one plain `itgraph tg derive` — offline, no `--rebuild`.
 
 **`contacts.resolveUsername` is spent only by `resolve`, `add`, and the `watch` loop within its cap.** Neither `backfill`, `metadata`, nor polling touches it. The loop resolves at most `resolution_cap` (10) per rolling 24 hours across all three commands combined and stops once `resolve` and `add` have spent that ceiling — so the operator still plans the quota while the loop takes whatever remains. This is the tightest quota in the project: the method has no batch form, so the mentions queue drains at around a couple hundred per day with no way to speed it up. Pacing across days via `--limit` is the only lever.
 
@@ -992,11 +992,11 @@ Anything that resolves to a user or bot rather than a channel creates no channel
 
 ## Rising candidates
 
-A channel that several seed families recently started talking about is a candidate for becoming a seed. `itgraph rising` displays those channels without writing anything:
+A channel that several seed families recently started talking about is a candidate for becoming a seed. `itgraph tg rising` displays those channels without writing anything:
 
 ```bash
-uv run itgraph rising
-scripts/on-host.sh rising     # on the host; no --session: neither client nor lease
+uv run itgraph tg rising
+scripts/on-host.sh tg rising     # on the host; no --session: neither client nor lease
 ```
 
 **What rises.** A channel in status `candidate` or `maybe`, or a pending username from the mentions queue with no matching channel yet, if within the last `rising_window_days` (14) days it was referenced — by forward or mention — by seeds from at least `rising_min_families` (2) distinct families. Only non-chat seed channels count. A family is the key in `tg_channel_families`, or the channel itself if unaffiliated. The candidate's own family is excluded: an author announcing their own new channel is not evidence that anyone else noticed it. For channels, reference time is the message date on the edge; for pending names, it comes from source dates — in-window if the last mention falls in the window, pre-window if the first mention precedes it. A dateless source (before the first `derive` after migration) counts as nothing.
@@ -1017,22 +1017,22 @@ Intended for a human at a terminal: it prints channel titles, and cluster job lo
 
 ### Reviewing in the bot
 
-Every day at 11:00 Moscow time, the `itgraph-offer` job picks up to `rising_offers_per_day` (5) never-offered channels with usernames from the ranking, and the bot sends one card per channel to the Telegram topic of the alerts chat.
+Every day at 11:00 Moscow time, the `itgraph-tg-offer` job picks up to `rising_offers_per_day` (5) never-offered channels with usernames from the ranking, and the bot sends one card per channel to the Telegram topic of the alerts chat.
 
 ```bash
-uv run itgraph offer                  # select today's offers; prints counts only
-uv run itgraph offer --preview        # show who would be selected, writing nothing
-scripts/on-host.sh offer --preview    # same on the host; no --session
+uv run itgraph tg offer                  # select today's offers; prints counts only
+uv run itgraph tg offer --preview        # show who would be selected, writing nothing
+scripts/on-host.sh tg offer --preview    # same on the host; no --session
 ```
 
 - **Once per day.** The day is the Moscow date of selection; a second run on the same day writes nothing and reports that today's offers already exist. Empty days are recorded too so monitoring can see the job ran even when nothing was rising.
-- **Once per channel.** A channel once offered is never offered again — regardless of what happened to it, even if left untouched. There are no reminders: an unreviewed channel stays `candidate` and can be labeled with `itgraph mark`.
+- **Once per channel.** A channel once offered is never offered again — regardless of what happened to it, even if left untouched. There are no reminders: an unreviewed channel stays `candidate` and can be labeled with `itgraph tg mark`.
 - **The rest wait for tomorrow.** Channels outside the top five wait for the next day, when the ranking recomputes from scratch: someone new may rise overnight.
 - **Output.** Without `--preview`, counts only: job output is stored in the cluster. `--preview` names channels and is for a human at the terminal; role jobs never pass it.
 
-**Card.** The bot sends one message per channel in rank order: `@username` with link, title, how many seed families referred to it in the window and before it, timestamp of the first reference in the window, and up to three referring seed posts — one per family, newest first. Link preview points to the channel itself: Telegram displays its avatar and description, which the project does not store. Cards bypass quiet hours, do not count against the alert cap, and stay out of the digest. A card that fails to send retries on the next bot pass; already-sent cards do not repeat. A channel reviewed elsewhere (e.g., via `itgraph mark`) before its card is sent is skipped — the offer closes without sending.
+**Card.** The bot sends one message per channel in rank order: `@username` with link, title, how many seed families referred to it in the window and before it, timestamp of the first reference in the window, and up to three referring seed posts — one per family, newest first. Link preview points to the channel itself: Telegram displays its avatar and description, which the project does not store. Cards bypass quiet hours, do not count against the alert cap, and stay out of the digest. A card that fails to send retries on the next bot pass; already-sent cards do not repeat. A channel reviewed elsewhere (e.g., via `itgraph tg mark`) before its card is sent is skipped — the offer closes without sending.
 
-**Buttons** match `itgraph mark`:
+**Buttons** match `itgraph tg mark`:
 
 | button | what it does |
 |---|---|
@@ -1041,9 +1041,9 @@ scripts/on-host.sh offer --preview    # same on the host; no --session
 | `"🚫 Отклонить"` ("Reject") | shows the seven reasons (`--reason`) and `"↩️ Назад"` ("Back") |
 | kind or reason | applies: seed of that kind, or reject with that reason |
 
-Bot decisions are final: the card appends a status line (`"✅ В сиды · медиа"`) and removes its buttons. If two people tap simultaneously, one decision wins and the second gets `"уже размечено"` ("already reviewed"). Mistakes are corrected with `itgraph mark`. Who clicked is never recorded or logged. Buttons work only in the alerts chat.
+Bot decisions are final: the card appends a status line (`"✅ В сиды · медиа"`) and removes its buttons. If two people tap simultaneously, one decision wins and the second gets `"уже размечено"` ("already reviewed"). Mistakes are corrected with `itgraph tg mark`. Who clicked is never recorded or logged. Buttons work only in the alerts chat.
 
-**When the decision reaches the inventory.** The bot writes the decision only on the offer row itself: its database role has no write access to `tg_channels`. `itgraph apply-reviews` — the third container of the `itgraph-detect` job, running within 15 minutes — applies it just as `itgraph mark` would. A seed approved in the bot is then walked by `watch` (see [Walking new seeds](#walking-new-seeds)) and gets edges from the next `derive`. If the channel was reviewed another way before the decision applied, the existing curation stands and the bot decision is recorded as unapplied. Each decision is applied once.
+**When the decision reaches the inventory.** The bot writes the decision only on the offer row itself: its database role has no write access to `tg_channels`. `itgraph apply-reviews` — the third container of the `itgraph-detect` job, running within 15 minutes — applies it just as `itgraph tg mark` would. A seed approved in the bot is then walked by `watch` (see [Walking new seeds](#walking-new-seeds)) and gets edges from the next `derive`. If the channel was reviewed another way before the decision applied, the existing curation stands and the bot decision is recorded as unapplied. Each decision is applied once.
 
 ```bash
 uv run itgraph apply-reviews   # apply manually without waiting for the job; prints counts only
@@ -1056,14 +1056,14 @@ uv run itgraph apply-reviews   # apply manually without waiting for the job; pri
 Authors often run several channels of their own and cross-repost heavily. Every such repost is a real observation and a real edge, yet it is not a connection between two people: raw edge counts falsely push such a channel to the top of "who reposts the most distinct channels." So role metrics can subtract those edges, channels belonging to one author must be linked together.
 
 ```bash
-uv run itgraph affiliates                          # propose and rank candidate pairs
-uv run itgraph family @main @podcast               # confirm a pair
-uv run itgraph family @a @b @c @d                  # confirm a whole group at once
-uv run itgraph family @main @other --reject        # reject
-uv run itgraph channels --family @podcast          # inspect a family
+uv run itgraph tg affiliates                          # propose and rank candidate pairs
+uv run itgraph tg family @main @podcast               # confirm a pair
+uv run itgraph tg family @a @b @c @d                  # confirm a whole group at once
+uv run itgraph tg family @main @other --reject        # reject
+uv run itgraph tg channels --family @podcast          # inspect a family
 ```
 
-`affiliates` **never hits the network**: everything it needs is already collected — inventory, edges, and channel descriptions from `itgraph metadata`. You can therefore sweep thresholds as much as you like; reruns cost nothing.
+`affiliates` **never hits the network**: everything it needs is already collected — inventory, edges, and channel descriptions from `itgraph tg metadata`. You can therefore sweep thresholds as much as you like; reruns cost nothing.
 
 Only pairs where **at least one channel is `seed`** are displayed. The rest are computed and saved as usual — `--any-status` displays them — because reviewing a pair of two out-of-scope channels answers a question nobody has asked yet. As soon as either enters scope, the pair surfaces automatically with no recomputation needed.
 
@@ -1071,7 +1071,7 @@ The filter costs four of the five signals nothing, structurally: edges exist onl
 
 ### The command proposes, you decide
 
-`affiliates` never writes a family link. It computes signals, builds a ranked list, and records the evidence behind each proposed pair. Only `itgraph family` writes a family — manually.
+`affiliates` never writes a family link. It computes signals, builds a ranked list, and records the evidence behind each proposed pair. Only `itgraph tg family` writes a family — manually.
 
 Confirmation order does not matter, and which specific pairs detection found does not matter: confirming a pair bridging two families merges them. If an entire group is known, name them all in one command — every pairwise link between the listed channels is recorded.
 
@@ -1113,7 +1113,7 @@ Handles use a broader pattern than Telegram usernames: a leading digit is allowe
 
 **A signed token counts once.** If a token is both signed and sufficiently rare, only the handle signal contributes: both observe the same fact, and adding them would double-count it.
 
-Pairs from one handle print as a grouped block rather than scattered down the list, along with a ready-to-run `itgraph family` line: a five-channel family is nine pairs and **one** decision. `--limit` still bounds pairs, so a truncated block reports how many of its pairs were omitted.
+Pairs from one handle print as a grouped block rather than scattered down the list, along with a ready-to-run `itgraph tg family` line: a five-channel family is nine pairs and **one** decision. `--limit` still bounds pairs, so a truncated block reports how many of its pairs were omitted.
 
 ### How a family is stored
 
@@ -1157,7 +1157,7 @@ There is no session and no session lease here, and no proxy for the Data API: it
 
 ### API key
 
-`YOUTUBE_API_KEY` in `.env`, and on the collection host the role input `itgraph_youtube_api_key`. This secret is on the same footing as the API hash: whoever holds the key spends the project's daily quota. The key is sent in a request header and never in the URL: httpx logs every URL.
+`YOUTUBE_API_KEY` in `.env`, and on the collection host the role input `itgraph_yt_api_key`. This secret is on the same footing as the API hash: whoever holds the key spends the project's daily quota. The key is sent in a request header and never in the URL: httpx logs every URL.
 
 Without a key, Telegram commands and the bot continue working as before. Networked YouTube commands refuse immediately and name the setting. Offline commands (`quota`, `channels`, `mark`, file review) work without a key.
 
@@ -1249,7 +1249,7 @@ uv run itgraph yt subtitles https://www.youtube.com/watch?v=...   # prints what 
 
 **An English track where YouTube has one, and for a Russian video the Russian original beside it**; nothing in another language is kept, and no translation is asked for: YouTube answers a translation with a 429 to a caller without cookies. The English track is the first of these that YouTube names and that needs no token: a track written by hand in English; the video's own generated one, where the original is English; the captions of YouTube's English dub, where YouTube dubbed the video — a generated track in English that is no translation. Where a video has none of these, it keeps no English track. A video YouTube dubs automatically has a generated track for every dubbed language, and the engine lists a dub's before the original's. Of several, the one in the language of the video's original audio is the video's, as the engine names it from the audio tracks; where it names none, the track YouTube marks as the original's. Where neither says — the operator's rule — the first track in the channel's language is taken, by hand or generated, where that language is English or Russian: imperfect subtitles are better than none. Where it is not, or no track is in it, the run fails, naming the languages it found. Where the original is Russian, its track is kept beside the English one — written by hand over a generated one — and never a translation into Russian: a video that speaks English keeps no Russian track, whatever its channel's language. The chat replay of a stream, which the engine lists among the tracks, is not a track. Without a generated one, the first track written by hand is the video's own. Each line is kept with its text, its start and its duration, in `yt_raw_subtitles` — one row a track, by video and language, with how the track came to be: `manual`, `asr` or `dub` — as the raw layer keeps everything: replaced by a later reading only with a better kind of track, gone with its video.
 
-**When.** A video is read 48 hours after publication and checked at 28 days (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); the second reading fills a track that is missing and replaces a stored one only with a better kind: written by hand over the original's generated, that over a dub's captions. A broadcast counts from when it ended. With the backfill on, the videos the poll loop still tracks are read before any past its horizon, whatever their lengths, so a new video is read at its first age while the backfill runs. In each group those that have never failed come before any that has, then longest first, so the hours of the stock arrive before its short ones. Videos past the poll loop's horizon are read only with the backfill switched on: the role input `itgraph_subtitles_backfill_enabled`.
+**When.** A video is read 48 hours after publication and checked at 28 days (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); the second reading fills a track that is missing and replaces a stored one only with a better kind: written by hand over the original's generated, that over a dub's captions. A broadcast counts from when it ended. With the backfill on, the videos the poll loop still tracks are read before any past its horizon, whatever their lengths, so a new video is read at its first age while the backfill runs. In each group those that have never failed come before any that has, then longest first, so the hours of the stock arrive before its short ones. Videos past the poll loop's horizon are read only with the backfill switched on: the role input `itgraph_yt_subtitles_backfill_enabled`.
 
 **How it is paced.** Nothing on the site paces the pass but itself, so it does: one video at a time, a request every `YOUTUBE_SUBTITLES_GAP_SECONDS` (3) whatever the engine makes of it, at most `YOUTUBE_SUBTITLES_RUN_VIDEOS` (150) a run, and no video once the day has cost `YOUTUBE_SUBTITLES_DAILY_VIDEOS` or thirty days `YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES`. The ceiling's default is 0: a deployment reads nothing until the operator says how much; `--limit` overrides it by hand and counts towards it all the same. The pass asks the engine for nothing a subtitle needs — no player script, no manifest, no retry — and counts the bytes of what it transfers: two requests for a listing, the page and a player answer, and one for a track — three for an English video, four for a Russian one.
 
@@ -1327,9 +1327,9 @@ There the command is the Job's own: `embed` from its CronJob's template, which c
 Commands needing the Telegram session — `resolve`, `backfill`, `metadata` — conflict with the collector: [one process holds the session](#one-process-holds-the-session). Forgetting to stop it is not a disaster — the command refuses and names the holder — and the normal sequence is:
 
 ```bash
-scripts/on-host.sh --loop stop     # returns once the collector pod is gone: session is free
-scripts/on-host.sh --session resolve   # with session; routes strictly via the namespace proxy like the collector
-scripts/on-host.sh --loop start    # returns once the collector is ready again — same deployed image
+scripts/on-host.sh --loop stop           # returns once the collector pod is gone: session is free
+scripts/on-host.sh --session tg resolve  # with session; routes strictly via the namespace proxy like the collector
+scripts/on-host.sh --loop start          # returns once the collector is ready again — same deployed image
 ```
 
 Waiting for the pod to terminate is half of what `stop` does: without it, the next command races the shutting-down collector for the session and loses.
@@ -1480,7 +1480,7 @@ scripts/on-host.sh yt backfill-status
 
 **Where things live.** Videos sit in `yt_raw_videos` with source `backfill` and `due_at` NULL. Walk state lives in `yt_backfill_walks`, one row per channel: when walked, back to when, pages and videos count, the three anomaly counters above, whether capped, and last error. No YouTube payloads or video dates live there. Both tables are in full dumps. A channel's walk record clears if it stops being a seed (via `mark` or review file) or if YouTube stops returning it; a channel later re-promoted to seed gets walked again.
 
-**Switch.** `YOUTUBE_BACKFILL_ENABLED`, and on the host `itgraph_youtube_backfill_enabled` in role defaults (`deploy/ansible/itgraph/defaults/main.yml`). Off (`false`) by default in code, enabled on the host alongside the mention graph (change 4). When off:
+**Switch.** `YOUTUBE_BACKFILL_ENABLED`, and on the host `itgraph_yt_backfill_enabled` in role defaults (`deploy/ansible/itgraph/defaults/main.yml`). Off (`false`) by default in code, enabled on the host alongside the mention graph (change 4). When off:
 
 - CronJob `itgraph-yt-backfill` does not exist; nothing walks automatically;
 - `yt refresh` skips past uploads, leaving them as initially read.
@@ -1568,7 +1568,7 @@ No YouTube key needed: the command reads only stored videos, snapshots, and base
 
 **What is stored.** `yt_weekly_lists` — week, language, computation timestamp, parameters, videos scored, channels above threshold, delivery state. `yt_weekly_entries` — rank, channel, video, snapshot, signal, score, expected value, count of other qualifying videos. No titles and no YouTube counts are stored: the bot reads them at send time like alerts. An entry cascades on deletion with its snapshot. Rerunning the same week writes nothing and says so.
 
-**Message.** The bot sends each list to its language topic: exempt from the daily cap, outside the digest, after quiet hours, link previews disabled, split into parts if longer than one message. Sent parts are tracked so a failed part retries without duplicating already-sent parts; continuation headers say so. Each entry shows everything the site specifies for alerts: YouTube video link, title, channel, age, YouTube counts with observation timestamp, and the itgraph score attributed to itgraph. For views and likes, the score reads as fold-increase above normal (lists store the expected value scored against); for comments, count and norm. A week with nothing above threshold still sends: `"Выше нормы — ничего"` ("Nothing above norm") with the scored video count, distinguishing "nothing spiked" from "nothing was scored."
+**Message.** The bot sends each list to its language topic: exempt from the daily cap, outside the digest, after quiet hours, link previews disabled, split into parts if longer than one message. Sent parts are tracked so a failed part retries without duplicating already-sent parts; continuation headers say so. Each entry shows everything the site specifies for alerts: YouTube video link, title, channel, age, YouTube counts with observation timestamp, and the itgraph tg score attributed to itgraph. For views and likes, the score reads as fold-increase above normal (lists store the expected value scored against); for comments, count and norm. A week with nothing above threshold still sends: `"Выше нормы — ничего"` ("Nothing above norm") with the scored video count, distinguishing "nothing spiked" from "nothing was scored."
 
 **Verification on backup.** Restore marks unsent lists as sent and checks this; it then runs `yt weekly --preview` on the restored data. Preview writes nothing, so scheduled computation on the copy is unaffected.
 
@@ -1579,7 +1579,7 @@ Same as Telegram's weekly list (`weekly`, "Second wind"), inside each language l
 - **Eligible videos.** Long-form videos (longer than `youtube_scoring_short_max_seconds`, 180 seconds) of in-scope channels published before last week and no older than backfill depth (`youtube_backfill_days`, one year). Shorts and broadcasts are excluded. Language is the channel's label at computation time.
 - **Norm** — views a new long-form video on that channel gets in 1 day, from the newest baseline run.
 - **What is stored.** `yt_weekly_revivals` — timestamps of the three snapshots and two itgraph multipliers: acceleration (null if not growing the prior week) and norm share. Zero YouTube numbers: the bot reads view counts at send time from the week-start and week-end snapshots, and an entry cascades with either snapshot.
-- **Message.** Under `"🔁 Второе дыхание — старые видео, которые разогнались за неделю"` ("Second wind — older videos that picked up steam this week"): title, channel, age, link, `"YouTube: 12 345 просмотров на 16.11 05:02 MSK → 15 145 на 23.11 05:01 MSK (+2 800)"` (omitting today's date), and separately the itgraph score — how many times faster than last week and what share of the channel's norm.
+- **Message.** Under `"🔁 Второе дыхание — старые видео, которые разогнались за неделю"` ("Second wind — older videos that picked up steam this week"): title, channel, age, link, `"YouTube: 12 345 просмотров на 16.11 05:02 MSK → 15 145 на 23.11 05:01 MSK (+2 800)"` (omitting today's date), and separately the itgraph tg score — how many times faster than last week and what share of the channel's norm.
 - **Preview** prints the section after each language: rank, acceleration (`x8.0` or `new growth`), norm share, video ID and channel ID, `+N`.
 
 ### Mentions: `yt mentions`

@@ -10,11 +10,11 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
-from itgraph.alerts.run import run_cascades
 from itgraph.db.session import Database
-from itgraph.derive.edges import derive_graph
-from itgraph.scoring.refresh import refresh_baselines
-from itgraph.scoring.run import run_scoring
+from itgraph.derive.tg_edges import derive_graph
+from itgraph.scoring.tg_refresh import refresh_baselines
+from itgraph.scoring.tg_run import run_scoring
+from itgraph.tg.alerts.run import run_cascades
 
 NOW = datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
 OLD = NOW - timedelta(days=60)

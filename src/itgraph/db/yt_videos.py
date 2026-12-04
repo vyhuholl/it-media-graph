@@ -64,7 +64,7 @@ __all__ = [
 class DueVideo:
     """A tracked video whose next reading or check has come round.
 
-    Plain values, for the reason ``db/poll.py`` gives: the pass commits
+    Plain values, for the reason ``db/tg_poll.py`` gives: the pass commits
     between requests, and a mapped instance read after a commit is a
     lazy load an async session cannot make.
     """
@@ -161,7 +161,7 @@ async def store_videos(
 
     Payloads replace what was stored; a reading is added beside the
     earlier ones, never in their place. One moment for the whole answer,
-    passed in rather than taken per row, as ``db/metrics.py`` does and
+    passed in rather than taken per row, as ``db/tg_metrics.py`` does and
     for its reason: the videos were all read by one response.
 
     Payload first, reading second, one transaction — the foreign key

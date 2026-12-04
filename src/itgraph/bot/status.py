@@ -20,9 +20,9 @@ from itgraph.bot.destinations import Destination
 from itgraph.bot.render import age_phrase
 from itgraph.config import settings
 from itgraph.db import yt_alerts
-from itgraph.db.alerts import failing_alerts, outstanding_alerts
 from itgraph.db.models import Alert, YtAlertRoute, YtPassOutcome, YtWatchPass
-from itgraph.db.poll import queue_lag
+from itgraph.db.tg_alerts import failing_alerts, outstanding_alerts
+from itgraph.db.tg_poll import queue_lag
 
 __all__ = ["telegram_status", "youtube_status"]
 

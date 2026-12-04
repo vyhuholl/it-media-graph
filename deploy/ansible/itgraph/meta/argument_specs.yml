@@ -43,15 +43,15 @@ argument_specs:
         type: str
         required: true
         description: The proxy's image, as repo:tag@sha256:...
-      itgraph_telegram_collection:
+      itgraph_tg_collection:
         type: bool
         required: true
         description: Whether this environment runs the collector. No default on purpose.
-      itgraph_telegram_api_id:
+      itgraph_tg_api_id:
         type: int
         required: true
         description: The Telegram API id; a synthetic non-zero one where collection is off.
-      itgraph_telegram_api_hash:
+      itgraph_tg_api_hash:
         type: str
         required: true
         no_log: true
@@ -65,16 +65,16 @@ argument_specs:
         type: int
         required: true
         description: The one alert chat, a forum; every message goes to a topic of it.
-      itgraph_telegram_alert_topic:
+      itgraph_tg_alert_topic:
         type: int
         required: true
         description: >-
           The alert chat's topic for Telegram's messages; given with the chat and both YouTube
           topics.
-      itgraph_youtube_alert_topic_en:
+      itgraph_yt_alert_topic_en:
         type: int
         description: The alert chat's topic for English-language YouTube channels.
-      itgraph_youtube_alert_topic_ru:
+      itgraph_yt_alert_topic_ru:
         type: int
         description: The alert chat's topic for Russian-language YouTube channels.
       itgraph_postgres_password:
@@ -99,39 +99,39 @@ argument_specs:
         description: >-
           The reader role's password, for operators' tunnels and no workload; 20 or more
           letters and digits, or empty for a role that cannot log in.
-      itgraph_proxy_password:
+      itgraph_tg_proxy_password:
         type: str
         required: true
         no_log: true
         description: The SOCKS password; 20 or more letters and digits.
-      itgraph_proxy_outbound:
+      itgraph_tg_proxy_outbound:
         type: dict
         required: true
         no_log: true
         description: The proxy's one outbound; protocol blackhole exactly where collection is off.
-      itgraph_proxy_password_youtube:
+      itgraph_yt_proxy_password:
         type: str
         required: true
         no_log: true
         description: The SOCKS password of the subtitles' proxy, its own; 20 or more letters and digits.
-      itgraph_proxy_outbound_youtube:
+      itgraph_yt_proxy_outbound:
         type: dict
         required: true
         no_log: true
         description: The subtitles' proxy's one outbound; protocol blackhole exactly where collection is off.
-      itgraph_subtitles_daily_videos:
+      itgraph_yt_subtitles_daily_videos:
         type: int
         description: Videos a day the subtitles pass may ask YouTube for, whatever came of them; 0, the default, reads nothing.
-      itgraph_subtitles_run_videos:
+      itgraph_yt_subtitles_run_videos:
         type: int
         description: Videos one run of the subtitles pass may read, whatever the day has left.
-      itgraph_subtitles_monthly_gigabytes:
+      itgraph_yt_subtitles_monthly_gigabytes:
         type: int
         description: What the subtitles pass may transfer in thirty days, in gigabytes.
-      itgraph_subtitles_backfill_enabled:
+      itgraph_yt_subtitles_backfill_enabled:
         type: bool
         description: Whether videos past the poll loop's horizon are read for their subtitles too.
-      itgraph_youtube_api_key:
+      itgraph_yt_api_key:
         type: str
         required: true
         no_log: true
@@ -155,7 +155,7 @@ argument_specs:
         type: list
         elements: str
         description: The command that reaches the cluster, as an argument list.
-      itgraph_telegram_api:
+      itgraph_tg_api:
         type: str
         description: The Bot API's address; empty for Telegram's own. The end-to-end suite gives a stub.
       itgraph_rollout_timeout:
@@ -179,7 +179,7 @@ argument_specs:
         type: str
         required: true
         description: The namespace; a DNS label.
-      itgraph_telegram_collection:
+      itgraph_tg_collection:
         type: bool
         required: true
         description: Whether this environment runs the collector.

@@ -1,6 +1,6 @@
 """YouTube's baseline refresh: fit what normal is, and write it down.
 
-Telegram's refresh (``scoring/refresh.py``) under YouTube's bands and
+Telegram's refresh (``scoring/tg_refresh.py``) under YouTube's bands and
 settings, with one more dimension: the format. A channel's Shorts and its
 talks are two references, and a kind's short-form and long-form videos two
 curves, because they are watched differently.

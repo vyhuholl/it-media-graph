@@ -610,7 +610,7 @@ async def confirm_affiliation(
 ) -> ConfirmedGroup:
     """Record that these channels share an owner.
 
-    ``db/channels.py``'s contract, unchanged: two or more, every pair
+    ``db/tg_channels.py``'s contract, unchanged: two or more, every pair
     among them (not a chain — withdrawing a chain's middle link would
     split a family the operator asserted as whole), no canonical
     channel, and merging is what confirming a bridging pair means.

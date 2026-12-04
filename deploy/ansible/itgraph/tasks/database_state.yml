@@ -23,18 +23,18 @@
         argv: >-
           {{ __itgraph_psql_query + ["SELECT coalesce(to_regclass('public.tg_channels')::text,
           to_regclass('public.channels')::text, '-')"] }}
-      register: __itgraph_channels_table
+      register: __itgraph_tg_channels_table
       changed_when: false
       failed_when: >-
-        __itgraph_channels_table.rc != 0
-        or __itgraph_channels_table.stdout | trim not in ['tg_channels', 'channels', '-']
+        __itgraph_tg_channels_table.rc != 0
+        or __itgraph_tg_channels_table.stdout | trim not in ['tg_channels', 'channels', '-']
 
     - name: How many channels are here
       ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM ' ~ (__itgraph_channels_table.stdout | trim)] }}"
-      register: __itgraph_channels_counted
+        argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM ' ~ (__itgraph_tg_channels_table.stdout | trim)] }}"
+      register: __itgraph_tg_channels_counted
       changed_when: false
-      when: __itgraph_channels_table.stdout | trim != '-'
+      when: __itgraph_tg_channels_table.stdout | trim != '-'
 
     # An interrupted restore leaves columns pointing at types that no longer exist,
     # and every query touching one fails with a message naming nothing useful.
@@ -53,16 +53,16 @@
 
     - name: Keep how many channels are here
       ansible.builtin.set_fact:
-        __itgraph_channel_count: >-
-          {{ 0 if __itgraph_channels_table.stdout | trim == '-'
-             else __itgraph_channels_counted.stdout | trim | int }}
+        __itgraph_tg_channel_count: >-
+          {{ 0 if __itgraph_tg_channels_table.stdout | trim == '-'
+             else __itgraph_tg_channels_counted.stdout | trim | int }}
 
     - name: Assert the database is whole
       ansible.builtin.assert:
-        that: __itgraph_channel_count | int == 0 or __itgraph_dangling.stdout | trim | int == 0
+        that: __itgraph_tg_channel_count | int == 0 or __itgraph_dangling.stdout | trim | int == 0
         fail_msg: >-
           {{ __itgraph_dangling.stdout | trim }} column(s) reference a type that no longer exists, in a
-          database holding {{ __itgraph_channel_count }} channels: the sign of a restore that did not
+          database holding {{ __itgraph_tg_channel_count }} channels: the sign of a restore that did not
           finish. Nothing has been migrated or restarted. Restore from this host's own backups by hand:
           deploy/runbook.md.
         quiet: true
@@ -88,7 +88,7 @@
       {{ (__itgraph_version_read.stdout | default('') | trim)
          if __itgraph_database_found.stdout | length > 0 and __itgraph_version_missing.stdout | trim == 'f'
          else '' }}
-    __itgraph_channel_count: "{{ __itgraph_channel_count | default(0) }}"
+    __itgraph_tg_channel_count: "{{ __itgraph_tg_channel_count | default(0) }}"
 
 # The image knows its own revisions. Asked of a pod of the deployed image, which
 # needs no database for this and is given none. It is also the first pull of a new

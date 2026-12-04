@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
-from test_bot import Recorder
+from test_bot_tg import Recorder
 from yt_alert_seed import fake_video, seed_alert, seed_channel
 
 from itgraph.bot.app import BotStats, deliver_once

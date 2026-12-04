@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
-from test_telegram_weekly_delivery import (
+from test_tg_weekly_delivery import (
     FIRST,
     NOW,
     SCORED_AT,
@@ -23,7 +23,7 @@ from itgraph.bot.render import SECOND_WIND_NONE, SECOND_WIND_POSTS
 from itgraph.config import settings
 from itgraph.db.models import Metric
 from itgraph.db.session import Database
-from itgraph.db.weekly import NewEntry, NewList, NewRevival, store_week
+from itgraph.db.tg_weekly import NewEntry, NewList, NewRevival, store_week
 
 SECOND = FIRST + 1
 THIRD = FIRST + 2

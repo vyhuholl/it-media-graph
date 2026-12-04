@@ -38,11 +38,11 @@ os.environ.setdefault(
     "postgresql+asyncpg://itgraph:itgraph@localhost:5433/itgraph",
 )
 
-from fakes import FakeTelegramClient
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
+from tgfakes import FakeTelegramClient
 
 from itgraph.config import settings
 
@@ -51,7 +51,7 @@ from itgraph.config import settings
 # would. Without this the test schema is missing `tg_channel_families` and
 # every family query fails on a database that looks otherwise complete.
 from itgraph.db import session as db_session
-from itgraph.db import session_lease as session_lease_module
+from itgraph.db import tg_session_lease as session_lease_module
 from itgraph.db import views as _views  # noqa: F401
 from itgraph.db.models import Base
 from itgraph.db.session import Database
@@ -245,7 +245,7 @@ def no_session_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     has to remember.
 
     `SessionLease` itself is exercised directly in
-    ``tests/test_session_lease.py``, against the test database, and that
+    ``tests/test_tg_session_lease.py``, against the test database, and that
     module opts out of this fixture.
     """
 

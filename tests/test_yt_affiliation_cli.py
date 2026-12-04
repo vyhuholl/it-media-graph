@@ -1,6 +1,6 @@
 """The `itgraph yt affiliates` and `itgraph yt family` commands.
 
-``test_cli.py``'s affiliation tests, carried over to the YouTube tables:
+``test_tg_cli.py``'s affiliation tests, carried over to the YouTube tables:
 the list is ranked with its evidence on screen, a re-run never touches
 a decision, and the family commands record what the review decided. What
 is YouTube's own here is the corroborated-group block — one decision for

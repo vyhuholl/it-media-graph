@@ -1,6 +1,6 @@
 """Storing YouTube runs and candidates.
 
-``test_affiliation_db.py``'s load-bearing property, carried over: a
+``test_tg_affiliation_db.py``'s load-bearing property, carried over: a
 re-run refreshes the measurement and never the decision, and a pair
 hidden for want of a seed is stored anyway so accepting the channel
 next week needs no recomputation. What is YouTube's own here is the

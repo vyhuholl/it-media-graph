@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from itgraph.db import affiliation, yt_affiliation
+from itgraph.db import tg_affiliation, yt_affiliation
 from itgraph.db.models import (
     ChannelStatus,
     YtChannel,
@@ -59,7 +59,7 @@ async def _telegram_evidence(
 ) -> tuple[list[LinkReference], set[Name], set[Name]]:
     """Every Telegram seed's own links that name a channel, dated by
     the post, and the names that could not be named."""
-    tg_families = await affiliation.family_keys(session)
+    tg_families = await tg_affiliation.family_keys(session)
     links: list[LinkReference] = []
     awaiting: set[Name] = set()
     not_found: set[Name] = set()

@@ -12,10 +12,10 @@
   ansible.builtin.assert:
     that:
       - not ansible_check_mode
-      - not (itgraph_telegram_collection | bool)
+      - not (itgraph_tg_collection | bool)
       - itgraph_restore_allowed | bool
     fail_msg: >-
-      {% if ansible_check_mode %}The restore has no check mode.{% elif itgraph_telegram_collection | bool %}This
+      {% if ansible_check_mode %}The restore has no check mode.{% elif itgraph_tg_collection | bool %}This
       environment collects: a restore would replace data that cannot be rebuilt.{% else %}itgraph_restore_allowed
       is not true. A restore replaces the data it lands on, and belongs in a test environment alone.{% endif %}
     quiet: true
@@ -131,7 +131,7 @@
     - name: Count the channels left in the copy
       ansible.builtin.command:
         argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM tg_channels'] }}"
-      register: __itgraph_channels_left
+      register: __itgraph_tg_channels_left
       changed_when: false
 
     - name: Start the bot on the restored data
@@ -160,10 +160,10 @@
       ansible.builtin.debug:
         msg: >-
           Restored {{ itgraph_restore_from | basename }}, every table's rows matching it.
-          {{ __itgraph_channels_left.stdout | trim }} channels left, nothing naming anyone, no alert of the dump left to send.
+          {{ __itgraph_tg_channels_left.stdout | trim }} channels left, nothing naming anyone, no alert of the dump left to send.
           A baseline run of each platform, the weekly list computed by preview, Telegram's weekly list computed by preview,
           and a dump made on it.
-          Delivered through the bot: {{ __itgraph_alert_report }}; YouTube: {{ __itgraph_youtube_report }}.
+          Delivered through the bot: {{ __itgraph_tg_alert_report }}; YouTube: {{ __itgraph_yt_report }}.
           Rows by table: {{ __itgraph_counts.stdout_lines | join(', ') }}
   rescue:
     # Real ids would otherwise stay in a test environment: the next run would start the

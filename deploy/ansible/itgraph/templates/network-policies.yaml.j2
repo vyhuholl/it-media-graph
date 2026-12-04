@@ -75,7 +75,7 @@ metadata:
   namespace: {{ itgraph_namespace | to_json }}
 spec:
   podSelector:
-    matchLabels: {{ __itgraph_may_reach_proxy | to_json }}
+    matchLabels: {{ __itgraph_may_reach_tg | to_json }}
   policyTypes: [Egress]
   egress:
     - to:
@@ -101,7 +101,7 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels: {{ __itgraph_may_reach_proxy | to_json }}
+            matchLabels: {{ __itgraph_may_reach_tg | to_json }}
       ports:
         - {protocol: TCP, port: 1080}
 ---
@@ -115,7 +115,7 @@ metadata:
   namespace: {{ itgraph_namespace | to_json }}
 spec:
   podSelector:
-    matchLabels: {{ __itgraph_may_reach_youtube | to_json }}
+    matchLabels: {{ __itgraph_may_reach_yt | to_json }}
   policyTypes: [Egress]
   egress:
     - to:
@@ -138,7 +138,7 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels: {{ __itgraph_may_reach_youtube | to_json }}
+            matchLabels: {{ __itgraph_may_reach_yt | to_json }}
       ports:
         - {protocol: TCP, port: 1080}
 ---

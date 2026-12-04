@@ -190,7 +190,7 @@ NOTES = {
     ),
     "subscribers": (
         "participants_count from the last GetFullChannelRequest. Blank "
-        "means `itgraph metadata` has not covered this channel yet, not "
+        "means `itgraph tg metadata` has not covered this channel yet, not "
         "that it has no subscribers."
     ),
     "posts": (

@@ -37,16 +37,16 @@ uv sync
 cp .env.example .env          # fill in TELEGRAM_API_ID and TELEGRAM_API_HASH
 docker compose up -d          # Postgres on port 5433
 uv run alembic upgrade head   # apply schema
-uv run itgraph login          # one-time Telegram authorization
+uv run itgraph tg login       # one-time Telegram authorization
 ```
 
 Next — the [CLI instructions](src/itgraph/README.md): channel inventory, curation, history collection, building the graph. The command order is:
 
 ```bash
-uv run itgraph dump-dialogs   # import public subscriptions into the inventory
-uv run itgraph mark @channel --seed --kind personal
-uv run itgraph backfill --since 2026-01-01   # fetch history into the raw layer
-uv run itgraph derive         # build graph edges
+uv run itgraph tg dump-dialogs   # import public subscriptions into the inventory
+uv run itgraph tg mark @channel --seed --kind personal
+uv run itgraph tg backfill --since 2026-01-01   # fetch history into the raw layer
+uv run itgraph tg derive         # build graph edges
 ```
 
 ## Alerts
@@ -63,12 +63,12 @@ The second is not "lots of views", it is a z-score: post age and channel size ar
 There are no buttons under alerts anymore: the 👍/👎 rating was removed in November 2026 — over three months it was used once, and the threshold gets discussed by re-reading the alerts anyway.
 
 ```bash
-uv run itgraph watch        # collect counter snapshots continuously
-uv run itgraph derive       # edges from the raw layer
-uv run itgraph alerts       # cascades
-uv run itgraph baselines    # what is normal for a channel; once a day
-uv run itgraph score        # spikes
-uv run itgraph bot          # deliver to the operator
+uv run itgraph tg watch        # collect counter snapshots continuously
+uv run itgraph tg derive       # edges from the raw layer
+uv run itgraph tg alerts       # cascades
+uv run itgraph tg baselines    # what is normal for a channel; once a day
+uv run itgraph tg score        # spikes
+uv run itgraph bot             # deliver to the operator
 ```
 
 Collection is the only part that needs an MTProto session; everything else reads the database. The bot talks over the Bot API, runs as a separate process, and connects under its own Postgres role granted only the tables for what it delivers and maintains: alerts, weekly lists, and rising-channel cards. A bot token can easily end up on someone else's machine, and the role is what limits the damage.

@@ -28,9 +28,9 @@ from telethon import TelegramClient
 from telethon.errors import RPCError
 
 from itgraph.config import settings
-from itgraph.db.backfill import channels_needing_metadata
 from itgraph.db.models import CollectionCommand
 from itgraph.db.session import Database
+from itgraph.db.tg_backfill import channels_needing_metadata
 from itgraph.tg.backfill import (
     FloodWaitTooLong,
     PeerNotCached,

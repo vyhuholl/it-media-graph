@@ -5,7 +5,7 @@
 - name: Count the baseline runs
   ansible.builtin.command:
     argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM tg_baseline_runs WHERE completed_at IS NOT NULL'] }}"
-  register: __itgraph_runs_before
+  register: __itgraph_tg_runs_before
   changed_when: false
 
 - name: Run a baseline refresh
@@ -18,7 +18,7 @@
       containers:
         - name: itgraph
           image: "{{ itgraph_image }}"
-          args: [baselines]
+          args: [tg, baselines]
           envFrom:
             - "{{ __itgraph_from_config }}"
             - "{{ __itgraph_from_database }}"
@@ -28,20 +28,20 @@
 
 - name: Keep how the refresh ended
   ansible.builtin.set_fact:
-    __itgraph_baseline_trial: "{{ __itgraph_shot_result }}"
+    __itgraph_tg_baseline_trial: "{{ __itgraph_shot_result }}"
 
 - name: Count the baseline runs again
   ansible.builtin.command:
     argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM tg_baseline_runs WHERE completed_at IS NOT NULL'] }}"
-  register: __itgraph_runs_after
+  register: __itgraph_tg_runs_after
   changed_when: false
 
 - name: Assert the refresh wrote its run
   ansible.builtin.assert:
     that:
-      - __itgraph_baseline_trial.phase == 'Succeeded'
-      - __itgraph_runs_after.stdout | trim | int == (__itgraph_runs_before.stdout | trim | int) + 1
-    fail_msg: "The baseline refresh wrote no run on the restored data: {{ __itgraph_baseline_trial.logs | truncate(800) }}"
+      - __itgraph_tg_baseline_trial.phase == 'Succeeded'
+      - __itgraph_tg_runs_after.stdout | trim | int == (__itgraph_tg_runs_before.stdout | trim | int) + 1
+    fail_msg: "The baseline refresh wrote no run on the restored data: {{ __itgraph_tg_baseline_trial.logs | truncate(800) }}"
     quiet: true
 
 - name: Count the YouTube baseline runs
@@ -91,7 +91,7 @@
 - name: Count the weekly lists
   ansible.builtin.command:
     argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM yt_weekly_lists'] }}"
-  register: __itgraph_lists_before
+  register: __itgraph_yt_lists_before
   changed_when: false
 
 # The weekly list's pass on the restored data, as a preview: it writes nothing, so
@@ -116,24 +116,24 @@
 
 - name: Keep how the weekly list ended
   ansible.builtin.set_fact:
-    __itgraph_weekly_trial: "{{ __itgraph_shot_result }}"
+    __itgraph_yt_weekly_trial: "{{ __itgraph_shot_result }}"
 
 - name: Count the weekly lists again
   ansible.builtin.command:
     argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM yt_weekly_lists'] }}"
-  register: __itgraph_lists_after
+  register: __itgraph_yt_lists_after
   changed_when: false
 
 # The preview prints each language's second wind after its list, shown or not.
 - name: Assert the weekly list was computed with its second wind and nothing written
   ansible.builtin.assert:
     that:
-      - __itgraph_weekly_trial.phase == 'Succeeded'
-      - __itgraph_weekly_trial.logs is search('^  second wind', multiline=True)
-      - __itgraph_lists_after.stdout | trim | int == __itgraph_lists_before.stdout | trim | int
+      - __itgraph_yt_weekly_trial.phase == 'Succeeded'
+      - __itgraph_yt_weekly_trial.logs is search('^  second wind', multiline=True)
+      - __itgraph_yt_lists_after.stdout | trim | int == __itgraph_yt_lists_before.stdout | trim | int
     fail_msg: >-
       The weekly list failed on the restored data, printed no second wind, or wrote:
-      {{ __itgraph_weekly_trial.logs | truncate(800) }}
+      {{ __itgraph_yt_weekly_trial.logs | truncate(800) }}
     quiet: true
 
 - name: Count Telegram's weekly lists
@@ -154,7 +154,7 @@
       containers:
         - name: itgraph
           image: "{{ itgraph_image }}"
-          args: [weekly, --preview]
+          args: [tg, weekly, --preview]
           envFrom:
             - "{{ __itgraph_from_config }}"
             - "{{ __itgraph_from_database }}"
@@ -233,7 +233,7 @@
 
 - name: Note that the alert could not be proven
   ansible.builtin.set_fact:
-    __itgraph_alert_report: "could not be proven: {{ __itgraph_trials_quiet }}"
+    __itgraph_tg_alert_report: "could not be proven: {{ __itgraph_trials_quiet }}"
   when: __itgraph_trials_quiet | length > 0
 
 - name: Deliver an alert through the bot
@@ -241,24 +241,24 @@
   block:
     - name: Raise a synthetic alert on the newest post of a seed
       ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + [__itgraph_raise_alert] }}"
+        argv: "{{ __itgraph_psql_query + [__itgraph_tg_raise_alert] }}"
       vars:
-        __itgraph_raise_alert: >-
+        __itgraph_tg_raise_alert: >-
           INSERT INTO tg_alerts (kind, channel_id, msg_id, band, value, raised_at)
           SELECT 'views_spike', r.channel_id, r.msg_id, 2147483647, 9.9, now()
           FROM tg_raw_messages r JOIN tg_channels c ON c.tg_id = r.channel_id
           WHERE c.status = 'seed' AND c.username IS NOT NULL
           ORDER BY r.fetched_at DESC LIMIT 1
           ON CONFLICT DO NOTHING RETURNING id
-      register: __itgraph_trial_alert
+      register: __itgraph_tg_trial_alert
       changed_when: true
 
     - name: Wait for the bot to deliver it
       ansible.builtin.command:
         argv: >-
           {{ __itgraph_psql_query + ['SELECT count(*) FROM tg_alerts WHERE band = 2147483647 AND delivered_at IS NOT NULL'] }}
-      register: __itgraph_trial_delivered
-      until: __itgraph_trial_delivered.stdout | trim | int > 0
+      register: __itgraph_tg_trial_delivered
+      until: __itgraph_tg_trial_delivered.stdout | trim | int > 0
       retries: "{{ __itgraph_trial_retries | default(30) }}"
       delay: "{{ __itgraph_trial_delay | default(10) }}"
       changed_when: false
@@ -266,7 +266,7 @@
 
     - name: Assert it was delivered
       ansible.builtin.assert:
-        that: __itgraph_trial_delivered.stdout | trim | int > 0
+        that: __itgraph_tg_trial_delivered.stdout | trim | int > 0
         fail_msg: >-
           The bot delivered no alert in five minutes. Its log: `kubectl -n {{ itgraph_namespace }} logs
           deployment/itgraph-bot`; its token and chat are this environment's own.
@@ -274,7 +274,7 @@
 
     - name: Note the delivery
       ansible.builtin.set_fact:
-        __itgraph_alert_report: an alert, to this environment's own chat's Telegram topic
+        __itgraph_tg_alert_report: an alert, to this environment's own chat's Telegram topic
 
 # YouTube's topics of the one chat: a synthetic video of a restored seed of each
 # language, read now, and an alert scored on that reading. Made up rather than
@@ -282,7 +282,7 @@
 # removed at the end, which takes its reading and its alert with it.
 - name: Note that the YouTube alerts could not be proven
   ansible.builtin.set_fact:
-    __itgraph_youtube_report: "could not be proven: {{ __itgraph_trials_quiet }}"
+    __itgraph_yt_report: "could not be proven: {{ __itgraph_trials_quiet }}"
   when: __itgraph_trials_quiet | length > 0
 
 - name: Deliver a YouTube alert to each topic
@@ -290,9 +290,9 @@
   block:
     - name: Raise a synthetic YouTube alert for a seed of each language
       ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + [__itgraph_raise_youtube_alerts] }}"
+        argv: "{{ __itgraph_psql_query + [__itgraph_yt_raise_alerts] }}"
       vars:
-        __itgraph_raise_youtube_alerts: >-
+        __itgraph_yt_raise_alerts: >-
           INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
           SELECT DISTINCT ON (lang) 'itgTrial' || initcap(lang::text) || '0',
                  jsonb_build_object('snippet', jsonb_build_object(
@@ -317,8 +317,8 @@
           {{ __itgraph_psql_query + ["SELECT count(*) || '|' || count(*) FILTER (WHERE delivered_at IS NULL)
           || '|' || coalesce(string_agg(route::text, ',' ORDER BY route), '')
           FROM yt_alerts WHERE band = 2147483647"] }}
-      register: __itgraph_youtube_delivered
-      until: (__itgraph_youtube_delivered.stdout | trim).split('|')[1] | int == 0
+      register: __itgraph_yt_delivered
+      until: (__itgraph_yt_delivered.stdout | trim).split('|')[1] | int == 0
       retries: "{{ __itgraph_trial_retries | default(30) }}"
       delay: "{{ __itgraph_trial_delay | default(10) }}"
       changed_when: false
@@ -326,23 +326,23 @@
 
     - name: Read what reached the topics
       ansible.builtin.set_fact:
-        __itgraph_youtube_seen: "{{ (__itgraph_youtube_delivered.stdout | trim).split('|') }}"
+        __itgraph_yt_seen: "{{ (__itgraph_yt_delivered.stdout | trim).split('|') }}"
 
     - name: Assert each reached its topic
       ansible.builtin.assert:
         that:
-          - __itgraph_youtube_seen[0] | int > 0
-          - __itgraph_youtube_seen[1] | int == 0
+          - __itgraph_yt_seen[0] | int > 0
+          - __itgraph_yt_seen[1] | int == 0
         fail_msg: >-
           {{ 'No YouTube alert was raised: no restored seed is labelled en or ru.'
-          if __itgraph_youtube_seen[0] | int == 0 else 'The bot delivered ' ~ __itgraph_youtube_seen[2]
-          ~ ' of ' ~ __itgraph_youtube_seen[0] ~ ' YouTube alerts in five minutes.' }} Its log: `kubectl -n
+          if __itgraph_yt_seen[0] | int == 0 else 'The bot delivered ' ~ __itgraph_yt_seen[2]
+          ~ ' of ' ~ __itgraph_yt_seen[0] ~ ' YouTube alerts in five minutes.' }} Its log: `kubectl -n
           {{ itgraph_namespace }} logs deployment/itgraph-bot`; its chat and topics are this environment's own.
         quiet: true
 
     - name: Note the YouTube deliveries
       ansible.builtin.set_fact:
-        __itgraph_youtube_report: "to the topics {{ __itgraph_youtube_seen[2] }} of this environment's own chat"
+        __itgraph_yt_report: "to the topics {{ __itgraph_yt_seen[2] }} of this environment's own chat"
   always:
     - name: Remove the synthetic videos, their readings and their alerts
       ansible.builtin.command:

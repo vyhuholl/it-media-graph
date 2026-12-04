@@ -1,6 +1,6 @@
 """The detection pass: load, score, store, report.
 
-``affiliation/run.py``'s shape, over the YouTube signals. It reads the
+``tg/affiliation/run.py``'s shape, over the YouTube signals. It reads the
 inventory and the stored payloads, runs the signals over them in memory,
 and writes the proposals back. It makes no request to YouTube and spends
 no quota — every input was collected by an earlier refresh, which is

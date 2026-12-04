@@ -814,7 +814,7 @@ def test_a_known_comment_dispersion_is_recovered_by_the_fit() -> None:
 
     from test_counts import negative_binomial
 
-    from itgraph.scoring.refresh import _fit
+    from itgraph.scoring.tg_refresh import _fit
 
     rng = random.Random(7)
     entries = []
@@ -840,7 +840,7 @@ def test_a_known_comment_dispersion_is_recovered_by_the_fit() -> None:
 
 
 def test_a_comment_reference_never_holds_its_own_post() -> None:
-    from itgraph.scoring.refresh import _rolling
+    from itgraph.scoring.tg_refresh import _rolling
 
     moment = datetime(2026, 11, 7, tzinfo=UTC)
     published = [moment - timedelta(days=d) for d in range(30, 0, -1)]

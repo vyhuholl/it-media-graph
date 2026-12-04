@@ -8,7 +8,7 @@
   ansible.builtin.set_fact:
     __itgraph_config_long_running: >-
       {{ __itgraph_config | dict2items
-         | rejectattr('key', 'in', __itgraph_subtitles_keys) | items2dict }}
+         | rejectattr('key', 'in', __itgraph_yt_subtitles_keys) | items2dict }}
   no_log: false
 
 - name: Sum what each long-running workload reads

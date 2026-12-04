@@ -7,19 +7,19 @@ link sits behind its first word, so no offset needs computing.
 
 from typing import Any
 
-from itgraph.db.channels import (
-    DiscoveredChannel,
-    mark_channel,
-    upsert_channels,
-)
 from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     DiscoverySource,
     RejectReason,
 )
-from itgraph.db.raw import store_messages
 from itgraph.db.session import Database
+from itgraph.db.tg_channels import (
+    DiscoveredChannel,
+    mark_channel,
+    upsert_channels,
+)
+from itgraph.db.tg_raw import store_messages
 
 
 def post(

@@ -11,23 +11,23 @@ itgraph_scraper_labels:
 itgraph_image: "ghcr.io/example/it-media-graph:v0.0.2@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 itgraph_postgres_image: "docker.io/library/postgres:16.16@sha256:5555555555555555555555555555555555555555555555555555555555555555"
 itgraph_proxy_image: "ghcr.io/example/xray-core:0.0.2@sha256:6666666666666666666666666666666666666666666666666666666666666666"
-itgraph_telegram_collection: false
-itgraph_telegram_api_id: 20406080
-itgraph_telegram_api_hash: fakeApiHashSetB
+itgraph_tg_collection: false
+itgraph_tg_api_id: 20406080
+itgraph_tg_api_hash: fakeApiHashSetB
 itgraph_bot_token: "222:fakeBotTokenSetB"
 itgraph_alert_chat_id: 100000002
-itgraph_telegram_alert_topic: 7203
-itgraph_youtube_alert_topic_en: 7201
-itgraph_youtube_alert_topic_ru: 7202
+itgraph_tg_alert_topic: 7203
+itgraph_yt_alert_topic_en: 7201
+itgraph_yt_alert_topic_ru: 7202
 itgraph_postgres_password: fakeOwnerPasswordSetBbbbb
 itgraph_bot_postgres_password: fakeBotPasswordSetBbbbbbb
 itgraph_metrics_postgres_password: fakeMetricsPasswordSetBbb
 itgraph_reader_postgres_password: ""
-itgraph_proxy_password: fakeProxyPasswordSetBbbbb
-itgraph_proxy_outbound:
+itgraph_tg_proxy_password: fakeProxyPasswordSetBbbbb
+itgraph_tg_proxy_outbound:
   protocol: blackhole
-itgraph_youtube_api_key: ""
+itgraph_yt_api_key: ""
 itgraph_backup_offsite: none
-itgraph_proxy_password_youtube: fakeYoutubeProxyPasswordSetBbbbb
-itgraph_proxy_outbound_youtube:
+itgraph_yt_proxy_password: fakeYoutubeProxyPasswordSetBbbbb
+itgraph_yt_proxy_outbound:
   protocol: blackhole

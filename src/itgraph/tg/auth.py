@@ -1,4 +1,4 @@
-"""Interactive authorization flows. Only ``itgraph login`` uses these.
+"""Interactive authorization flows. Only ``itgraph tg login`` uses these.
 
 Kept out of ``client.py`` on purpose: everything else in the package
 connects an already-authorized session and must never be able to reach a

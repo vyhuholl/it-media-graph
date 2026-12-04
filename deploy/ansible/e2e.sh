@@ -169,7 +169,7 @@ role() { # <entry> [ansible-playbook arguments]
 				-e itgraph_image="$image" \
 				-e itgraph_postgres_image="$postgres_image" \
 				-e itgraph_proxy_image="$proxy_image" \
-				-e itgraph_telegram_api="$telegram_api" \
+				-e itgraph_tg_api="$telegram_api" \
 				"$@"
 	)
 }
@@ -534,9 +534,9 @@ chmod +x "$work/bin/ssh" "$work/bin/sudo" "$work/bin/k3s"
 on_host() {
 	PATH="$work/bin:$PATH" ITGRAPH_SSH=e2e@nowhere.invalid "$root/scripts/on-host.sh" "$@"
 }
-on_host channels >"$work/channels.txt" || fail 'a command through the script failed'
+on_host tg channels >"$work/channels.txt" || fail 'a command through the script failed'
 ok 'a command runs through the script, and comes back'
-on_host channels --nonsense >/dev/null 2>&1 && fail 'a failing command did not fail through the script'
+on_host tg channels --nonsense >/dev/null 2>&1 && fail 'a failing command did not fail through the script'
 ok 'a failing command fails through the script'
 sleep 3
 [ -z "$(kubectl -n "$namespace" get jobs -l itgraph/console=true -o name)" ] || fail 'a console Job was left behind'
@@ -558,10 +558,10 @@ manual="$(kubectl -n "$namespace" get jobs -o name | sed -n 's|^job.batch/\(itgr
 kubectl -n "$namespace" wait --for=condition=complete "job/$manual" --timeout=300s >/dev/null || fail 'the by-hand embedding pass failed on the copy'
 kubectl -n "$namespace" delete job "$manual" >/dev/null
 ok 'embed is left to its Job through the script, and the pass runs to its end there'
-on_host --detach channels >"$work/detached.txt" 2>&1 || fail "a command left to its Job failed through the script: $(cat "$work/detached.txt")"
+on_host --detach tg channels >"$work/detached.txt" 2>&1 || fail "a command left to its Job failed through the script: $(cat "$work/detached.txt")"
 kubectl -n "$namespace" wait --for=condition=complete job -l itgraph/console=true --timeout=180s >/dev/null || fail 'the command left to its Job did not end'
 left="$(kubectl -n "$namespace" get job -l itgraph/console=true -o jsonpath='{.items[0].spec.activeDeadlineSeconds} {.items[0].spec.ttlSecondsAfterFinished} {.items[0].spec.template.spec.containers[0].command} {.items[0].spec.template.spec.containers[0].args}')"
-[ "$left" = '14400 86400 ["itgraph"] ["channels"]' ] || fail "the Job is not the console's with the command in the sleep's place: $left"
+[ "$left" = '14400 86400 ["itgraph"] ["tg","channels"]' ] || fail "the Job is not the console's with the command in the sleep's place: $left"
 if [ -s "$work/channels.txt" ]; then
 	grep -qxF -- "$(tail -n 1 "$work/channels.txt")" "$work/detached.txt" || fail "the command left to its Job says other than it says when read: $(cat "$work/detached.txt")"
 fi
@@ -669,7 +669,7 @@ grep -q 'emptied' "$work/cut-data.log" || fail 'the failure did not say the data
 ok 'a dump cut past its table of contents leaves the database empty, the schedules back and the lock free'
 
 say 'a suspended schedule stays so'
-kubectl -n "$namespace" patch cronjob itgraph-baselines --type=merge -p '{"spec": {"suspend": true}}' >/dev/null
+kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": true}}' >/dev/null
 
 say 'the restore'
 role restore -e itgraph_restore_from="$work/seeded.dump" >"$work/restore.log" 2>&1 || {
@@ -680,9 +680,9 @@ role restore -e itgraph_restore_from="$work/seeded.dump" >"$work/restore.log" 2>
 grep -q 'every table.s rows matching it' "$work/restore.log" || fail 'the restore did not say it compared the rows'
 ok 'the restore completes'
 
-[ "$(kubectl -n "$namespace" get cronjob itgraph-baselines -o jsonpath='{.spec.suspend}')" = true ] || fail 'a suspended schedule was resumed'
+[ "$(kubectl -n "$namespace" get cronjob itgraph-tg-baselines -o jsonpath='{.spec.suspend}')" = true ] || fail 'a suspended schedule was resumed'
 [ "$(kubectl -n "$namespace" get cronjob itgraph-detect -o jsonpath='{.spec.suspend}')" = false ] || fail 'a schedule was left suspended'
-kubectl -n "$namespace" patch cronjob itgraph-baselines --type=merge -p '{"spec": {"suspend": false}}' >/dev/null
+kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": false}}' >/dev/null
 ok 'the schedules are as they were found'
 
 read_rows() { psql_in "$namespace" "$1"; }
@@ -758,7 +758,7 @@ kubectl -n "$namespace" delete job e2e-detect >/dev/null
 ok 'detection runs on the copy'
 detect_containers="$(kubectl -n "$namespace" get cronjob itgraph-detect -o json |
 	jq -r '[.spec.jobTemplate.spec.template.spec.containers[].name] | join(",")')"
-[ "$detect_containers" = alerts,score,reviews ] || fail "detection's containers: $detect_containers"
+[ "$detect_containers" = tg-alerts,tg-score,reviews ] || fail "detection's containers: $detect_containers"
 ok 'detection applies the decisions pressed in the bot, beside derivation and scoring'
 if psql_in "$namespace" "SET ROLE itgraph_bot; UPDATE tg_channels SET kind = kind" >/dev/null 2>&1; then
 	fail "the bot's role changed the inventory"
@@ -782,10 +782,10 @@ ok "YouTube's scoring and its refresh run on the copy, with no key"
 # now would write the lists of the week that ended, which that scenario may need.
 kubectl -n "$namespace" get cronjob itgraph-yt-weekly >/dev/null 2>&1 || fail 'no weekly list job without a key'
 ok 'the weekly list is scheduled on the copy, with no key'
-kubectl -n "$namespace" get cronjob itgraph-weekly >/dev/null 2>&1 || fail "no Telegram weekly list job where nothing is collected"
+kubectl -n "$namespace" get cronjob itgraph-tg-weekly >/dev/null 2>&1 || fail "no Telegram weekly list job where nothing is collected"
 ok "Telegram's weekly list is scheduled on the copy, which collects nothing"
-kubectl -n "$namespace" get cronjob itgraph-offer >/dev/null 2>&1 || fail "no rising selection job where nothing is collected"
-kubectl -n "$namespace" create job e2e-offer --from=cronjob/itgraph-offer >/dev/null
+kubectl -n "$namespace" get cronjob itgraph-tg-offer >/dev/null 2>&1 || fail "no rising selection job where nothing is collected"
+kubectl -n "$namespace" create job e2e-offer --from=cronjob/itgraph-tg-offer >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-offer --timeout=180s >/dev/null || fail 'the rising selection failed on the copy'
 kubectl -n "$namespace" delete job e2e-offer >/dev/null
 [ "$(read_rows "SELECT count(*) FROM tg_rising_offer_days WHERE day = (now() AT TIME ZONE 'Europe/Moscow')::date")" = 1 ] ||
@@ -1121,8 +1121,8 @@ tg_run="$(tg_suite_run "$tg_noon - interval '1 hour'")"
 tg_newest="$(tg_suite_run 'now()')"
 tg_monday="$(read_rows "SELECT to_char((DATE '$tg_week' + 7)::timestamp + interval '10 hours', 'YYYY-MM-DD\"T\"HH24:MI:SS') || '+03:00'")"
 psql_in "$namespace" "DELETE FROM tg_weekly_lists WHERE week_start = '$tg_week'" >/dev/null
-kubectl -n "$namespace" create job e2e-weekly --from=cronjob/itgraph-weekly --dry-run=client -o json |
-	jq --arg week "$tg_week" --arg now "$tg_monday" '.spec.template.spec.containers[0].args = ["weekly", "--week", $week, "--now", $now]
+kubectl -n "$namespace" create job e2e-weekly --from=cronjob/itgraph-tg-weekly --dry-run=client -o json |
+	jq --arg week "$tg_week" --arg now "$tg_monday" '.spec.template.spec.containers[0].args = ["tg", "weekly", "--week", $week, "--now", $now]
 		| .spec.template.spec.containers[0].env = (.spec.template.spec.containers[0].env // [])
 			+ [{"name": "WEEKLY_SECOND_WIND_ENABLED", "value": "true"}]' |
 	kubectl -n "$namespace" create -f - >/dev/null
@@ -1326,10 +1326,17 @@ ok "the session's checksum is unchanged"
 [ "$(kubectl -n "$takeover" get pvc -o jsonpath='{range .items[*]}{.metadata.name}={.spec.volumeName}{"\n"}{end}' | sort)" = "$volumes_before" ] ||
 	fail 'a claim moved'
 ok 'every claim is bound as it was'
-for gone in deployment/itgraph-console cronjob/itgraph-alerts cronjob/itgraph-score secret/itgraph-env networkpolicy/deny-all-ingress; do
+# The last three are the schedules as the release before the Telegram commands
+# took the `tg` group named them: retired by name, or each would run the previous
+# image beside its `itgraph-tg-*`.
+for gone in deployment/itgraph-console cronjob/itgraph-alerts cronjob/itgraph-score secret/itgraph-env networkpolicy/deny-all-ingress cronjob/itgraph-baselines cronjob/itgraph-weekly cronjob/itgraph-offer; do
 	[ -z "$(kubectl -n "$takeover" get "$gone" -o name --ignore-not-found)" ] || fail "$gone is still there"
 done
 ok 'the old objects are gone, each by name'
+for now in itgraph-tg-baselines itgraph-tg-weekly itgraph-tg-offer; do
+	kubectl -n "$takeover" get cronjob "$now" >/dev/null 2>&1 || fail "no $now where the old schedule was retired"
+done
+ok 'the schedules the old names held are applied under itgraph-tg-*'
 grep -q 'dump at /backups/premigration/premigration-' "$work/takeover.log" || fail 'the migration did not report its dump in its own tier'
 ok 'the migration took a dump first, in its own tier, and said where'
 [ "$(kubectl -n "$takeover" get namespace "$takeover" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" = restricted ] ||

@@ -36,8 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 from telethon.tl.functions.channels import GetFullChannelRequest
 
-from itgraph.db.channels import DiscoveredChannel, link_discussion_chat
-from itgraph.db.raw import store_channel_payload
+from itgraph.db.tg_channels import DiscoveredChannel, link_discussion_chat
+from itgraph.db.tg_raw import store_channel_payload
 from itgraph.tg.payload import encode_payload
 
 __all__ = ["fetch_full_channel"]

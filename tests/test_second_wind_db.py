@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import text
 
-from itgraph.db import weekly as tg
+from itgraph.db import tg_weekly as tg
 from itgraph.db import yt_weekly as yt
 from itgraph.db.models import YtAlertRoute, YtVideoFormat
 from itgraph.db.session import Database

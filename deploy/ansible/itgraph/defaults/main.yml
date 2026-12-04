@@ -8,12 +8,12 @@ itgraph_rollout_timeout: 300
 itgraph_restore_allowed: false
 
 # The Bot API's address; empty is Telegram's own.
-itgraph_telegram_api: ""
+itgraph_tg_api: ""
 
 # The one alert chat's two YouTube topics, alongside the required chat and its
 # Telegram topic: the four go together, all non-zero (tasks/inputs.yml).
-itgraph_youtube_alert_topic_en: 0
-itgraph_youtube_alert_topic_ru: 0
+itgraph_yt_alert_topic_en: 0
+itgraph_yt_alert_topic_ru: 0
 
 # The off-site store's settings, with itgraph_backup_offsite: b2.
 itgraph_b2_key_id: ""
@@ -25,7 +25,7 @@ itgraph_db_user: itgraph
 itgraph_timezone: Europe/Moscow
 
 # The session's name inside its volume.
-itgraph_session_path: /session/itgraph.session
+itgraph_tg_session_path: /session/itgraph.session
 
 # The collector's quiet hours, in itgraph_timezone: when it polls nothing, so a
 # run cannot see polls advance. A test holds these to the settings' defaults.
@@ -34,16 +34,16 @@ itgraph_quiet_to_hour: 7
 
 # The z a post's best metric must pass to raise an alert. Measured against this
 # code's scoring: 3.7 gives about eight a day after folding. Here so that it can
-# be moved after `itgraph score --replay --threshold N` says what that would cost.
-itgraph_alert_spike_z: 3.7
+# be moved after `itgraph tg score --replay --threshold N` says what that would cost.
+itgraph_tg_alert_spike_z: 3.7
 # YouTube's own: 3.0 gives about 2.8 messages a day in English over the replay
 # of 2026-11-02 to 12 (config.py says how it was priced). Moved after
 # `itgraph yt score --replay --threshold N` says what another would cost.
-itgraph_youtube_alert_spike_z: 3.0
+itgraph_yt_alert_spike_z: 3.0
 
 # The history walk, on since the mention graph, its first reader. Turned off,
 # nothing walks unattended and the refresh keeps no past upload current.
-itgraph_youtube_backfill_enabled: true
+itgraph_yt_backfill_enabled: true
 
 # The backfill of older posts' comment threads, off until it is switched on
 # by hand: the first days' readings are read and their counts agreed with
@@ -55,10 +55,10 @@ itgraph_comments_backfill_enabled: false
 # stays inside what an hour holds, and thirty days have a budget of traffic.
 # The backfill of videos past the poll loop's horizon is off until the
 # first days have been read.
-itgraph_subtitles_daily_videos: 0
-itgraph_subtitles_run_videos: 150
-itgraph_subtitles_monthly_gigabytes: 250
-itgraph_subtitles_backfill_enabled: false
+itgraph_yt_subtitles_daily_videos: 0
+itgraph_yt_subtitles_run_videos: 150
+itgraph_yt_subtitles_monthly_gigabytes: 250
+itgraph_yt_subtitles_backfill_enabled: false
 
 # The schedules, in itgraph_timezone. A test holds them to the table in the
 # change's design, so a hand edit fails `make validate`.
@@ -70,7 +70,7 @@ itgraph_backup_schedule: "40 */4 * * *"
 # The day's texts become vectors before anything else wakes: embeds
 # what the collectors brought, and only reaches the database.
 itgraph_embed_schedule: "0 4 * * *"
-itgraph_baselines_schedule: "30 4 * * *"
+itgraph_tg_baselines_schedule: "30 4 * * *"
 itgraph_yt_refresh_schedule: "0 5 * * *"
 # An hour after the refresh, so the day's featured readings are in
 # place before the lookups read the queues.
@@ -81,9 +81,9 @@ itgraph_yt_score_schedule: "6-59/15 * * * *"
 itgraph_yt_baselines_schedule: "30 5 * * *"
 # The weekly lists on Monday morning, for the week that ended at midnight.
 itgraph_yt_weekly_schedule: "0 10 * * 1"
-itgraph_weekly_schedule: "0 10 * * 1"
+itgraph_tg_weekly_schedule: "0 10 * * 1"
 # Telegram's rising channels, a day's selection for the bot to send.
-itgraph_offer_schedule: "0 11 * * *"
+itgraph_tg_offer_schedule: "0 11 * * *"
 # YouTube's, at the same minute: two independent jobs, neither reading
 # what the other writes.
 itgraph_yt_offer_schedule: "0 11 * * *"

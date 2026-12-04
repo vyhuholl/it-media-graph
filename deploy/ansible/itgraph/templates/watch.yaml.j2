@@ -7,7 +7,7 @@ metadata:
   name: itgraph-watch
   namespace: {{ itgraph_namespace | to_json }}
 spec:
-  replicas: {{ 1 if itgraph_telegram_collection | bool else 0 }}
+  replicas: {{ 1 if itgraph_tg_collection | bool else 0 }}
   strategy:
     type: Recreate
   selector:
@@ -15,7 +15,7 @@ spec:
       app: itgraph-watch
   template:
     metadata:
-      labels: {{ __itgraph_watch_labels | to_json }}
+      labels: {{ __itgraph_tg_watch_labels | to_json }}
       annotations:
         itgraph/config-checksum: {{ __itgraph_checksums.watch | to_json }}
-    spec: {{ __itgraph_watch_spec | to_json }}
+    spec: {{ __itgraph_tg_watch_spec | to_json }}

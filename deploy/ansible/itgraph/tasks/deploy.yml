@@ -41,7 +41,7 @@
              | selectattr('spec.replicas', 'eq', 0)
              | rejectattr('metadata.annotations.itgraph/stopped-by-run', 'defined')
              | map(attribute='metadata.name')
-             | reject('eq', 'itgraph-watch' if not (itgraph_telegram_collection | bool) else '')
+             | reject('eq', 'itgraph-watch' if not (itgraph_tg_collection | bool) else '')
              | list }}
 
     - name: Read what the storage class does with a released volume
@@ -196,7 +196,7 @@
 
     - name: Check the session
       ansible.builtin.include_tasks: session_gate.yml
-      when: itgraph_telegram_collection | bool
+      when: itgraph_tg_collection | bool
 
     - name: Apply the collector
       ansible.builtin.include_tasks: apply.yml
@@ -206,7 +206,7 @@
 
     - name: Follow the collector
       ansible.builtin.include_tasks: rollout.yml
-      when: itgraph_telegram_collection | bool
+      when: itgraph_tg_collection | bool
       vars:
         __itgraph_workload: deployment/itgraph-watch
 
@@ -230,7 +230,7 @@
     - name: Delete what has left the templates
       ansible.builtin.command:
         argv: "{{ __itgraph_in_namespace + ['delete', item[0], item[1], '--ignore-not-found'] }}"
-      loop: "{{ __itgraph_retired + __itgraph_retired_youtube }}"
+      loop: "{{ __itgraph_retired + __itgraph_retired_yt }}"
       register: __itgraph_deleted
       changed_when: "'deleted' in __itgraph_deleted.stdout"
 
@@ -254,7 +254,7 @@
         __itgraph_long_running: >-
           {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics']
              + (__itgraph_proxies_rendered | map(attribute='name') | list)
-             + (['itgraph-watch'] if itgraph_telegram_collection | bool else []) }}
+             + (['itgraph-watch'] if itgraph_tg_collection | bool else []) }}
 
     # A proxy restarts exactly when this run gave it a new template, and each
     # of the two on its own.
@@ -269,7 +269,7 @@
       ansible.builtin.import_tasks: settle.yml
 
     - name: Check the collector's route and polls
-      when: itgraph_telegram_collection | bool
+      when: itgraph_tg_collection | bool
       block:
         - name: Check its route
           ansible.builtin.include_tasks: route.yml
@@ -279,7 +279,7 @@
 
     - name: Try the collector's spec where this environment does not collect
       ansible.builtin.include_tasks: collector_spec.yml
-      when: not (itgraph_telegram_collection | bool)
+      when: not (itgraph_tg_collection | bool)
 
     # Last, and not with the namespace: a first run on a live namespace can then still go
     # back to a template that would not be admitted. Applied by itself, it is not a field
@@ -297,10 +297,10 @@
       ansible.builtin.debug:
         msg: >-
           {{ itgraph_image }} · {{ itgraph_postgres_image }} · {{ itgraph_proxy_image }} ·
-          {{ __itgraph_channel_count }} channels · nothing restored ·
+          {{ __itgraph_tg_channel_count }} channels · nothing restored ·
           migration: {{ __itgraph_migration_report | default('none needed') }} ·
           restarted: {{ __itgraph_rolled_here | join(', ') or 'none' }} ·
-          polls: {{ __itgraph_polls_report | default('not collecting here') }}
+          polls: {{ __itgraph_tg_polls_report | default('not collecting here') }}
   always:
     - name: Put the schedules back
       ansible.builtin.include_tasks: resume.yml

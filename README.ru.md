@@ -37,16 +37,16 @@ uv sync
 cp .env.example .env          # заполнить TELEGRAM_API_ID и TELEGRAM_API_HASH
 docker compose up -d          # Postgres на порту 5433
 uv run alembic upgrade head   # накатить схему
-uv run itgraph login          # разовая авторизация в Telegram
+uv run itgraph tg login       # разовая авторизация в Telegram
 ```
 
 Дальше — [инструкции к CLI](src/itgraph/README.md): инвентарь каналов, разметка, сбор истории, построение графа. Порядок команд такой:
 
 ```bash
-uv run itgraph dump-dialogs   # импорт публичных подписок в инвентарь
-uv run itgraph mark @channel --seed --kind personal
-uv run itgraph backfill --since 2026-01-01   # выкачать историю в сырой слой
-uv run itgraph derive         # построить рёбра графа
+uv run itgraph tg dump-dialogs   # импорт публичных подписок в инвентарь
+uv run itgraph tg mark @channel --seed --kind personal
+uv run itgraph tg backfill --since 2026-01-01   # выкачать историю в сырой слой
+uv run itgraph tg derive         # построить рёбра графа
 ```
 
 ## Оповещения
@@ -63,12 +63,12 @@ uv run itgraph derive         # построить рёбра графа
 Кнопок под оповещениями больше нет: оценку 👍/👎 убрали в ноябре 2026 — за три месяца ею воспользовались один раз, а порог и так обсуждают, перечитывая оповещения.
 
 ```bash
-uv run itgraph watch        # копить снимки счётчиков, бесконечно
-uv run itgraph derive       # рёбра из сырого слоя
-uv run itgraph alerts       # каскады
-uv run itgraph baselines    # что для канала нормально; раз в сутки
-uv run itgraph score        # всплески
-uv run itgraph bot          # доставлять оператору
+uv run itgraph tg watch        # копить снимки счётчиков, бесконечно
+uv run itgraph tg derive       # рёбра из сырого слоя
+uv run itgraph tg alerts       # каскады
+uv run itgraph tg baselines    # что для канала нормально; раз в сутки
+uv run itgraph tg score        # всплески
+uv run itgraph bot             # доставлять оператору
 ```
 
 Сбор — единственная часть, которой нужен MTProto-сеанс; всё остальное читает базу. Бот ходит через Bot API, живёт отдельным процессом и под отдельной ролью в Postgres, которой даны только таблицы того, что он доставляет и ведёт: оповещения, списки недели, карточки растущих каналов. Токен вполне может оказаться на чужой машине, и роль — это то, что ограничивает ущерб.
