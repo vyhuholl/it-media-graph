@@ -2,11 +2,12 @@
 
 The provider is never reached: a transport written for the tests answers
 each request as the test says. What is under test is what leaves and how
-what comes back is read — the body of a request, and each answer once.
+what comes back is read — the body of a request, and each answer once,
+or asked again after an overload.
 """
 
-from collections.abc import Callable
-from datetime import datetime, timedelta
+import logging
+from datetime import timedelta
 from email.utils import format_datetime
 from typing import Any
 
@@ -17,6 +18,7 @@ from yt_summaries_fakes import (
     KEY,
     MODEL,
     NOW,
+    Pace,
     Provider,
     answered,
     refused,
@@ -74,12 +76,15 @@ def spent() -> Spent:
 
 
 async def _ask(
-    video_: Video,
-    spent: Spent,
-    clock: Callable[[], datetime] = lambda: NOW,
+    video_: Video, spent: Spent, pace: Pace | None = None
 ) -> Answer:
+    """The video asked for under a clock that stands still and a sleep
+    that only counts."""
+    pace = pace or Pace()
     async with client() as asked:
-        return await ask(asked, video_, settings, spent, clock=clock)
+        return await ask(
+            asked, video_, settings, spent, clock=pace.clock, sleep=pace.sleep
+        )
 
 
 def _sent(provider: Provider) -> list[dict[str, Any]]:
@@ -370,6 +375,153 @@ async def test_a_retry_after_that_is_no_moment_names_none(
     assert caught.value.retry_after is None
 
 
+# --- an overload -----------------------------------------------------------
+
+
+async def test_an_overload_that_clears_gives_the_answer_after_a_pause(
+    provider: Provider, spent: Spent
+) -> None:
+    """An overload is a moment, which a short wait mends: the same request
+    again twenty seconds later, and each try a request."""
+    provider.answers += [refused(429, "1305"), answered()]
+    pace = Pace()
+
+    answer = await _ask(video(), spent, pace)
+
+    assert answer == Answer(
+        text="An invented summary.", input_tokens=400, output_tokens=60
+    )
+    assert len(provider.requests) == spent.requests == 2
+    assert pace.slept == [20.0]
+    assert provider.sent()[1] == provider.sent()[0]
+
+
+async def test_an_overload_that_stays_raises_rate_limited_after_three_pauses(
+    provider: Provider, spent: Spent
+) -> None:
+    provider.answers.append(refused(429, "1305"))
+    pace = Pace()
+
+    with pytest.raises(RateLimited, match="429.*code 1305") as caught:
+        await _ask(video(), spent, pace)
+
+    assert caught.value.retry_after is None
+    assert len(provider.requests) == spent.requests == 4
+    assert pace.slept == [20.0, 20.0, 20.0]
+
+
+@pytest.mark.parametrize("seconds", [40, 60])
+async def test_a_retry_after_inside_the_retries_is_waited_in_its_place(
+    provider: Provider, spent: Spent, seconds: int
+) -> None:
+    """Later than the pause, and no later than the pauses together."""
+    provider.answers += [
+        refused(429, "1305", **{"Retry-After": str(seconds)}),
+        answered(),
+    ]
+    pace = Pace()
+
+    await _ask(video(), spent, pace)
+
+    assert pace.slept == [float(seconds)]
+
+
+async def test_a_retry_after_beyond_the_retries_ends_the_asking_at_once(
+    provider: Provider, spent: Spent
+) -> None:
+    """Five minutes is a cap's by another name: the run ends, and waits
+    until the moment it names."""
+    provider.answers.append(refused(429, "1305", **{"Retry-After": "300"}))
+    pace = Pace()
+
+    with pytest.raises(RateLimited) as caught:
+        await _ask(video(), spent, pace)
+
+    assert caught.value.retry_after == NOW + timedelta(minutes=5)
+    assert pace.slept == []
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("retries", [0, 1, 2])
+async def test_an_overload_is_asked_again_as_many_times_as_configured(
+    provider: Provider,
+    spent: Spent,
+    monkeypatch: pytest.MonkeyPatch,
+    retries: int,
+) -> None:
+    monkeypatch.setattr(
+        settings, "youtube_summaries_overload_retries", retries
+    )
+    provider.answers.append(refused(429, "1305"))
+    pace = Pace()
+
+    with pytest.raises(RateLimited, match="code 1305"):
+        await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == retries + 1
+    assert pace.slept == [20.0] * retries
+
+
+async def test_a_429_whose_body_names_no_code_is_not_asked_again(
+    provider: Provider, spent: Spent
+) -> None:
+    provider.answers.append(refused(429))
+    pace = Pace()
+
+    with pytest.raises(RateLimited) as caught:
+        await _ask(video(), spent, pace)
+
+    assert "code" not in str(caught.value)
+    assert len(provider.requests) == 1
+    assert pace.slept == []
+
+
+async def test_a_code_in_both_lists_halts(
+    provider: Provider, spent: Spent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The halting codes are read first."""
+    monkeypatch.setattr(settings, "youtube_summaries_halting_codes", "1305")
+    provider.answers.append(refused(429, "1305"))
+    pace = Pace()
+
+    with pytest.raises(Halt, match="429.*code 1305"):
+        await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == 1
+    assert pace.slept == []
+
+
+async def test_an_overload_is_logged_with_its_code_and_its_wait(
+    provider: Provider, spent: Spent, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider.answers += [
+        refused(429, "1305", **{"Retry-After": "40"}),
+        answered(),
+    ]
+    pace = Pace()
+
+    with caplog.at_level(logging.INFO, logger="itgraph.yt.summaries"):
+        await _ask(video(), spent, pace)
+
+    line = [record.getMessage() for record in caplog.records]
+    assert len(line) == 1
+    assert "1305" in line[0] and "40 seconds" in line[0]
+    assert KEY not in line[0]
+
+
+async def test_a_code_that_echoes_the_key_is_given_without_it(
+    provider: Provider, spent: Spent
+) -> None:
+    provider.answers.append(refused(429, KEY))
+    pace = Pace()
+
+    with pytest.raises(RateLimited) as caught:
+        await _ask(video(), spent, pace)
+
+    assert KEY not in str(caught.value)
+    assert "(code [key])" in str(caught.value)
+
+
 # --- a halt ----------------------------------------------------------------
 
 
@@ -383,7 +535,9 @@ async def test_a_refused_key_or_a_forbidden_one_halts(
         await _ask(video(), spent)
 
 
-@pytest.mark.parametrize("code", ["1313", 1113])
+@pytest.mark.parametrize(
+    "code", ["1309", "1311", 1313, "1314", "1315", "1113"]
+)
 async def test_a_429_of_a_halting_code_halts(
     provider: Provider, spent: Spent, code: str | int
 ) -> None:
@@ -394,15 +548,18 @@ async def test_a_429_of_a_halting_code_halts(
 
 
 async def test_a_429_of_another_code_does_not_halt(
-    provider: Provider, spent: Spent, monkeypatch: pytest.MonkeyPatch
+    provider: Provider, spent: Spent
 ) -> None:
-    """Only the codes configured halt: the code Z.AI names an overload by
-    is waited out like any other cap."""
-    monkeypatch.setattr(settings, "youtube_summaries_halting_codes", "1113")
-    provider.answers.append(refused(429, "1305"))
+    """A code in neither list is a cap's, as a limit on requests is: the
+    run is not halted, and the video is not asked again inside it."""
+    provider.answers.append(refused(429, "1302"))
+    pace = Pace()
 
-    with pytest.raises(RateLimited):
-        await _ask(video(), spent)
+    with pytest.raises(RateLimited, match="429.*code 1302"):
+        await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == 1
+    assert pace.slept == []
 
 
 # --- a refusal -------------------------------------------------------------
@@ -493,7 +650,8 @@ async def test_a_timeout_and_a_connection_that_fails_fail_the_route(
 async def test_every_answer_is_one_request_and_nothing_more(
     provider: Provider, spent: Spent
 ) -> None:
-    """Of a video the pass makes one request, whatever comes back."""
+    """Of a video one request is made for every answer but an overload,
+    whatever comes back."""
     for answer in (refused(429), refused(401), refused(400), refused(500)):
         provider.answers = [answer]
         with pytest.raises(SummariesError):

@@ -2444,11 +2444,12 @@ def yt_summarize(
     the track's language, for the search. One video at a time under the
     day's ceiling and the month's budget, both zero until the operator
     sets them; while the backfill is off, only the videos the poll loop
-    still tracks. A 429 ends the run and is waited out; a refused key, a
-    403 or a code that names the account halts the pass until --resume; a
-    video the provider refuses, or whose answer cannot be stored, is
-    refused and asked for no more until --retry. Each run is recorded.
-    Runs hourly from a timer on the host.
+    still tracks. A 429 ends the run and is waited out, an overload by its
+    code asked again three times first; a refused key, a 403 or a 429
+    whose code names the account, its plan or its key halts the pass
+    until --resume; a video the provider refuses, or whose answer cannot
+    be stored, is refused and asked for no more until --retry. Each run
+    is recorded. Runs hourly from a timer on the host.
 
     Given a link or a video id, prints what is stored of that video — its
     summary with the track it was made from, the model that wrote it and

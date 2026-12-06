@@ -6,11 +6,11 @@ list is done, each saying why:
 
 - a ceiling or the budget is spent — complete, and what is left stays
   due;
-- the provider's 429 — rate-limited, and no run asks again before the
-  moment it records;
+- the provider's 429 — rate-limited, once an overload is outlasted, and
+  no run asks again before the moment it records;
 - a halt — a key the provider refuses, a forbidden one, or a code that
-  names the account — and no later run makes a request until
-  ``itgraph yt summarize --resume``;
+  names what waiting cannot mend: the account, its plan or its key — and
+  no later run makes a request until ``itgraph yt summarize --resume``;
 - a failure — the route's, on a video that has never failed on it; or
   three refusals in a row, which are the pass's own fault.
 
@@ -56,13 +56,13 @@ from itgraph.db.yt_summaries import (
 )
 from itgraph.yt import summaries
 from itgraph.yt.backfill import Clock
-from itgraph.yt.client import Sleep
 from itgraph.yt.summaries import (
     Failure,
     Halt,
     RateLimited,
     Refusal,
     RefusedInRow,
+    Sleep,
     Spent,
     SummariesError,
 )
@@ -128,20 +128,15 @@ def _budget() -> int:
 
 async def _day_left(database: Database, *, now: datetime) -> int:
     """What the day has left of its ceiling: the ceiling less the videos
-    the provider was asked for in the last 24 hours."""
+    the provider was asked for in the last 24 hours.
+
+    Read at a run's start for its bound, and again before every video:
+    the count holds each video the run has asked for as its verdict is
+    written, and holds a video asked again once.
+    """
     async with database.session() as session:
         asked = await asked_in_last_day(session, now=now)
     return settings.youtube_summaries_daily_videos - asked
-
-
-async def _day_spent(database: Database, *, now: datetime, asked: int) -> bool:
-    """Whether the day's ceiling is reached, read afresh as the run goes.
-
-    The day's count already holds the requests this run has made, so
-    they are added back before it is compared: the run ends when what
-    the day had is spent, not half of it.
-    """
-    return await _day_left(database, now=now) + asked <= 0
 
 
 async def _summarize(
@@ -151,6 +146,7 @@ async def _summarize(
     client: httpx.AsyncClient,
     spent: Spent,
     clock: Clock,
+    sleep: Sleep,
 ) -> bool:
     """One video's summary, committed before the pass goes on.
 
@@ -184,6 +180,7 @@ async def _summarize(
         settings,
         spent,
         clock=clock,
+        sleep=sleep,
     )
     async with database.session() as session:
         await store_summary(
@@ -280,9 +277,7 @@ async def _one_run(
     refused: list[DueVideo] = []
     for video in due:
         now = clock()
-        if not by_hand and await _day_spent(
-            database, now=now, asked=spent.requests
-        ):
+        if not by_hand and await _day_left(database, now=now) <= 0:
             summary.note = "the day's ceiling is spent"
             break
         if (
@@ -298,7 +293,12 @@ async def _one_run(
             await sleep(settings.youtube_summaries_gap_seconds)
         try:
             done = await _summarize(
-                database, video, client=client, spent=spent, clock=clock
+                database,
+                video,
+                client=client,
+                spent=spent,
+                clock=clock,
+                sleep=sleep,
             )
         except Refusal as refusal:
             await _refuse(

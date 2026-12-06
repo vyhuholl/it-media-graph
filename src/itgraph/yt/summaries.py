@@ -13,16 +13,20 @@ of settings is added to the body, for a switch of the provider's own.
 The instruction's wording lives here, and is what the pilot calibrates.
 
 What an answer is, is read from its status and its body. A 429 is how a
-provider says a cap is reached: it ends the run, which waits. A 401, a
-403 or a code that names the account is what waiting cannot mend: the
-pass halts until a person resumes it. A request the provider will not
-take, and an answer that cannot be stored, refuse the video. A timeout,
-a connection that fails and an answer of 5xx are the route's, and are
-counted against the video. The key is replaced in every message that
-leaves here, so that it reaches a run's error and a log line as a mark.
+provider says a cap is reached: it ends the run, which waits — unless
+its code names an overload, a moment that a short wait mends, and then
+the same request is made again a few times first. A 401, a 403 or a
+code that names the account, its plan or its key is what waiting cannot
+mend: the pass halts until a person resumes it. A request the provider
+will not take, and an answer that cannot be stored, refuse the video. A
+timeout, a connection that fails and an answer of 5xx are the route's,
+and are counted against the video. The key is replaced in every message
+that leaves here, so that it reaches a run's error and a log line as a
+mark.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -47,6 +51,7 @@ __all__ = [
     "RateLimited",
     "Refusal",
     "RefusedInRow",
+    "Sleep",
     "Spent",
     "SummariesError",
     "Video",
@@ -57,7 +62,12 @@ __all__ = [
     "transcript",
 ]
 
+logger = logging.getLogger(__name__)
+
 Clock = Callable[[], datetime]
+# A pause is slept through this, as a moment is read through the clock: a
+# test's stands still, and counts the pauses.
+Sleep = Callable[[float], Awaitable[None]]
 
 # So that one track gives much the same summary twice.
 TEMPERATURE = 0.2
@@ -102,7 +112,8 @@ class NoKey(SummariesError):
 
 
 class RateLimited(SummariesError):
-    """The provider's 429: a cap is reached, which waiting mends.
+    """The provider's 429: a cap is reached, or an overload outlasted the
+    askings-again — either way, waiting mends it.
 
     ``retry_after`` is the moment its ``Retry-After`` names, where the
     answer carries one.
@@ -118,9 +129,10 @@ class RateLimited(SummariesError):
 class Halt(SummariesError):
     """What ends the asking until a person resumes it.
 
-    A key the provider refuses, a forbidden one, or a 429 whose code names
-    the account. The pass records the run as halted, and no later run
-    makes a request until ``itgraph yt summarize --resume``.
+    A key the provider refuses, a forbidden one, or a 429 whose code
+    names what waiting cannot mend: the account, its plan or its key.
+    The pass records the run as halted, and no later run makes a request
+    until ``itgraph yt summarize --resume``.
     """
 
 
@@ -364,36 +376,70 @@ async def ask(
     spent: Spent,
     *,
     clock: Clock,
+    sleep: Sleep,
 ) -> Answer:
-    """One request for the video, and what came of it.
+    """A video's request, asked again after an overload, and what came of it.
 
-    The request is the run's, and so are the tokens where the answer
-    names them. Raises ``RateLimited``, ``Halt``, ``Refusal`` or
-    ``Failure`` for what the answer was.
+    The requests are the run's, and so are the tokens where the answer
+    names them. One request is made, and another only after an overload
+    — a 429 whose code is among ``summaries_overload_codes`` — while a
+    try remains; each is a request of the run's. The halting codes are
+    read first, so a code in both lists halts. Raises ``RateLimited``,
+    ``Halt``, ``Refusal`` or ``Failure`` for what the answer was.
     """
     key = _key(config)
-    spent.requests += 1
-    try:
-        response = await client.post(PATH, json=body(video, config))
-    except httpx.HTTPError as exc:
-        raise Failure(_kept(f"the request failed: {exc!r}", key)) from exc
-    status = response.status_code
-    payload = _read(response)
-    said = _kept(
-        f"the provider answered {status}: {_said(response, payload)}", key
-    )
-    if status == 200:
-        return _answer(payload, config.youtube_summaries_max_words, spent)
-    if status == 429:
-        code = _code(payload)
-        if code is not None and code in config.summaries_halting_codes:
-            raise Halt(f"{said} (code {code})")
-        raise RateLimited(said, retry_after=_retry_after(response, clock()))
-    if status in (401, 403):
-        raise Halt(said)
-    if status >= 500 or status == 408:
-        # The route's: a server that failed, or one that gave up waiting.
-        raise Failure(said)
-    # Any other answer is a request this provider will not take, as a 400
-    # is: a body it rejects, an address or a model it does not have.
-    raise Refusal(said)
+    content = body(video, config)
+    pause = config.youtube_summaries_overload_seconds
+    # The askings-again left, and what all their pauses come to: a
+    # `Retry-After` past it is a cap's by another name.
+    again = config.youtube_summaries_overload_retries
+    span = pause * again
+    halting = config.summaries_halting_codes
+    overload = config.summaries_overload_codes
+    while True:
+        spent.requests += 1
+        try:
+            response = await client.post(PATH, json=content)
+        except httpx.HTTPError as exc:
+            raise Failure(_kept(f"the request failed: {exc!r}", key)) from exc
+        status = response.status_code
+        payload = _read(response)
+        said = _kept(
+            f"the provider answered {status}: {_said(response, payload)}", key
+        )
+        if status == 200:
+            return _answer(payload, config.youtube_summaries_max_words, spent)
+        if status == 429:
+            code = _code(payload)
+            if code is not None:
+                # Without the code, a run's row cannot tell an overload that
+                # outlasted its tries from a cap.
+                said = f"{said} (code {_kept(code, key)})"
+            if code is not None and code in halting:
+                raise Halt(said)
+            now = clock()
+            moment = _retry_after(response, now)
+            asked = (moment - now).total_seconds() if moment else 0.0
+            # An overload is a moment, which a short wait mends: asked again
+            # while a try remains, and its `Retry-After` asks for no more
+            # than the pauses together.
+            if code in overload and again > 0 and asked <= span:
+                again -= 1
+                wait = max(pause, asked)
+                logger.info(
+                    "summaries: the provider answered 429 (code %s); asking "
+                    "again in %g seconds",
+                    code,
+                    wait,
+                )
+                await sleep(wait)
+                continue
+            raise RateLimited(said, retry_after=moment)
+        if status in (401, 403):
+            raise Halt(said)
+        if status >= 500 or status == 408:
+            # The route's: a server that failed, or one that gave up waiting.
+            raise Failure(said)
+        # Any other answer is a request this provider will not take, as a
+        # 400 is: a body it rejects, an address or a model it does not have.
+        raise Refusal(said)

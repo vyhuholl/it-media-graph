@@ -1031,7 +1031,14 @@ def test_the_summaries_settings_and_their_defaults(
     assert settings.youtube_summaries_monthly_tokens == 0
     assert settings.youtube_summaries_gap_seconds == 1.0
     assert settings.youtube_summaries_retry_minutes == 30
-    assert settings.summaries_halting_codes == frozenset({"1113", "1313"})
+    # An overload is asked again three times, twenty seconds apart.
+    assert settings.youtube_summaries_overload_codes == "1305"
+    assert settings.summaries_overload_codes == frozenset({"1305"})
+    assert settings.youtube_summaries_overload_retries == 3
+    assert settings.youtube_summaries_overload_seconds == 20.0
+    assert settings.summaries_halting_codes == frozenset(
+        {"1113", "1309", "1311", "1313", "1314", "1315"}
+    )
     assert settings.youtube_summaries_backfill_enabled is False
 
 
@@ -1098,6 +1105,14 @@ def test_the_summaries_halting_codes_are_read_from_a_list(
     assert build().summaries_halting_codes == frozenset({"1113", "1313"})
 
 
+def test_the_summaries_overload_codes_are_read_from_a_list(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_SUMMARIES_OVERLOAD_CODES", " 1305, 1306 ,,")
+
+    assert build().summaries_overload_codes == frozenset({"1305", "1306"})
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
@@ -1111,6 +1126,8 @@ def test_the_summaries_halting_codes_are_read_from_a_list(
         ("YOUTUBE_SUMMARIES_MONTHLY_TOKENS", "-1"),
         ("YOUTUBE_SUMMARIES_GAP_SECONDS", "0.5"),
         ("YOUTUBE_SUMMARIES_RETRY_MINUTES", "0"),
+        ("YOUTUBE_SUMMARIES_OVERLOAD_RETRIES", "-1"),
+        ("YOUTUBE_SUMMARIES_OVERLOAD_SECONDS", "0.5"),
     ],
 )
 def test_a_summaries_setting_out_of_its_bound_is_refused(

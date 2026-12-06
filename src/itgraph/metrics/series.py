@@ -288,8 +288,9 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
     # still fires and records: so the newest run's outcome is the one
     # series that says whether anything is being read. So with a summaries
     # run that stopped on a refused key or on a code that names the
-    # account; one a 429 ended is an outcome of its own, so that a pass
-    # waiting on the provider's cap is told from one that fails.
+    # account, its plan or its key; one a 429 ended is an outcome of its
+    # own, so that a pass waiting on the provider is told from one that
+    # fails.
     subtitles, newest_subtitles = await _ended_runs(session, YtSubtitleRun)
     summaries, newest_summaries = await _ended_runs(session, YtSummaryRun)
 
@@ -391,7 +392,8 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
         _gauge(
             "itgraph_youtube_summaries_halted",
             "1 while the newest summaries run stopped on a refused key or on "
-            "a code that names the account and has not been resumed, else 0.",
+            "a code that names the account, its plan or its key and has not "
+            "been resumed, else 0.",
             _stopped(newest_summaries, YtSummaryRunOutcome.HALTED),
         ),
     ]

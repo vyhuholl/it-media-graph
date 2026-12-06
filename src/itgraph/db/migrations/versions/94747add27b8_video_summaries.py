@@ -17,10 +17,10 @@ one model: the route's failures, a refusal and its reason, and when the
 pass last asked for the video — what the day's ceiling counts.
 ``yt_summary_runs`` is the record of a run: how it ended — complete,
 rate-limited by the provider, halted on a key it refuses or a code that
-names the account, or failed — and what it spent in videos, requests and
-tokens. A run halted that nobody has resumed keeps every later run from
-making a request; a run rate-limited keeps them from making one before
-the moment it waits until.
+names the account, its plan or its key, or failed — and what it spent in
+videos, requests and tokens. A run halted that nobody has resumed keeps
+every later run from making a request; a run rate-limited keeps them
+from making one before the moment it waits until.
 
 Both keys cascade from the video, so removing one takes its summary and
 its record as it takes its payload; the summary's cascades from its

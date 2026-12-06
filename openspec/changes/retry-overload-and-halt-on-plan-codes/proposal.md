@@ -12,7 +12,7 @@ The same reading of the provider's table found four more 429 codes that waiting 
 - **Every 429 is recorded with its code.** The run's error names the code the provider answered, as a halt's error does, so an overload is told from a cap once the run is over.
 - **The day's ceiling counts videos; the run's record counts requests.** A video asked four times is one against the ceiling and four among the run's requests.
 - **Four more codes halt.** The default of `youtube_summaries_halting_codes` becomes `1113,1309,1311,1313,1314,1315`.
-- **Documentation.** The README's section on the pass and the runbook's say what is retried and which codes halt.
+- **Documentation.** The README's section on the pass and the runbook's say what is retried and which codes halt. Wherever else a halt was "a code that names the account" — the README's table of series, the runbook's monitoring, the command's help, the halted series' help, the type's docstring — it is the account, its plan or its key; the operator asked for this on 2026-12-07, once the rest was applied.
 - **Not in this change:** a retry for any other answer — a 5xx stays the route's failure, which ends the first run and refuses the video from the second; a retry by hand, a shorter half-hour, or a different provider; the order of the videos.
 
 ## Capabilities
@@ -24,10 +24,11 @@ None.
 ### Modified Capabilities
 
 - `youtube-summaries`: an overload is retried briefly inside the run — the pacing requirement, since a video may cost more than one request; the 429 requirement, since a 429 no longer always ends the run at once; and the halting requirement, which gains the codes that name the plan.
+- `collection-monitoring`: the row of `itgraph_youtube_summaries_halted` names the codes that halt, as the series' help does.
 
 ## Impact
 
-- **Code**: `yt/summaries.py` — the retry around a video's request, and the code in a 429's message; `yt/summaries_pass.py` — the videos this run has asked for, counted apart from its requests; `config.py` — three settings and the halting default; their tests in `tests/test_yt_summaries_client.py`, `tests/test_yt_summaries_pass.py` and `tests/test_config.py`.
+- **Code**: `yt/summaries.py` — the retry around a video's request, and the code in a 429's message; `yt/summaries_pass.py` — the videos this run has asked for, counted apart from its requests; `config.py` — three settings and the halting default; `cli.py` and `metrics/series.py` — the help and the comment that say what halts; their tests in `tests/test_yt_summaries_client.py`, `tests/test_yt_summaries_pass.py` and `tests/test_config.py`.
 - **Documents**: `src/itgraph/README.md`, `deploy/runbook.md`.
 - **Untouched**: the schema, the role — the three settings are the image's, as the gap and the half-hour are — the series, both collectors, the raw layer, the subtitles pass, the embedding job and the bot.
 - **Time**: at most a minute more on a video, and only on the one that ends the run: the first overload that outlasts the retries ends it, so the minute cannot accumulate over a run.

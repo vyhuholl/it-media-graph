@@ -30,6 +30,11 @@ __all__ = ["ProxyType", "Settings", "settings"]
 DEFAULT_BACKUP_DIR = Path.home() / "itgraph-backups"
 
 
+def _codes(value: str) -> frozenset[str]:
+    """A setting's codes, comma-separated, without the blanks around them."""
+    return frozenset(code.strip() for code in value.split(",") if code.strip())
+
+
 class ProxyType(StrEnum):
     """The proxy protocols the collector speaks.
 
@@ -883,10 +888,25 @@ class Settings(BaseSettings):
     # `Retry-After` names a later moment. With an hourly schedule, thirty
     # minutes skips one run.
     youtube_summaries_retry_minutes: int = Field(default=30, ge=1)
+    # The provider's error codes, comma-separated, that name an overload —
+    # a moment, which a short wait mends where a cap is not. Of a video such
+    # an answer is asked again inside the run, before the run ends as any
+    # 429 ends it.
+    youtube_summaries_overload_codes: str = "1305"
+    # How many times an overload is asked again: at most a minute with
+    # three pauses of twenty seconds.
+    youtube_summaries_overload_retries: int = Field(default=3, ge=0)
+    # The pause before each asking-again. A `Retry-After` that is later, and
+    # no later than all the pauses together, is waited instead; a longer one
+    # ends the run at once. Under a second is no pause.
+    youtube_summaries_overload_seconds: float = Field(default=20.0, ge=1.0)
     # The provider's error codes, comma-separated, that mean waiting will
-    # not mend it — no balance, an account flagged — so the run halts until
-    # `--resume` instead.
-    youtube_summaries_halting_codes: str = "1113,1313"
+    # not mend it: 1113 no balance, 1309 a coding plan expired, 1311 a plan
+    # without the model, 1313 an account flagged, 1314 an enterprise package
+    # expired, 1315 a key for enterprise coding only. The run halts until
+    # `--resume`. Read before the overload codes, so a code in both lists
+    # halts.
+    youtube_summaries_halting_codes: str = "1113,1309,1311,1313,1314,1315"
     # Summaries of videos past the poll loop's horizon, off until the role
     # switches it on: the videos the loop still tracks come first.
     youtube_summaries_backfill_enabled: bool = False
@@ -1678,11 +1698,12 @@ class Settings(BaseSettings):
     @property
     def summaries_halting_codes(self) -> frozenset[str]:
         """The codes that halt the pass, as the provider spells them."""
-        return frozenset(
-            code.strip()
-            for code in self.youtube_summaries_halting_codes.split(",")
-            if code.strip()
-        )
+        return _codes(self.youtube_summaries_halting_codes)
+
+    @property
+    def summaries_overload_codes(self) -> frozenset[str]:
+        """The codes that name an overload, as the provider spells them."""
+        return _codes(self.youtube_summaries_overload_codes)
 
     @model_validator(mode="after")
     def _the_summaries_extra_leaves_the_request_alone(self) -> Self:

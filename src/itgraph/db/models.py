@@ -671,8 +671,8 @@ class YtSummaryRunOutcome(enum.StrEnum):
     ``rate_limited`` is the provider's 429: the run waits until the
     moment it recorded, and no later run asks before it. ``halted`` is a
     key the provider refuses, a forbidden one, or a code that names the
-    account: the newest run that ended so and was not resumed keeps every
-    later run from making a request.
+    account, its plan or its key: the newest run that ended so and was
+    not resumed keeps every later run from making a request.
     """
 
     COMPLETE = "complete"

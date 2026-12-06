@@ -98,7 +98,10 @@ def configure(monkeypatch: pytest.MonkeyPatch) -> Settings:
         ("youtube_summaries_monthly_tokens", 0),
         ("youtube_summaries_gap_seconds", 1.0),
         ("youtube_summaries_retry_minutes", 30),
-        ("youtube_summaries_halting_codes", "1113,1313"),
+        ("youtube_summaries_overload_codes", "1305"),
+        ("youtube_summaries_overload_retries", 3),
+        ("youtube_summaries_overload_seconds", 20.0),
+        ("youtube_summaries_halting_codes", "1113,1309,1311,1313,1314,1315"),
         ("youtube_summaries_backfill_enabled", False),
         ("youtube_watch_horizon_days", 29.0),
     ):

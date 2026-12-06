@@ -335,6 +335,49 @@ async def test_what_the_day_has_left_bounds_a_run(
     assert (second.requests, second.note) == (0, "the day's ceiling is spent")
 
 
+class AnotherRun(Pace):
+    """A pace under which another run asks for its videos the first time
+    this one sleeps between two of its own."""
+
+    def __init__(self, database: Database, videos: list[str]) -> None:
+        super().__init__()
+        self.database = database
+        self.videos = videos
+        self.asked = False
+
+    async def sleep(self, seconds: float) -> None:
+        await super().sleep(seconds)
+        if not self.asked:
+            self.asked = True
+            async with self.database.session() as session:
+                await ask_for(session, self.videos, at=self.now)
+
+
+async def test_the_day_s_ceiling_is_read_again_before_every_video(
+    database: Database,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Room for three in the day: the run asks for two, and while it waits
+    before the third another run — one by hand, say — asks for one more.
+    The day is spent, and the third is not asked for."""
+    monkeypatch.setattr(settings, "youtube_summaries_daily_videos", 3)
+    monkeypatch.setattr(
+        settings, "youtube_summaries_monthly_tokens", 1_000_000
+    )
+    videos = await _videos(database, 1, 2, 3, 4, 5)
+    pace = AnotherRun(database, videos[3:4])
+    provider.answers = [answered()]
+
+    summary_ = await _run(database, pace)
+
+    assert _asked(provider) == videos[:2]
+    assert (summary_.outcome, summary_.summarized) == (COMPLETE, 2)
+    assert summary_.note == "the day's ceiling is spent"
+    async with database.session() as session:
+        assert await asked_in_last_day(session, now=NOW) == 3
+
+
 async def test_a_run_by_hand_is_bounded_by_its_limit_alone(
     database: Database, provider: Provider, pace: Pace
 ) -> None:
@@ -498,6 +541,67 @@ async def test_a_retry_after_shorter_than_the_wait_changes_nothing(
     assert summary_.wait_until == NOW + 30 * MINUTE
 
 
+# --- an overload -----------------------------------------------------------
+
+
+async def test_an_overload_that_clears_costs_one_pause_and_the_run_reads_on(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    videos = await _videos(database, 1, 2)
+    provider.answers = [
+        refused(429, "1305"),
+        answered("Summary 1."),
+        answered("Summary 2."),
+    ]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.summarized) == (COMPLETE, 2)
+    assert (summary_.requests, summary_.tokens) == (3, 2 * TOKENS)
+    assert _asked(provider) == videos[:1] * 2 + videos[1:]
+    # The pause before the asking-again, and the gap before the next video.
+    assert pace.slept == [20.0, 1.0]
+    first = await summary(database, videos[0])
+    assert first is not None and first.text == "Summary 1."
+
+
+async def test_an_overload_that_stays_ends_the_run_rate_limited(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    videos = await _videos(database, 1, 2)
+    provider.answers = [refused(429, "1305")]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.requests, summary_.summarized) == (
+        RATE_LIMITED,
+        4,
+        0,
+    )
+    assert pace.slept == [20.0, 20.0, 20.0]
+    run = await _the_run(database)
+    assert (run.outcome, run.wait_until, run.requests) == (
+        RATE_LIMITED,
+        NOW + 30 * MINUTE,
+        4,
+    )
+    assert run.error is not None
+    assert videos[0] in run.error and "code 1305" in run.error
+    # Still due, as after any 429: no failure and no refusal, and only the
+    # moment it was asked for — one video against the day's ceiling,
+    # whatever the tries.
+    assert await summary(database, videos[0]) is None
+    read = await record(database, videos[0])
+    assert read is not None
+    assert (read.failures, read.refused_at, read.last_attempt_at) == (
+        0,
+        None,
+        NOW,
+    )
+    async with database.session() as session:
+        assert await asked_in_last_day(session, now=NOW) == 1
+
+
 # --- a halt ----------------------------------------------------------------
 
 
@@ -507,6 +611,7 @@ async def test_a_retry_after_shorter_than_the_wait_changes_nothing(
         refused(401),
         refused(403),
         refused(429, "1313"),
+        refused(429, "1311"),
         refused(429, 1113),
     ],
 )
