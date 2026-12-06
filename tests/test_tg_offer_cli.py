@@ -41,6 +41,10 @@ SEEDS = (1000000001, 1000000002, 1000000003)
 RISING = tuple(2000000001 + n for n in range(7))
 NOW = datetime.now(UTC).replace(microsecond=0)
 TODAY = NOW.astimezone(ZoneInfo("Europe/Moscow")).date()
+# Every run reasons from NOW, by `--now`: reading the clock as it runs, the
+# command is a day ahead of TODAY in a suite that crosses Moscow midnight
+# between importing this module and running the test.
+OFFER = ["tg", "offer", "--now", NOW.isoformat()]
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +140,7 @@ async def _days(url: str) -> list[date]:
 def test_the_head_is_offered_and_named_nowhere(database_url: str) -> None:
     asyncio.run(_arrange(database_url))
 
-    result = runner.invoke(app, ["tg", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     offers = asyncio.run(_offers(database_url))
@@ -154,7 +158,7 @@ def test_the_head_is_offered_and_named_nowhere(database_url: str) -> None:
 
 def test_the_overflow_is_offered_the_next_day(database_url: str) -> None:
     asyncio.run(_arrange(database_url))
-    runner.invoke(app, ["tg", "offer"])
+    runner.invoke(app, OFFER)
 
     tomorrow = (NOW + timedelta(days=1)).isoformat()
     result = runner.invoke(app, ["tg", "offer", "--now", tomorrow])
@@ -167,9 +171,9 @@ def test_the_overflow_is_offered_the_next_day(database_url: str) -> None:
 
 def test_a_day_is_selected_once(database_url: str) -> None:
     asyncio.run(_arrange(database_url))
-    runner.invoke(app, ["tg", "offer"])
+    runner.invoke(app, OFFER)
 
-    result = runner.invoke(app, ["tg", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     assert f"{TODAY} has its selection; nothing written" in result.output
@@ -179,7 +183,7 @@ def test_a_day_is_selected_once(database_url: str) -> None:
 def test_an_empty_day_is_recorded(database_url: str) -> None:
     asyncio.run(_arrange(database_url, rising=0))
 
-    result = runner.invoke(app, ["tg", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     assert asyncio.run(_days(database_url)) == [TODAY]
@@ -191,7 +195,7 @@ def test_a_preview_names_the_offers_and_writes_nothing(
 ) -> None:
     asyncio.run(_arrange(database_url))
 
-    result = runner.invoke(app, ["tg", "offer", "--preview"])
+    result = runner.invoke(app, [*OFFER, "--preview"])
 
     assert result.exit_code == 0, result.output
     assert "(preview, nothing written)" in result.output
@@ -209,7 +213,7 @@ def test_it_runs_while_the_loop_holds_the_lease(
     lease = SessionLease("watch", url=database_url, session_path=session_file)
     loop.run_until_complete(lease.acquire())
     try:
-        result = runner.invoke(app, ["tg", "offer"])
+        result = runner.invoke(app, OFFER)
     finally:
         loop.run_until_complete(lease.release())
         loop.close()

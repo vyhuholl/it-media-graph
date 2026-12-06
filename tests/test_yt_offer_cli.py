@@ -47,6 +47,10 @@ NOW = datetime.now(UTC)
 TODAY = NOW.astimezone(ZoneInfo("Europe/Moscow")).date()
 TARGET = 90
 runner = CliRunner()
+# Every run reasons from NOW, by `--now`: reading the clock as it runs, the
+# command is a day ahead of TODAY in a suite that crosses Moscow midnight
+# between importing this module and running the test.
+OFFER = ["yt", "offer", "--now", NOW.isoformat()]
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +167,7 @@ def test_the_day_s_selection_with_records_and_counts_only(
 ) -> None:
     asyncio.run(_arrange(database_url))
 
-    result = runner.invoke(app, ["yt", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     offers = asyncio.run(_offers(database_url))
@@ -182,9 +186,9 @@ def test_the_day_s_selection_with_records_and_counts_only(
 
 def test_a_day_is_selected_once(database_url: str) -> None:
     asyncio.run(_arrange(database_url))
-    runner.invoke(app, ["yt", "offer"])
+    runner.invoke(app, OFFER)
 
-    result = runner.invoke(app, ["yt", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     assert f"{TODAY} has its selection; nothing written" in result.output
@@ -192,7 +196,7 @@ def test_a_day_is_selected_once(database_url: str) -> None:
 
 
 def test_an_empty_day_is_recorded(database_url: str) -> None:
-    result = runner.invoke(app, ["yt", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     assert asyncio.run(_days(database_url)) == [str(TODAY)]
@@ -204,7 +208,7 @@ def test_a_preview_names_the_offers_by_id_and_writes_nothing(
 ) -> None:
     asyncio.run(_arrange(database_url))
 
-    result = runner.invoke(app, ["yt", "offer", "--preview"])
+    result = runner.invoke(app, [*OFFER, "--preview"])
 
     assert result.exit_code == 0, result.output
     assert "(preview, nothing written)" in result.output
@@ -217,7 +221,7 @@ def test_a_preview_names_the_offers_by_id_and_writes_nothing(
 
 def test_an_offered_channel_is_not_offered_again(database_url: str) -> None:
     asyncio.run(_arrange(database_url))
-    runner.invoke(app, ["yt", "offer"])
+    runner.invoke(app, OFFER)
 
     tomorrow = (NOW + timedelta(days=1)).isoformat()
     result = runner.invoke(app, ["yt", "offer", "--now", tomorrow])
@@ -236,7 +240,7 @@ def test_the_logs_of_a_selection_name_ids_and_counts_only(
     asyncio.run(_arrange(database_url))
 
     with caplog.at_level(logging.DEBUG):
-        result = runner.invoke(app, ["yt", "offer"])
+        result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     logged = "\n".join(entry.getMessage() for entry in caplog.records)
@@ -283,7 +287,7 @@ def test_the_selection_buys_the_offered_payloads_with_the_day(
     fake = FakeYouTube(channel_resource(TARGET, title="Fake Rising <Co>"))
     _fake_api(monkeypatch, fake)
 
-    result = runner.invoke(app, ["yt", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     # One call, the day's channel whole.
@@ -310,7 +314,7 @@ def test_a_refused_buy_loses_nothing_but_the_titles(
     ] * 3
     _fake_api(monkeypatch, fake)
 
-    result = runner.invoke(app, ["yt", "offer"])
+    result = runner.invoke(app, OFFER)
 
     assert result.exit_code == 0, result.output
     assert "1 offered, 0 left for a later day" in result.output
