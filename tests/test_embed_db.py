@@ -12,14 +12,20 @@ better track, a late English track or another model chunks the video
 again, with nothing of the old chunks left; a track with nothing to say
 is recorded and not asked for again; and a run dying inside a video
 leaves nothing of it.
+
+And the ones for a video's summary: one written since the last run is
+embedded whole; one replaced is embedded again, with no vector of the
+old one left; one of another model is embedded again; and a summary
+replaced between the selection and the write is left for the next run,
+rather than given a vector of the text it replaced.
 """
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
-from embedfakes import FakeEmbeddingModel, FlakyModel
+from embedfakes import FakeEmbeddingModel, FlakyModel, vector
 
-from itgraph.db.embed import run_embed
+from itgraph.db.embed import _write_summaries, due_summaries, run_embed
 from itgraph.db.models import (
     Channel,
     ChannelStatus,
@@ -34,6 +40,7 @@ from itgraph.db.models import (
     YtSubtitleKind,
     YtSubtitleLang,
     YtVideoEmbedding,
+    YtVideoSummary,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import store_track
@@ -570,3 +577,176 @@ async def test_a_run_dying_inside_a_track_leaves_nothing_of_it(
     # From the first line: the chunk the dead run had embedded comes
     # first again.
     assert resumed.passages_seen[:2] == ["one two three four", "five six"]
+
+
+# --- a video's summary -----------------------------------------------------
+
+
+async def _summary(
+    database: Database,
+    number: int,
+    text: str,
+    *,
+    at: datetime = NOW,
+    model_key: str | None = None,
+    vec: bytes | None = None,
+) -> str:
+    """A video with a stored summary, as the pass writes one — never
+    embedded unless told — made from a track the video has."""
+    video = f"fakevideo{number:02d}"
+    async with database.session() as session:
+        session.add(
+            _video(number, _video_payload(title="A Title", description=None))
+        )
+        await session.flush()
+        session.add(
+            YtRawSubtitle(
+                video_id=video,
+                lang=ENGLISH,
+                language="en",
+                kind=YtSubtitleKind.ASR,
+                lines=[],
+                fetched_at=NOW,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtVideoSummary(
+                video_id=video,
+                lang=ENGLISH,
+                track_read_at=NOW,
+                summarizer_key="fake-summarizer",
+                text=text,
+                input_tokens=1,
+                output_tokens=1,
+                summarized_at=at,
+                vec=vec,
+                model_key=model_key,
+            )
+        )
+    return video
+
+
+async def _vector(
+    database: Database, video: str
+) -> tuple[bytes | None, str | None, datetime | None]:
+    """A summary's vector, the model that made it and the moment, as stored."""
+    async with database.session() as session:
+        row = await session.get(YtVideoSummary, video)
+        assert row is not None
+        return row.vec, row.model_key, row.embedded_at
+
+
+async def test_a_summary_written_since_the_last_run_is_embedded_whole(
+    database: Database,
+) -> None:
+    video = await _summary(database, 1, "An invented summary.")
+    model = FakeEmbeddingModel(passages={"An invented summary.": vector(1.0)})
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    assert "An invented summary." in model.passages_seen
+    vec, made_by, at = await _vector(database, video)
+    assert vec == vector(1.0)
+    assert (made_by, at is not None) == (MODEL_KEY, True)
+
+    # The next run leaves it alone.
+    again = FakeEmbeddingModel()
+    summary = await run_embed(database, again)
+
+    assert summary.summaries == 0
+    assert "An invented summary." not in again.passages_seen
+    assert await _vector(database, video) == (vec, made_by, at)
+
+
+async def test_a_replaced_summary_is_embedded_again_and_no_vector_of_the_old_remains(
+    database: Database,
+) -> None:
+    video = await _summary(database, 1, "The old one.")
+    await run_embed(
+        database, FakeEmbeddingModel(passages={"The old one.": vector(1.0)})
+    )
+
+    # Summarized again: the new text in place of the old, and the vector
+    # cleared with the old — as the pass writes it.
+    async with database.session() as session:
+        row = await session.get(YtVideoSummary, video)
+        assert row is not None
+        row.text, row.summarized_at = "The new one.", LATER
+        row.vec, row.model_key, row.embedded_at = None, None, None
+    model = FakeEmbeddingModel(passages={"The new one.": vector(0.0, 1.0)})
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    assert "The new one." in model.passages_seen
+    assert "The old one." not in model.passages_seen
+    assert await _vector(database, video) == (
+        vector(0.0, 1.0),
+        MODEL_KEY,
+        (await _vector(database, video))[2],
+    )
+
+
+async def test_a_summary_of_another_model_is_embedded_again(
+    database: Database,
+) -> None:
+    video = await _summary(
+        database,
+        1,
+        "An invented summary.",
+        model_key=OTHER_MODEL,
+        vec=vector(5.0),
+    )
+    model = FakeEmbeddingModel(passages={"An invented summary.": vector(1.0)})
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    assert (await _vector(database, video))[:2] == (vector(1.0), MODEL_KEY)
+
+
+async def test_a_vector_is_written_onto_the_summary_read_and_onto_no_other(
+    database: Database,
+) -> None:
+    """A summary replaced between the selection and the write keeps its
+    vector absent: a vector of the text it replaced would never be
+    found again, the model's name being right."""
+    video = await _summary(database, 1, "The old one.")
+    model = FakeEmbeddingModel(passages={"The old one.": vector(1.0)})
+    async with database.session() as session:
+        due = await due_summaries(session, MODEL_KEY, 64)
+        assert [row.text for row in due] == ["The old one."]
+        row = await session.get(YtVideoSummary, video)
+        assert row is not None
+        row.text, row.summarized_at = "The new one.", LATER
+        row.vec, row.model_key = None, None
+        await session.flush()
+        await _write_summaries(
+            session, due, model.embed_passages([due[0].text]), MODEL_KEY
+        )
+        await session.commit()
+
+    assert await _vector(database, video) == (None, None, None)
+
+    # And the next run embeds it as it is now.
+    summary = await run_embed(
+        database,
+        FakeEmbeddingModel(passages={"The new one.": vector(0.0, 1.0)}),
+    )
+
+    assert summary.summaries == 1
+    assert (await _vector(database, video))[0] == vector(0.0, 1.0)
+
+
+async def test_the_line_counts_the_summaries(database: Database) -> None:
+    await _summary(database, 1, "An invented summary.")
+
+    summary = await run_embed(database, FakeEmbeddingModel())
+
+    assert summary.line() == (
+        # The video's track has no text: it takes a row and no chunk.
+        "embedded 0 Telegram and 1 YouTube texts, 1 summaries, and chunked "
+        "1 subtitle tracks into 0 chunks (multilingual-e5-small-o4)"
+    )

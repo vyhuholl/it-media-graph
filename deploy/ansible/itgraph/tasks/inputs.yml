@@ -136,18 +136,37 @@
     - itgraph_yt_proxy_outbound
   no_log: false
 
-# The one API project's quota and its data, and production's store: neither belongs
-# where nothing is collected, and a value pasted into the wrong vault is how they get there.
-- name: Assert an environment that does not collect holds no YouTube key and sends nothing off-site
+# The one API project's quota and its data, production's store and the summaries'
+# provider — the first party other than Telegram and YouTube to receive what was
+# collected: none belongs where nothing is collected, and a value pasted into the
+# wrong vault is how they get there. A restored copy is such an environment, and
+# this is what keeps it from reaching any of them.
+- name: >-
+    Assert an environment that does not collect holds no YouTube key, no summaries
+    key and sends nothing off-site
   ansible.builtin.assert:
     that:
       - itgraph_yt_api_key | length == 0
+      - itgraph_yt_summaries_api_key | length == 0
       - itgraph_backup_offsite == 'none'
     fail_msg: >-
-      This environment does not collect, so itgraph_yt_api_key must be empty and
-      itgraph_backup_offsite must be none.
+      This environment does not collect, so itgraph_yt_api_key must be empty,
+      itgraph_yt_summaries_api_key must be empty and itgraph_backup_offsite must be none.
     quiet: true
   when: not (itgraph_tg_collection | bool)
+  no_log: false
+
+# Every summaries request carries the key and what was collected, so it leaves
+# over TLS and nothing else; an address that carries a query is another secret
+# in another place.
+- name: Assert the summaries' address is HTTPS and carries no query
+  ansible.builtin.assert:
+    that: itgraph_yt_summaries_base_url is match('^https://[^/ ?#]+(/[^?# ]*)?$')
+    fail_msg: >-
+      itgraph_yt_summaries_base_url must be an HTTPS address with no query: every
+      summaries request carries the key and what was collected.
+    quiet: true
+  when: itgraph_yt_summaries_api_key | length > 0
   no_log: false
 
 - name: Assert the off-site settings are whole

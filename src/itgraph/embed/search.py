@@ -2,7 +2,7 @@
 
 The query is embedded with the configured model, and the vectors of
 every kind asked for — Telegram posts; YouTube titles with descriptions;
-YouTube subtitle chunks — are scored by cosine: numpy over the whole
+YouTube video summaries; YouTube subtitle chunks — are scored by cosine: numpy over the whole
 corpus, brute force, well under a second of arithmetic at a million
 rows. Vectors of a different ``model_key`` are not ranked: they are not
 in the query's space, and the job's next run re-embeds them anyway.
@@ -12,10 +12,11 @@ by primary key, each filling its place and dropped, and what a result
 line prints is read after the ranking, for the rows that rank: the
 fields of every row at once were what grew with the corpus.
 
-A video is one candidate — by its title and description, or by the best
-of its chunks — so that one long video cannot fill a list with its
-moments. A hit by a chunk carries the chunk's time in the video and
-links to the video at it. Both sources together rank by one cosine, as
+A video is one candidate — by the best of its title and description,
+its summary and its chunks — so that one long video cannot fill a list
+with its moments. A hit by a chunk carries the chunk's time in the video
+and links to the video at it; one by its title or its summary is listed
+with the title, and links to the video. Both sources together rank by one cosine, as
 either does alone.
 """
 
@@ -144,6 +145,25 @@ _CHUNKS = _Kind(
 )
 
 
+# A video's summary ranks under the model its row names, beside its
+# vector. Its key is the title's — the video alone — so its line prints
+# the title and a link without a time.
+_SUMMARIES = _Kind(
+    count=(
+        "SELECT count(*) FROM yt_video_summaries WHERE model_key = :model_key"
+    ),
+    rows="""
+        SELECT video_id, vec
+          FROM yt_video_summaries
+         WHERE model_key = :model_key
+           AND (video_id) > (:after_0)
+         ORDER BY video_id
+         LIMIT :block
+    """,
+    first=FIRST_VIDEO,
+)
+
+
 @dataclass(frozen=True)
 class _Scored:
     """One kind's rows as scored, in the order they were read: by key."""
@@ -157,8 +177,8 @@ class _Candidate:
     """A row that ranks: its score, its platform and its key.
 
     A YouTube candidate's key is the video alone when it was found by
-    its title and description, and the video with the chunk's number
-    when by a chunk.
+    its title and description or by its summary, and the video with the
+    chunk's number when by a chunk.
     """
 
     score: float
@@ -285,12 +305,14 @@ def _best_chunks(scored: _Scored, top: int) -> list[_Candidate]:
 
 
 def _youtube(
-    titles: list[_Candidate], chunks: list[_Candidate]
+    titles: list[_Candidate],
+    summaries: list[_Candidate],
+    chunks: list[_Candidate],
 ) -> list[_Candidate]:
-    """A video one candidate: by its title and description, or by its
-    best chunk where that ranks higher."""
-    by_video = {candidate.key[0]: candidate for candidate in titles}
-    for candidate in chunks:
+    """A video one candidate: by whichever of its title and description,
+    its summary and its best chunk ranks highest."""
+    by_video: dict[int | str, _Candidate] = {}
+    for candidate in [*titles, *summaries, *chunks]:
         video = candidate.key[0]
         if video not in by_video or candidate.score > by_video[video].score:
             by_video[video] = candidate
@@ -483,10 +505,15 @@ async def search(
                 YOUTUBE,
                 top,
             )
+            summaries = _best(
+                await _scored(session, _SUMMARIES, vector, model_key),
+                YOUTUBE,
+                top,
+            )
             chunks = _best_chunks(
                 await _scored(session, _CHUNKS, vector, model_key), top
             )
-            youtube = _youtube(titles, chunks)
+            youtube = _youtube(titles, summaries, chunks)
         # Both lists are best first; the stable sort keeps Telegram ahead
         # of YouTube at a tie.
         candidates = sorted(

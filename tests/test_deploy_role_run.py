@@ -28,6 +28,7 @@ SECRETS = (
     "itgraph_reader_postgres_password",
     "itgraph_tg_proxy_password",
     "itgraph_yt_api_key",
+    "itgraph_yt_summaries_api_key",
     "itgraph_b2_application_key",
 )
 
@@ -171,6 +172,7 @@ def test_a_real_second_outbound_is_refused_where_collection_is_off(
     "extra",
     [
         {"itgraph_yt_api_key": "fakeYoutubeKeyGivenByMistake"},
+        {"itgraph_yt_summaries_api_key": "fakeSummariesKeyGivenByMistake"},
         {
             "itgraph_backup_offsite": "b2",
             "itgraph_b2_key_id": "fake-key-id",
@@ -185,9 +187,13 @@ def test_a_key_or_a_store_is_refused_where_collection_is_off(
     run = run_role(tmp_path, "main", inputs="b", extra=extra)
 
     assert run.failed
+    # The three inputs are named, and no value of them printed.
     assert "itgraph_yt_api_key must be empty" in run.output
+    assert "itgraph_yt_summaries_api_key must be empty" in run.output
+    assert "itgraph_backup_offsite must be none" in run.output
     assert run.calls == []
     assert "fakeYoutubeKeyGivenByMistake" not in run.output
+    assert "fakeSummariesKeyGivenByMistake" not in run.output
     assert "fake-application-key" not in run.output
 
 
@@ -197,6 +203,9 @@ def test_a_key_or_a_store_is_refused_where_collection_is_off(
         "itgraph_tg_collection",
         # Empty is how the reader is left out, so leaving it out is refused.
         "itgraph_reader_postgres_password",
+        # And how a summaries pass is left out: an inventory that forgets the
+        # key fails, rather than a production that silently runs without one.
+        "itgraph_yt_summaries_api_key",
     ],
 )
 def test_a_missing_input_is_refused_by_name(tmp_path: Path, name: str) -> None:
@@ -214,6 +223,44 @@ def test_a_missing_input_is_refused_by_name(tmp_path: Path, name: str) -> None:
     assert run.failed
     assert name in run.output
     assert run.calls == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://provider.invalid/v1",
+        "https://provider.invalid/v1?key=fakeKeyInTheAddress",
+        "provider.invalid/v1",
+    ],
+)
+def test_an_address_that_is_not_https_is_refused_before_anything_changes(
+    tmp_path: Path, address: str
+) -> None:
+    """Every summaries request carries the key and what was collected."""
+    run = run_role(
+        tmp_path,
+        "inputs",
+        extra={
+            "itgraph_yt_summaries_api_key": "fakeSummariesKeyForTheAddress",
+            "itgraph_yt_summaries_base_url": address,
+        },
+    )
+
+    assert run.failed
+    assert (
+        "itgraph_yt_summaries_base_url must be an HTTPS address" in run.output
+    )
+    assert run.calls == []
+    assert "fakeSummariesKeyForTheAddress" not in run.output
+
+
+def test_an_address_is_not_asked_of_an_environment_without_a_key(
+    tmp_path: Path,
+) -> None:
+    """No key, no request: the address is nobody's to refuse."""
+    run = run_role(tmp_path, "inputs", inputs="b")
+
+    assert not run.failed
 
 
 # Every public variable whose name took its platform's mark, with the name that

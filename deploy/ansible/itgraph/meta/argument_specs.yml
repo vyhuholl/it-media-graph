@@ -136,6 +136,36 @@ argument_specs:
         required: true
         no_log: true
         description: The YouTube key; empty means no YouTube job and no key in any pod.
+      itgraph_yt_summaries_api_key:
+        type: str
+        required: true
+        no_log: true
+        description: >-
+          The summaries' provider key; empty means no summaries job, no Secret of its own and no console variant.
+      itgraph_yt_summaries_base_url:
+        type: str
+        description: The summaries' provider address, OpenAI-compatible and over HTTPS.
+      itgraph_yt_summaries_model:
+        type: str
+        description: The model a video's subtitles are sent to, as the provider names it.
+      itgraph_yt_summaries_request_extra:
+        type: dict
+        description: Added to every summaries request's body, for a switch of the provider's own.
+      itgraph_yt_summaries_daily_videos:
+        type: int
+        description: Videos a day the summaries pass may ask for, whatever came of them; 0, the default, asks for none.
+      itgraph_yt_summaries_run_videos:
+        type: int
+        description: Videos one run of the summaries pass may ask for, whatever the day has left.
+      itgraph_yt_summaries_monthly_tokens:
+        type: int
+        description: What the summaries pass may spend in thirty days, in tokens; 0, the default, asks for none.
+      itgraph_yt_summaries_backfill_enabled:
+        type: bool
+        description: Whether videos past the poll loop's horizon are summarized too.
+      itgraph_yt_summaries_schedule:
+        type: str
+        description: When the summaries pass runs, in itgraph_timezone.
       itgraph_backup_offsite:
         type: str
         required: true

@@ -1006,3 +1006,128 @@ def test_the_subtitles_workload_loads_with_a_proxy_and_no_telegram(
     assert settings.proxy_host == "proxy.invalid"
     assert settings.proxy_password is not None
     assert settings.youtube_subtitles_daily_videos == 0
+
+
+# --- video summaries -------------------------------------------------------
+
+
+def test_the_summaries_settings_and_their_defaults(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """Only the pass reads the key, so settings load without it."""
+    settings = build()
+
+    assert settings.youtube_summaries_api_key is None
+    assert (
+        settings.youtube_summaries_base_url == "https://api.z.ai/api/paas/v4"
+    )
+    assert settings.youtube_summaries_model == "glm-4.7-flash"
+    assert settings.youtube_summaries_request_extra == {}
+    assert settings.youtube_summaries_max_words == 120
+    assert settings.youtube_summaries_max_chars == 600_000
+    assert settings.youtube_summaries_run_videos == 150
+    # Nothing is asked until the operator says how much.
+    assert settings.youtube_summaries_daily_videos == 0
+    assert settings.youtube_summaries_monthly_tokens == 0
+    assert settings.youtube_summaries_gap_seconds == 1.0
+    assert settings.youtube_summaries_retry_minutes == 30
+    assert settings.summaries_halting_codes == frozenset({"1113", "1313"})
+    assert settings.youtube_summaries_backfill_enabled is False
+
+
+def test_a_blank_summaries_key_is_no_key(env: pytest.MonkeyPatch) -> None:
+    env.setenv("YOUTUBE_SUMMARIES_API_KEY", "")
+
+    assert build().youtube_summaries_api_key is None
+
+
+def test_the_summaries_key_is_not_printed(env: pytest.MonkeyPatch) -> None:
+    env.setenv("YOUTUBE_SUMMARIES_API_KEY", "fake-summaries-key")
+
+    settings = build()
+
+    assert settings.youtube_summaries_api_key is not None
+    assert "fake-summaries-key" not in repr(settings)
+
+
+def test_another_summaries_provider_is_read_from_the_environment(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """The provider is three inputs: another one is a change of inputs."""
+    env.setenv("YOUTUBE_SUMMARIES_API_KEY", "fake-summaries-key")
+    env.setenv("YOUTUBE_SUMMARIES_BASE_URL", "https://provider.invalid/v1/")
+    env.setenv("YOUTUBE_SUMMARIES_MODEL", "fake-model")
+
+    settings = build()
+
+    assert settings.youtube_summaries_base_url == "https://provider.invalid/v1"
+    assert settings.youtube_summaries_model == "fake-model"
+
+
+def test_the_summaries_request_extra_is_a_json_object(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv(
+        "YOUTUBE_SUMMARIES_REQUEST_EXTRA",
+        '{"thinking": {"type": "disabled"}}',
+    )
+
+    settings = build()
+
+    assert settings.youtube_summaries_request_extra == {
+        "thinking": {"type": "disabled"}
+    }
+
+
+@pytest.mark.parametrize("value", ["[1]", '"text"', "42"])
+def test_a_summaries_request_extra_that_is_no_object_is_refused(
+    env: pytest.MonkeyPatch, value: str
+) -> None:
+    env.setenv("YOUTUBE_SUMMARIES_REQUEST_EXTRA", value)
+    with pytest.raises(
+        ValidationError, match="youtube_summaries_request_extra"
+    ):
+        build()
+
+
+def test_the_summaries_halting_codes_are_read_from_a_list(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_SUMMARIES_HALTING_CODES", " 1113, 1313 ,,")
+
+    assert build().summaries_halting_codes == frozenset({"1113", "1313"})
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("YOUTUBE_SUMMARIES_BASE_URL", ""),
+        ("YOUTUBE_SUMMARIES_BASE_URL", "http://provider.invalid/v1"),
+        ("YOUTUBE_SUMMARIES_MODEL", ""),
+        ("YOUTUBE_SUMMARIES_MAX_WORDS", "0"),
+        ("YOUTUBE_SUMMARIES_MAX_CHARS", "0"),
+        ("YOUTUBE_SUMMARIES_RUN_VIDEOS", "-1"),
+        ("YOUTUBE_SUMMARIES_DAILY_VIDEOS", "-1"),
+        ("YOUTUBE_SUMMARIES_MONTHLY_TOKENS", "-1"),
+        ("YOUTUBE_SUMMARIES_GAP_SECONDS", "0.5"),
+        ("YOUTUBE_SUMMARIES_RETRY_MINUTES", "0"),
+    ],
+)
+def test_a_summaries_setting_out_of_its_bound_is_refused(
+    env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    env.setenv(name, value)
+    with pytest.raises(ValidationError, match=name.lower()):
+        build()
+
+
+@pytest.mark.parametrize("name", ["model", "messages"])
+def test_a_summaries_extra_body_that_names_the_request_is_refused(
+    env: pytest.MonkeyPatch, name: str
+) -> None:
+    """The model is what a summary is recorded under: the pass sets it."""
+    env.setenv("YOUTUBE_SUMMARIES_REQUEST_EXTRA", f'{{"{name}": "fake"}}')
+    with pytest.raises(
+        ValidationError, match="youtube_summaries_request_extra"
+    ):
+        build()

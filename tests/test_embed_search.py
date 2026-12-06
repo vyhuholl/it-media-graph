@@ -7,7 +7,10 @@ none, a database with nothing embedded is a clean emptiness, not an
 error — and, for subtitles: a video found by a chunk of them is listed
 once, with the chunk's time and a link to the video there; a video
 found by both its vectors is listed once, by the better; a source
-asked for alone lists its platform alone.
+asked for alone lists its platform alone — and, for summaries: a video
+found by its summary alone is listed with its title and no time; found
+by all three of its vectors, once, by the best; a summary of another
+model is not ranked.
 """
 
 from datetime import UTC, datetime
@@ -35,6 +38,7 @@ from itgraph.db.models import (
     YtSubtitleKind,
     YtSubtitleLang,
     YtVideoEmbedding,
+    YtVideoSummary,
 )
 from itgraph.db.session import Database
 from itgraph.embed.search import TELEGRAM, YOUTUBE, Source, search
@@ -442,3 +446,190 @@ async def test_an_hour_of_a_fragment_prints_as_one(database: Database) -> None:
     hit = {_video_of(found.link): found for found in hits}["fakevideo03"]
     assert hit.at == "1:02:03"
     assert hit.link.endswith("&t=3723s")
+
+
+async def _seed_summaries(database: Database) -> None:
+    """Four videos with summaries, beside `_seed`'s two and the
+    fragments' four:
+
+    - 7, found by its summary alone: no embedding of its title and
+      description, none of its track's chunks, a summary aligned with the
+      query;
+    - 8, found three times, the chunk the best of them: its title and
+      description leaning, its summary sideways, one chunk aligned;
+    - 9, whose summary alone was embedded, under a model that is no
+      longer the configured one;
+    - 10, found three times, the summary the best of them: its title and
+      description sideways, a chunk leaning, the summary aligned.
+    """
+    aligned, leaning, sideways = (
+        vector(1.0),
+        vector(0.6, 0.8),
+        vector(0.0, 1.0),
+    )
+    async with database.session() as session:
+        session.add_all(
+            [
+                _video(7, title="The Video Found By Its Summary"),
+                _video(8, title="The Video Found Three Times By Its Chunk"),
+                _video(9, title="The Video Summarized Under The Old Model"),
+                _video(10, title="The Video Found Three Times By Its Summary"),
+            ]
+        )
+        await session.flush()
+        for number in (7, 8, 9, 10):
+            session.add(
+                YtRawSubtitle(
+                    video_id=f"fakevideo{number:02d}",
+                    lang=YtSubtitleLang.EN,
+                    language="en",
+                    kind=YtSubtitleKind.ASR,
+                    lines=LINES,
+                    fetched_at=NOW,
+                )
+            )
+        await session.flush()
+        for number, (text, vec, model) in {
+            7: ("An invented summary.", aligned, THE_MODEL),
+            8: ("Another invented summary.", sideways, THE_MODEL),
+            9: ("A third invented summary.", aligned, "the-old-model"),
+            10: ("A fourth invented summary.", aligned, THE_MODEL),
+        }.items():
+            session.add(
+                YtVideoSummary(
+                    video_id=f"fakevideo{number:02d}",
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    summarizer_key="fake-summarizer",
+                    text=text,
+                    input_tokens=1,
+                    output_tokens=1,
+                    summarized_at=NOW,
+                    vec=vec,
+                    model_key=model,
+                )
+            )
+        await session.flush()
+        for number in (8, 10):
+            video_id = f"fakevideo{number:02d}"
+            session.add(
+                YtSubtitleEmbedding(
+                    video_id=video_id,
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    model_key=THE_MODEL,
+                )
+            )
+        await session.flush()
+        for number, (first, second) in {
+            8: (sideways, aligned),
+            10: (leaning, sideways),
+        }.items():
+            video_id = f"fakevideo{number:02d}"
+            session.add_all(
+                [
+                    YtSubtitleChunkEmbedding(
+                        video_id=video_id,
+                        chunk_no=1,
+                        first_line=0,
+                        last_line=1,
+                        vec=first,
+                    ),
+                    YtSubtitleChunkEmbedding(
+                        video_id=video_id,
+                        chunk_no=2,
+                        first_line=2,
+                        last_line=3,
+                        vec=second,
+                    ),
+                ]
+            )
+        session.add_all(
+            [
+                YtVideoEmbedding(
+                    video_id="fakevideo08",
+                    model_key=THE_MODEL,
+                    content_hash="e" * 64,
+                    vec=leaning,
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideo10",
+                    model_key=THE_MODEL,
+                    content_hash="f" * 64,
+                    vec=sideways,
+                ),
+            ]
+        )
+
+
+async def _youtube_hits(database: Database) -> dict[str, object]:
+    from itgraph.embed.search import Hit
+
+    hits = await search(
+        database, _model(), "what the query is about", source=Source.YT
+    )
+    listed: dict[str, Hit] = {_video_of(hit.link): hit for hit in hits}
+    return listed
+
+
+async def test_a_video_found_by_its_summary_alone_is_listed_with_its_title(
+    database: Database,
+) -> None:
+    """No embedding of its title and description and no track: listed
+    once, with the title where a text goes and a link without a time."""
+    await _seed(database)
+    await _seed_summaries(database)
+
+    listed = await _youtube_hits(database)
+
+    hit = listed["fakevideo07"]
+    assert hit.platform == YOUTUBE
+    assert hit.at is None
+    assert hit.link == "https://www.youtube.com/watch?v=fakevideo07"
+    assert hit.body_head == "The Video Found By Its Summary"
+    assert hit.channel == "Fake YouTube Channel"
+    assert hit.date == "2026-11-19"
+    assert hit.score == pytest.approx(1.0, abs=1e-3)
+
+
+async def test_a_video_found_three_times_is_listed_once_by_the_best_of_them(
+    database: Database,
+) -> None:
+    await _seed(database)
+    await _seed_fragments(database)
+    await _seed_summaries(database)
+
+    listed = await _youtube_hits(database)
+
+    # Every video once: the two with titles, three of the fragments, and
+    # these three — not the one whose summary is of another model.
+    assert len(listed) == len(listed.keys()) == 8
+    assert set(listed) == {
+        "fakevideo01",
+        "fakevideo02",
+        "fakevideo03",
+        "fakevideo04",
+        "fakevideo05",
+        "fakevideo07",
+        "fakevideo08",
+        "fakevideo10",
+    }
+    # Of video 8 the chunk ranks highest: listed by it, with its time.
+    assert listed["fakevideo08"].at == "12:34"
+    # Of video 10 the summary does: listed with the title and no time.
+    best = listed["fakevideo10"]
+    assert best.at is None
+    assert best.body_head == "The Video Found Three Times By Its Summary"
+    assert best.link == "https://www.youtube.com/watch?v=fakevideo10"
+    assert best.score == pytest.approx(1.0, abs=1e-3)
+
+
+async def test_a_summary_under_another_model_is_not_ranked(
+    database: Database,
+) -> None:
+    """Aligned with the query, and not among the hits: the summary's row
+    names a model the query was not embedded with."""
+    await _seed(database)
+    await _seed_summaries(database)
+
+    assert "fakevideo09" not in await _youtube_hits(database)

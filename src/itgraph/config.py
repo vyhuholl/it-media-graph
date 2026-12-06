@@ -7,7 +7,7 @@ import shutil
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from pydantic import (
     AwareDatetime,
@@ -840,6 +840,57 @@ class Settings(BaseSettings):
     # role switches it on: the first days' readings are read first.
     youtube_subtitles_backfill_enabled: bool = False
 
+    # --- video summaries (`summarize-youtube-subtitles`) -----------------
+    #
+    # A video's track, with its title and description, goes to a chat model
+    # over an OpenAI-compatible API, and the answer is stored as the video's
+    # summary. The provider is three settings — the address, the key and the
+    # model — so another one is a change of inputs and not of code. Only
+    # this pass reads the key: settings load without it, and the pass
+    # refuses without it, before any request.
+    youtube_summaries_api_key: SecretStr | None = None
+    # Over TLS only: the request carries the key and what was collected.
+    # A blank address is refused rather than swapped for the default
+    # provider's, which would carry another provider's key to it.
+    youtube_summaries_base_url: str = Field(
+        default="https://api.z.ai/api/paas/v4", min_length=1
+    )
+    youtube_summaries_model: str = Field(default="glm-4.7-flash", min_length=1)
+    # A JSON object added to every request's body, for a switch of the
+    # provider's own. The role's default turns the default provider's
+    # thinking off: reasoning is output tokens — time at a concurrency of
+    # one, money on a paid model — that the summary does not use.
+    youtube_summaries_request_extra: dict[str, Any] = Field(
+        default_factory=dict
+    )
+    # What a stored summary may be: the words the request asks for, and the
+    # characters a track may have to be sent at all. The model's 200K
+    # tokens at three characters a token, the densest measured for Russian;
+    # 13 of 6,576 tracks were past it on 2026-12-06.
+    youtube_summaries_max_words: int = Field(default=120, ge=1)
+    youtube_summaries_max_chars: int = Field(default=600_000, ge=1)
+    # What one run may ask for, what a day may, and what thirty days may
+    # spend in tokens. One video is about ten seconds at a concurrency of
+    # one, so a run of 150 is about 25 minutes, inside its deadline. The
+    # day's and the month's are the role's to set, and both are zero by
+    # default: nothing is asked until the operator says how much.
+    youtube_summaries_run_videos: int = Field(default=150, ge=0)
+    youtube_summaries_daily_videos: int = Field(default=0, ge=0)
+    youtube_summaries_monthly_tokens: int = Field(default=0, ge=0)
+    # The wait between the end of one request and the start of the next.
+    youtube_summaries_gap_seconds: float = Field(default=1.0, ge=1.0)
+    # How long a run ended by the provider's 429 is waited out, unless its
+    # `Retry-After` names a later moment. With an hourly schedule, thirty
+    # minutes skips one run.
+    youtube_summaries_retry_minutes: int = Field(default=30, ge=1)
+    # The provider's error codes, comma-separated, that mean waiting will
+    # not mend it — no balance, an account flagged — so the run halts until
+    # `--resume` instead.
+    youtube_summaries_halting_codes: str = "1113,1313"
+    # Summaries of videos past the poll loop's horizon, off until the role
+    # switches it on: the videos the loop still tracks come first.
+    youtube_summaries_backfill_enabled: bool = False
+
     # --- YouTube scoring ---------------------------------------------
     #
     # YouTube's own, apart from Telegram's: views accrue over days rather
@@ -1098,6 +1149,7 @@ class Settings(BaseSettings):
         "telegram_api_id",
         "telegram_api_hash",
         "youtube_api_key",
+        "youtube_summaries_api_key",
         "postgres_container",
         "alert_chat_id",
         "telegram_alert_topic",
@@ -1599,10 +1651,57 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "youtube_baseline_recent_min_videos "
-                f"({self.youtube_baseline_recent_min_videos}) is above "
+                f"({self.youtube_baseline_recent_min_videos}) is not above "
                 "youtube_baseline_recent_videos "
                 f"({self.youtube_baseline_recent_videos}): no channel could "
                 "take a reference of its own"
+            )
+        return self
+
+    @field_validator("youtube_summaries_base_url", mode="after")
+    @classmethod
+    def _the_summaries_address_is_encrypted(cls, value: str) -> str:
+        """Refuse an address that is not HTTPS.
+
+        The request carries the key and what was collected; any other
+        scheme sends both in clear. A trailing slash is dropped, since
+        the client joins the path on with one of its own.
+        """
+        value = value.rstrip("/")
+        if not value.startswith("https://"):
+            raise ValueError(
+                "youtube_summaries_base_url must start with https://: the "
+                "request carries the key and what was collected"
+            )
+        return value
+
+    @property
+    def summaries_halting_codes(self) -> frozenset[str]:
+        """The codes that halt the pass, as the provider spells them."""
+        return frozenset(
+            code.strip()
+            for code in self.youtube_summaries_halting_codes.split(",")
+            if code.strip()
+        )
+
+    @model_validator(mode="after")
+    def _the_summaries_extra_leaves_the_request_alone(self) -> Self:
+        """Refuse an extra body that names the model or the messages.
+
+        Both are the pass's own: the model's name is what a summary is
+        recorded under, and the messages are what ask for a summary. An
+        extra body that replaced either would make the record lie.
+        """
+        taken = {
+            "model",
+            "messages",
+        } & self.youtube_summaries_request_extra.keys()
+        if taken:
+            raise ValueError(
+                "youtube_summaries_request_extra names "
+                f"{', '.join(sorted(taken))}: the model and the messages "
+                "are the pass's own, and are set by youtube_summaries_model "
+                "and by the pass"
             )
         return self
 

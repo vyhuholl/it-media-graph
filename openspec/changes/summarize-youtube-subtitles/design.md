@@ -91,7 +91,7 @@ yt_summary_runs                          one row a run
   started_at indexed
 ```
 
-**Why the vector is on the summary's row.** A summary is one text that changes only by being replaced, whole, in one write — so that write clears the vector in the same transaction, and the embedding job selects the rows whose vector is missing or of another model. No hash, as a title needs because a refresh may change it; no table of its own. The two models on one row are named apart: `summarizer_key` wrote the text, `model_key` embedded it — the name every embedding table gives the model of its vector.
+**Why the vector is on the summary's row.** A summary is one text that changes only by being replaced, whole, in one write — so that write clears the vector in the same transaction, and the embedding job selects the rows whose vector is missing or of another model. No hash, as a title needs because a refresh may change it; no table of its own. The vector is written onto the row by the moment the summary was written — `summarized_at`, which every replacement moves — so a summary replaced between the job's selection and its write is left for the next run, never given a vector of the text it replaced. The two models on one row are named apart: `summarizer_key` wrote the text, `model_key` embedded it — the name every embedding table gives the model of its vector.
 
 **Why a read row names the track and the model.** A failure made against one track says nothing about the next, nor about another model's chances. The selection joins on the three, so a row of another track or model counts as no row and nothing has to be reset when a track is replaced.
 
@@ -109,7 +109,7 @@ Rejected: shortest first, which buys the most videos for a quota counted in toke
 
 ### 6. The ceilings — **not covered by the requirements**
 
-`youtube_summaries_run_videos`, 150: about ten seconds a video at a concurrency of one — my estimate, not a measurement — so about 25 minutes, inside the Job's 55. `youtube_summaries_daily_videos` and `youtube_summaries_monthly_tokens`, both 0: nothing is asked until the operator sets both, and each is read afresh before every video. A run by hand with `--limit` ignores the day's ceiling, as the subtitles' does, and not the month's budget. A video counts as asked when a request was made for it, whatever came of it, and once; a track too long to send is not asked for and does not count.
+`youtube_summaries_run_videos`, 150: about ten seconds a video at a concurrency of one — my estimate, not a measurement — so about 25 minutes, inside the Job's 55. `youtube_summaries_daily_videos` and `youtube_summaries_monthly_tokens`, both 0: nothing is asked until the operator sets both, and each is read afresh before every video. A run by hand with `--limit` ignores both, and what it asks for counts towards both, as the subtitles' ignores the day's: its limit alone bounds it. The budget's default of 0 would otherwise ask nothing by hand for ever, and the pilot is run under ceilings still at zero. A video counts as asked when a request was made for it, whatever came of it, and once; a track too long to send is not asked for and does not count.
 
 At 2,400 videos a day the stock is about 28 days; at 1,000, about 67. Both are the operator's to choose, and the free tier's unpublished limits to allow.
 
@@ -118,12 +118,15 @@ At 2,400 videos a day the stock is about 28 days; at 1,000, about 67. Both are t
 | The answer | The run | The video |
 |---|---|---|
 | 200, an answer that can be stored | reads on | its summary stored, and its read row left with neither a failure nor a refusal |
-| 429, none of the halting codes | ends `rate_limited`; `wait_until` is the later of 30 minutes and `Retry-After` | untouched: still due, nothing marked |
-| 401, 403, or a 429 whose error code is in `youtube_summaries_halting_codes` | ends `halted`; nothing until `--resume` | untouched |
+| 429, none of the halting codes | ends `rate_limited`; `wait_until` is the later of 30 minutes and `Retry-After` | still due: only the moment it was asked for is written, for the day's ceiling — no failure, no refusal |
+| 401, 403, or a 429 whose error code is in `youtube_summaries_halting_codes` | ends `halted`; nothing until `--resume` | the same: still due, only the moment written |
+| any other 4xx answer, and a 3xx; a 408 is the route's failure | the first as a 400 is; the second as a 5xx is | as the row it follows |
 | 400; an answer empty, cut off or over three times the limit; a track too long or with nothing to say | reads on, and the third refusal in a row ends the run `failed`, naming the three | refused, with the reason: not asked again while its track and model stay |
 | a timeout, a connection that fails, a 5xx | the first on a video ends the run `failed`; the second reads on | the first: one failure, still due, after those that never failed; the second: refused |
 
 A run that starts inside the wait asks for nothing and is recorded as the last one was, with the same `wait_until`: the series then says the pass is waiting, not that it completed.
+
+**The statuses the spec does not name — not covered by the requirements.** A 4xx that is not 401, 403 or 429, and a 3xx left unfollowed, are a request this provider will not take, as a 400 is: refused, and three in a row end the run — a wrong address or a wrong model's name is mended by the inputs and costs three videos, which `--retry` brings back. A 408 is the provider's own timeout: the route's failure. A 2xx that is not an answer — not JSON, no choice, no text — is an answer that cannot be stored.
 
 **Why a 429 is waited out and not halted.** The subtitles pass halts on one because YouTube's 429 is a verdict on an exit that is one of a kind. A provider's 429 is how it says a cap is reached: it names no fault, and under a free tier it will come every day that the cap is below the stock. Halted is for what waiting cannot mend — the key refused, the account flagged (`1313`), the balance spent (`1113`), which is what the two default halting codes are.
 

@@ -260,7 +260,7 @@ The pass SHALL count the input and the output tokens every answer names, and SHA
 
 ### Requirement: A 429 Ends The Run And Is Waited Out
 
-The first answer that is a 429 and carries none of the halting codes SHALL end the run at once. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it. Nothing SHALL be retried in that run, and no other key, model or address tried in its place.
+The first answer that is a 429 and carries none of the halting codes SHALL end the run at once. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. Nothing SHALL be retried in that run, and no other key, model or address tried in its place.
 
 #### Scenario: The third video of a run
 
@@ -426,11 +426,11 @@ Every run SHALL be recorded once, at its end: when it started and ended, how it 
 
 ### Requirement: A Run By Hand Is Bounded And Reports
 
-`itgraph yt summarize --limit N` SHALL ask for at most N videos whatever the day's ceiling, and no more than the monthly budget allows. The command SHALL print one line of what the run did and say how it ended.
+`itgraph yt summarize --limit N` SHALL ask for at most N videos whatever the day's ceiling and the month's budget; what it asks for SHALL count towards both. The command SHALL print one line of what the run did and say how it ended.
 
-#### Scenario: Under a ceiling of zero
+#### Scenario: Under both ceilings at zero
 
-- **GIVEN** the daily ceiling at 0, videos due and `--limit 3`
+- **GIVEN** the daily ceiling and the monthly budget at 0, videos due and `--limit 3`
 - **WHEN** the command is run
 - **THEN** at most three videos are asked for
 - **AND** the line says how many were summarized and how the run ended

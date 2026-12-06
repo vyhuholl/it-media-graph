@@ -1,7 +1,7 @@
 # text-embeddings Specification
 
 ## Purpose
-Semantic vectors over the texts the project already collects — Telegram post texts, YouTube titles with descriptions, and the subtitles of a video as chunks — so a text can be found by what it is about, and the semantic clustering can read the same vectors.
+Semantic vectors over the texts the project already collects — Telegram post texts, YouTube titles with descriptions, a video's summary of its subtitles, and the subtitles of a video as chunks — so a text can be found by what it is about, and the semantic clustering can read the same vectors.
 
 ## Requirements
 

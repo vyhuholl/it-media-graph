@@ -30,6 +30,13 @@
 #   scripts/on-host.sh --subtitles yt subtitles --limit 3
 #   scripts/on-host.sh --subtitles yt subtitles --resume
 #
+# `--summaries` reaches the summaries' provider and the database, and holds that
+# provider's key and no Telegram credential: for the pilot's run by hand, a
+# resume after a halt, or a video asked for again:
+#
+#   scripts/on-host.sh --summaries yt summarize --limit 3
+#   scripts/on-host.sh --summaries yt summarize --resume
+#
 # Each command gets a Job of its own, made from what the deploy left in the
 # namespace, so it runs the deployed image and two commands cannot collide. The
 # Job is deleted when the command ends. A machine that goes away leaves it to
@@ -64,7 +71,7 @@ set -euo pipefail
 NAMESPACE=${ITGRAPH_NAMESPACE:-itgraph}
 
 usage() {
-	echo "usage: $0 [--session | --subtitles | --backups] [--detach] <itgraph arguments>   e.g. $0 yt channels" >&2
+	echo "usage: $0 [--session | --subtitles | --summaries | --backups] [--detach] <itgraph arguments>   e.g. $0 yt channels" >&2
 	echo "       $0 embed" >&2
 	echo "       $0 --loop stop|start" >&2
 }
@@ -141,6 +148,7 @@ else
 		case "${1-}" in
 		--session) VARIANT=session; shift ;;
 		--subtitles) VARIANT=subtitles; shift ;;
+		--summaries) VARIANT=summaries; shift ;;
 		--backups) VARIANT=backups; shift ;;
 		--detach) DETACH=true; shift ;;
 		*) break ;;

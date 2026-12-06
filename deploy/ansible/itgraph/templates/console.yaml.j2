@@ -8,7 +8,12 @@
     The `subtitles` variant reaches the subtitles' proxy and the database and holds
     no Telegram credential: a first run of the subtitles pass by hand, a resume after
     a halt, or a video skipped reach what the schedule's pod reaches and no more.
-    It exists only where a YouTube key is configured, as that proxy does. -#}
+    It exists only where a YouTube key is configured, as that proxy does.
+
+    The `summaries` variant reaches the summaries' provider and the database, and
+    holds that provider's key and no Telegram credential: the pilot's run by hand
+    reaches what the schedule's pod reaches and no more. It exists only where a
+    summaries key is configured. -#}
 {%- set variants = {
       'plain': {
         'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_internet),
@@ -35,7 +40,14 @@
         'mounts': [],
         'volumes': [],
       },
-    } if __itgraph_has_yt | bool else {}) -%}
+    } if __itgraph_has_yt | bool else {}) | combine({
+      'summaries': {
+        'labels': __itgraph_may_reach_database | combine(__itgraph_may_reach_internet),
+        'env': [__itgraph_from_config, __itgraph_from_database, __itgraph_from_summaries],
+        'mounts': [],
+        'volumes': [],
+      },
+    } if __itgraph_has_summaries | bool else {}) -%}
 apiVersion: v1
 kind: ConfigMap
 metadata:

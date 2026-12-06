@@ -296,6 +296,10 @@ SCHEDULES = {
     # hour, and 150 videos at four requests every three seconds and a half are
     # about 35 minutes.
     "itgraph-yt-subtitles": ("7 * * * *", 1800, 3300),
+    # The summaries pass, hourly at twenty-seven past; a missed run starts
+    # the same hour, and 150 videos at about ten seconds each are about 25
+    # minutes.
+    "itgraph-yt-summaries": ("27 * * * *", 1800, 3300),
 }
 
 
@@ -416,6 +420,7 @@ SECRET_KEYS = {
     "PROXY_PASSWORD",
     "B2_APPLICATION_KEY",
     "YOUTUBE_API_KEY",
+    "YOUTUBE_SUMMARIES_API_KEY",
 }
 
 
@@ -439,6 +444,8 @@ SECRET_KEYS = {
         ("CronJob", "itgraph-yt-backfill", {"YOUTUBE_API_KEY"}),
         # The subtitles pass holds the password of its own proxy.
         ("CronJob", "itgraph-yt-subtitles", {"PROXY_PASSWORD"}),
+        # The summaries pass holds its provider's key.
+        ("CronJob", "itgraph-yt-summaries", {"YOUTUBE_SUMMARIES_API_KEY"}),
         (
             "Deployment",
             "itgraph-watch",
@@ -714,12 +721,16 @@ REACH = {
     # The subtitles pass: YouTube's site through the subtitles' proxy, and
     # never the Data API's way.
     "itgraph-yt-subtitles": {"itgraph/database", "itgraph/youtube"},
+    # The summaries pass: its provider over the internet, from the host's
+    # own address and through neither proxy.
+    "itgraph-yt-summaries": {"itgraph/database", "itgraph/internet"},
     "itgraph-proxy": {"itgraph/internet"},
     "itgraph-proxy-youtube": {"itgraph/internet"},
     "itgraph-postgres": set(),
     "console-plain": {"itgraph/database", "itgraph/internet"},
     "console-session": {"itgraph/database", "itgraph/telegram"},
     "console-subtitles": {"itgraph/database", "itgraph/youtube"},
+    "console-summaries": {"itgraph/database", "itgraph/internet"},
     "console-backups": {"itgraph/database"},
 }
 
@@ -1052,7 +1063,13 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
 ) -> None:
     objects = everything(rendered["a"])
     jobs = console_jobs(objects)
-    assert set(jobs) == {"plain", "session", "subtitles", "backups"}
+    assert set(jobs) == {
+        "plain",
+        "session",
+        "subtitles",
+        "summaries",
+        "backups",
+    }
     for job in jobs.values():
         assert job["metadata"]["generateName"] == "itgraph-console-"
         assert job["metadata"]["labels"]["itgraph/console"] == "true"
@@ -1068,6 +1085,7 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
     assert mounted("plain") == {"tmp"}
     assert mounted("session") == {"tmp", "session"}
     assert mounted("subtitles") == {"tmp"}
+    assert mounted("summaries") == {"tmp"}
     assert mounted("backups") == {"tmp", "backups"}
 
     [plain] = jobs["plain"]["spec"]["template"]["spec"]["containers"]
@@ -1079,6 +1097,15 @@ def test_the_console_holds_no_secret_and_mounts_the_session_on_request(
     [subtitles] = jobs["subtitles"]["spec"]["template"]["spec"]["containers"]
     assert "PROXY_PASSWORD" in keys_read(objects, subtitles)
     assert "TELEGRAM_API_HASH" not in keys_read(objects, subtitles)
+    # The summaries' variant holds the provider's settings and no Telegram
+    # credential: what the schedule's pod holds, and nothing more.
+    [summaries] = jobs["summaries"]["spec"]["template"]["spec"]["containers"]
+    assert "YOUTUBE_SUMMARIES_API_KEY" in keys_read(objects, summaries)
+    assert "TELEGRAM_API_HASH" not in keys_read(objects, summaries)
+    [job] = named(objects, "CronJob", "itgraph-yt-summaries")["spec"][
+        "jobTemplate"
+    ]["spec"]["template"]["spec"]["containers"]
+    assert keys_read(objects, summaries) == keys_read(objects, job)
 
 
 def test_the_console_holds_the_search_and_the_whole_corpus(
@@ -1361,6 +1388,120 @@ def test_the_subtitles_settings_reach_the_pods_and_restart_nothing(
         assert annotation(moved, name) == annotation(rendered["a"], name), name
 
 
+def test_the_summaries_job_holds_its_provider_s_settings_and_nothing_else(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """The database's URL, the key and the provider's settings — and no
+    Telegram credential, no password of either proxy and no YouTube key."""
+    objects = everything(rendered["a"])
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    held = named(objects, "Secret", "itgraph-yt-summaries")["stringData"]
+    assert held == {
+        "YOUTUBE_SUMMARIES_API_KEY": inputs["itgraph_yt_summaries_api_key"],
+        "YOUTUBE_SUMMARIES_BASE_URL": "https://api.z.ai/api/paas/v4",
+        "YOUTUBE_SUMMARIES_MODEL": "glm-4.7-flash",
+        # The default provider's thinking, off: a JSON object in the Secret.
+        "YOUTUBE_SUMMARIES_REQUEST_EXTRA": '{"thinking": {"type": "disabled"}}',
+    }
+    job = named(objects, "CronJob", "itgraph-yt-summaries")["spec"][
+        "jobTemplate"
+    ]["spec"]["template"]
+    assert job["metadata"]["labels"] == {
+        "app": "itgraph-yt-summaries",
+        "itgraph/database": "true",
+        "itgraph/internet": "true",
+    }
+    [container] = job["spec"]["containers"]
+    assert container["args"] == ["yt", "summarize"]
+    assert container["envFrom"] == [
+        {"configMapRef": {"name": "itgraph-config"}},
+        {"secretRef": {"name": "itgraph-database"}},
+        {"secretRef": {"name": "itgraph-yt-summaries"}},
+    ]
+    keys = keys_read(objects, container)
+    assert (
+        not {
+            "TELEGRAM_API_ID",
+            "TELEGRAM_API_HASH",
+            "TELEGRAM_BOT_TOKEN",
+            "PROXY_PASSWORD",
+            "YOUTUBE_API_KEY",
+        }
+        & keys
+    )
+
+
+def test_the_summaries_settings_reach_the_pods_and_restart_nothing(
+    rendered: dict[str, dict[str, Objects]], tmp_path: Path
+) -> None:
+    def settings(streams: dict[str, Objects]) -> tuple[str, ...]:
+        config = named(everything(streams), "ConfigMap", "itgraph-config")[
+            "data"
+        ]
+        return (
+            config["YOUTUBE_SUMMARIES_DAILY_VIDEOS"],
+            config["YOUTUBE_SUMMARIES_RUN_VIDEOS"],
+            config["YOUTUBE_SUMMARIES_MONTHLY_TOKENS"],
+            config["YOUTUBE_SUMMARIES_BACKFILL_ENABLED"],
+        )
+
+    # Nothing is asked until the operator says how much a day.
+    assert settings(rendered["a"]) == ("0", "150", "0", "false")
+
+    def template(streams: dict[str, Objects], name: str) -> Any:
+        return named(everything(streams), "Deployment", name)["spec"][
+            "template"
+        ]
+
+    # A new key, new settings for the provider, a moved ceiling and the
+    # backfill switched on: a Job reads them each time it starts, and no
+    # long-running workload does.
+    moved = render_set(
+        "a",
+        tmp_path / "summaries-moved",
+        extra={
+            "itgraph_yt_summaries_api_key": "fakeOtherSummariesKeySetA",
+            "itgraph_yt_summaries_base_url": "https://provider.invalid/v1",
+            "itgraph_yt_summaries_model": "another-model",
+            "itgraph_yt_summaries_request_extra": {},
+            "itgraph_yt_summaries_daily_videos": 500,
+            "itgraph_yt_summaries_run_videos": 100,
+            "itgraph_yt_summaries_monthly_tokens": 50_000_000,
+            "itgraph_yt_summaries_backfill_enabled": True,
+        },
+    )
+    assert settings(moved) == ("500", "100", "50000000", "true")
+    held = named(everything(moved), "Secret", "itgraph-yt-summaries")[
+        "stringData"
+    ]
+    assert held["YOUTUBE_SUMMARIES_API_KEY"] == "fakeOtherSummariesKeySetA"
+    assert held["YOUTUBE_SUMMARIES_BASE_URL"] == "https://provider.invalid/v1"
+    assert held["YOUTUBE_SUMMARIES_MODEL"] == "another-model"
+    assert held["YOUTUBE_SUMMARIES_REQUEST_EXTRA"] == "{}"
+    for name in ("itgraph-watch", "itgraph-bot", "itgraph-metrics"):
+        assert template(moved, name) == template(rendered["a"], name), name
+
+
+def test_without_a_summaries_key_there_is_no_job_no_secret_and_no_variant(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """Set B collects nothing and holds no summaries key: both the job and
+    the Secret that would hold it are retired by name, and no pod holds it."""
+    objects = everything(rendered["b"])
+    assert "itgraph-yt-summaries" not in {
+        job["metadata"]["name"] for job in of(objects, "CronJob")
+    }
+    assert "itgraph-yt-summaries" not in {
+        secret["metadata"]["name"] for secret in of(objects, "Secret")
+    }
+    assert set(console_jobs(objects)) == {"plain", "session", "backups"}
+    for _, _, spec in pods(objects):
+        for container in containers(spec):
+            assert "YOUTUBE_SUMMARIES_API_KEY" not in keys_read(
+                objects, container
+            )
+
+
 def test_a_new_config_for_the_subtitles_exit_restarts_that_proxy_alone(
     rendered: dict[str, dict[str, Objects]], tmp_path: Path
 ) -> None:
@@ -1462,6 +1603,12 @@ def test_neither_label_is_carried_by_the_other_s_workloads(
         elif name in ("itgraph-yt-subtitles", "console-subtitles"):
             assert "itgraph/telegram" not in labels
             assert "itgraph/internet" not in labels
+    # The summaries pass leaves by neither proxy: only the label that lets a
+    # pod reach the internet is its own, and no proxy's.
+    for name, labels, _ in pods(everything(rendered["a"])):
+        if name in ("itgraph-yt-summaries", "console-summaries"):
+            assert "itgraph/telegram" not in labels
+            assert "itgraph/youtube" not in labels
 
 
 def test_without_a_key_the_console_has_no_subtitles_variant(

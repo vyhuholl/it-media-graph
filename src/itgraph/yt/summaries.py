@@ -1,0 +1,399 @@
+"""A video's subtitles summarized by a chat model reached over an API.
+
+The first workload to send what was collected to a party other than
+Telegram and YouTube: a video's title, its description and the lines of
+its track, in clear, over TLS, from the host's own address and through
+neither proxy. Nothing a person wrote into the database is read for a
+request, and nothing of the operator's.
+
+The provider is three settings — the address, the key and the model —
+spoken to as an OpenAI-compatible chat completion with a bearer key, so
+another provider is a change of inputs and not of code. One JSON object
+of settings is added to the body, for a switch of the provider's own.
+The instruction's wording lives here, and is what the pilot calibrates.
+
+What an answer is, is read from its status and its body. A 429 is how a
+provider says a cap is reached: it ends the run, which waits. A 401, a
+403 or a code that names the account is what waiting cannot mend: the
+pass halts until a person resumes it. A request the provider will not
+take, and an answer that cannot be stored, refuse the video. A timeout,
+a connection that fails and an answer of 5xx are the route's, and are
+counted against the video. The key is replaced in every message that
+leaves here, so that it reaches a run's error and a log line as a mark.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+
+from itgraph.config import Settings, settings
+from itgraph.db.models import YtSubtitleLang
+
+__all__ = [
+    "ERROR_CHARS",
+    "TEMPERATURE",
+    "TIMEOUT_SECONDS",
+    "TOKENS_A_WORD",
+    "TOO_LONG",
+    "Answer",
+    "Clock",
+    "Failure",
+    "Halt",
+    "NoKey",
+    "RateLimited",
+    "Refusal",
+    "RefusedInRow",
+    "Spent",
+    "SummariesError",
+    "Video",
+    "ask",
+    "body",
+    "client",
+    "messages",
+    "transcript",
+]
+
+Clock = Callable[[], datetime]
+
+# So that one track gives much the same summary twice.
+TEMPERATURE = 0.2
+# Russian spends near two tokens a word; four leaves the sentence in hand
+# room to end where the limit is reached.
+TOKENS_A_WORD = 4
+# An answer this many times past the word limit is not the summary that was
+# asked for — a list, the track restated — and is not stored.
+TOO_LONG = 3
+# The longest track sent is about 200,000 tokens in, and the answer 480 out,
+# at a concurrency of one: minutes, and for most tracks seconds.
+TIMEOUT_SECONDS = 600.0
+# How much of what the provider said is kept with an error.
+ERROR_CHARS = 200
+
+LANGUAGES = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
+
+INSTRUCTION = (
+    "You are given a video's title, its description and the lines of its "
+    "subtitles, in order. Write what the video is about: its subject and its "
+    "conclusion, naming things as the text names them. Write three to five "
+    "connected sentences in {language}, of at most {words} words. Prose "
+    "only: no list, no heading, no greeting, no restating of the title, and "
+    "no verdict on the video. Answer with the summary alone."
+)
+
+# Where an OpenAI-compatible provider answers a chat completion, joined on
+# the address the settings name.
+PATH = "/chat/completions"
+
+
+class SummariesError(Exception):
+    """What a request to the provider ended with, or why none was made."""
+
+
+class NoKey(SummariesError):
+    """No key is configured, so nothing can be asked of a provider.
+
+    Raised before any request and before any run is recorded: a workload
+    that was not handed the key cannot reach the provider by accident.
+    """
+
+
+class RateLimited(SummariesError):
+    """The provider's 429: a cap is reached, which waiting mends.
+
+    ``retry_after`` is the moment its ``Retry-After`` names, where the
+    answer carries one.
+    """
+
+    def __init__(
+        self, message: str, retry_after: datetime | None = None
+    ) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class Halt(SummariesError):
+    """What ends the asking until a person resumes it.
+
+    A key the provider refuses, a forbidden one, or a 429 whose code names
+    the account. The pass records the run as halted, and no later run
+    makes a request until ``itgraph yt summarize --resume``.
+    """
+
+
+class Refusal(SummariesError):
+    """A request the provider will not take, or an answer that cannot be
+    stored.
+
+    Either would come again for the same text, so the video is recorded
+    as refused and is not asked for again while its track and the model
+    stay.
+    """
+
+    def __init__(self, reason: str, *, asked: bool = True) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        # Whether a request was made before the refusal. A track too long,
+        # or with nothing to say, is refused without one — and so is no
+        # request for the day's ceiling to count.
+        self.asked = asked
+
+
+class Failure(SummariesError):
+    """Not the provider's answer, and not the pass's own.
+
+    A connection that cannot be made, a timeout, or an answer of 5xx. The
+    first on a video ends the run failed and leaves the video due; from
+    the second the video is refused and the run reads on.
+    """
+
+
+class RefusedInRow(Failure):
+    """Videos in a row that were refused, each after a request was made
+    or without one.
+
+    What is refused whatever the video is the pass's own fault, in its
+    request or in what it accepts; a release mends it, and the run after
+    a release needs nobody to resume it.
+    """
+
+    def __init__(self, video_ids: Sequence[str], count: int) -> None:
+        super().__init__(
+            f"{count} videos in a row were refused "
+            f"({', '.join(video_ids)}): what is refused whatever the video "
+            "is the request or the answer the pass has wrong"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Video:
+    """What is sent of a video: its title, its description and its track.
+
+    ``lines`` are the track's as stored, timings and all. Only their text
+    leaves, in order, one a line — and nothing names the video: the
+    provider is told what a video says, not which one it is.
+    """
+
+    title: str
+    description: str
+    lang: YtSubtitleLang
+    lines: Sequence[Mapping[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """A summary as the model wrote it, and what it cost."""
+
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(slots=True)
+class Spent:
+    """What a run has spent: its requests, and the tokens its answers named."""
+
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+def transcript(lines: Sequence[Mapping[str, Any]]) -> str:
+    """The track's text: the lines that carry one, in their order."""
+    return "\n".join(
+        text for line in lines if (text := str(line.get("text") or "").strip())
+    )
+
+
+def messages(video: Video, config: Settings) -> list[dict[str, str]]:
+    """One instruction, and one message holding the title, the description
+    and the track's lines: nothing else of the database."""
+    sent = [f"Title: {video.title}"]
+    if video.description.strip():
+        sent += ["", "Description:", video.description]
+    sent += ["", "Subtitles:", transcript(video.lines)]
+    return [
+        {
+            "role": "system",
+            "content": INSTRUCTION.format(
+                language=LANGUAGES[video.lang],
+                words=config.youtube_summaries_max_words,
+            ),
+        },
+        {"role": "user", "content": "\n".join(sent)},
+    ]
+
+
+def body(video: Video, config: Settings) -> dict[str, Any]:
+    """The request's body: the model, the messages, and the rest beside."""
+    return {
+        "model": config.youtube_summaries_model,
+        "messages": messages(video, config),
+        "temperature": TEMPERATURE,
+        "max_tokens": TOKENS_A_WORD * config.youtube_summaries_max_words,
+        **config.youtube_summaries_request_extra,
+    }
+
+
+def _key(config: Settings) -> str:
+    if config.youtube_summaries_api_key is None:
+        raise NoKey(
+            "youtube_summaries_api_key is not set: no summary can be asked "
+            "of a provider"
+        )
+    return config.youtube_summaries_api_key.get_secret_value()
+
+
+def client(config: Settings = settings) -> httpx.AsyncClient:
+    """The client the provider is asked with, from the host's own address.
+
+    ``trust_env`` off, so that no variable of the environment names
+    another route: the request leaves by the host's address, and by no
+    proxy's. Refused without a key, before any request is made.
+    """
+    return httpx.AsyncClient(
+        base_url=config.youtube_summaries_base_url,
+        headers={"Authorization": f"Bearer {_key(config)}"},
+        timeout=TIMEOUT_SECONDS,
+        trust_env=False,
+    )
+
+
+def _kept(text: str, key: str) -> str:
+    """As much of ``text`` as is kept, without the key: a provider's message
+    may echo it.
+
+    The key is replaced before the cut, so that no cut leaves half of it.
+    """
+    return text.replace(key, "[key]")[:ERROR_CHARS]
+
+
+def _read(response: httpx.Response) -> Any:
+    """The answer as JSON, or ``None`` where it is not."""
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _error(payload: Any) -> dict[str, Any]:
+    """The error object a provider answers with, where there is one."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
+def _said(response: httpx.Response, payload: Any) -> str:
+    """What the provider said: its error's message, or the answer as it is."""
+    message = _error(payload).get("message")
+    return " ".join(
+        str(message if isinstance(message, str) else response.text).split()
+    )
+
+
+def _code(payload: Any) -> str | None:
+    """The code the provider answered with, where its error names one."""
+    code = _error(payload).get("code")
+    if isinstance(code, bool) or not isinstance(code, str | int):
+        return None
+    return str(code)
+
+
+def _count(value: Any) -> int:
+    return (
+        value if isinstance(value, int) and not isinstance(value, bool) else 0
+    )
+
+
+def _answer(payload: Any, words: int, spent: Spent) -> Answer:
+    """A 200 as a summary, or the refusal that says why it is not one.
+
+    The tokens are the run's whatever comes of the answer: they were spent.
+    """
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    input_tokens = (
+        _count(usage.get("prompt_tokens")) if isinstance(usage, dict) else 0
+    )
+    output_tokens = (
+        _count(usage.get("completion_tokens"))
+        if isinstance(usage, dict)
+        else 0
+    )
+    spent.input_tokens += input_tokens
+    spent.output_tokens += output_tokens
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    first = choices[0] if isinstance(choices, list) and choices else None
+    if not isinstance(first, dict):
+        raise Refusal("the answer holds no choice")
+    message = first.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    text = content.strip() if isinstance(content, str) else ""
+    if first.get("finish_reason") == "length":
+        raise Refusal("the answer was cut off by its limit of tokens")
+    if not text:
+        raise Refusal("the answer is empty")
+    length = len(text.split())
+    if length > TOO_LONG * words:
+        raise Refusal(
+            f"the answer is {length} words, over three times the limit "
+            f"of {words}"
+        )
+    return Answer(
+        text=text, input_tokens=input_tokens, output_tokens=output_tokens
+    )
+
+
+def _retry_after(response: httpx.Response, now: datetime) -> datetime | None:
+    """The moment a ``Retry-After`` names: a number of seconds, or a date."""
+    value = response.headers.get("Retry-After", "").strip()
+    if value.isdigit():
+        return now + timedelta(seconds=int(value))
+    try:
+        moment = parsedate_to_datetime(value)
+    except TypeError, ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def ask(
+    client: httpx.AsyncClient,
+    video: Video,
+    config: Settings,
+    spent: Spent,
+    *,
+    clock: Clock,
+) -> Answer:
+    """One request for the video, and what came of it.
+
+    The request is the run's, and so are the tokens where the answer
+    names them. Raises ``RateLimited``, ``Halt``, ``Refusal`` or
+    ``Failure`` for what the answer was.
+    """
+    key = _key(config)
+    spent.requests += 1
+    try:
+        response = await client.post(PATH, json=body(video, config))
+    except httpx.HTTPError as exc:
+        raise Failure(_kept(f"the request failed: {exc!r}", key)) from exc
+    status = response.status_code
+    payload = _read(response)
+    said = _kept(
+        f"the provider answered {status}: {_said(response, payload)}", key
+    )
+    if status == 200:
+        return _answer(payload, config.youtube_summaries_max_words, spent)
+    if status == 429:
+        code = _code(payload)
+        if code is not None and code in config.summaries_halting_codes:
+            raise Halt(f"{said} (code {code})")
+        raise RateLimited(said, retry_after=_retry_after(response, clock()))
+    if status in (401, 403):
+        raise Halt(said)
+    if status >= 500 or status == 408:
+        # The route's: a server that failed, or one that gave up waiting.
+        raise Failure(said)
+    # Any other answer is a request this provider will not take, as a 400
+    # is: a body it rejects, an address or a model it does not have.
+    raise Refusal(said)

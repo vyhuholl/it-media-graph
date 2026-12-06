@@ -130,6 +130,10 @@ __itgraph_config: >-
        'YOUTUBE_SUBTITLES_RUN_VIDEOS': itgraph_yt_subtitles_run_videos | string,
        'YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES': itgraph_yt_subtitles_monthly_gigabytes | string,
        'YOUTUBE_SUBTITLES_BACKFILL_ENABLED': itgraph_yt_subtitles_backfill_enabled | bool | string | lower,
+       'YOUTUBE_SUMMARIES_DAILY_VIDEOS': itgraph_yt_summaries_daily_videos | string,
+       'YOUTUBE_SUMMARIES_RUN_VIDEOS': itgraph_yt_summaries_run_videos | string,
+       'YOUTUBE_SUMMARIES_MONTHLY_TOKENS': itgraph_yt_summaries_monthly_tokens | string,
+       'YOUTUBE_SUMMARIES_BACKFILL_ENABLED': itgraph_yt_summaries_backfill_enabled | bool | string | lower,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {}) }}
 
 # The subtitles pass's settings, read by its Job at each run it starts. The
@@ -140,6 +144,13 @@ __itgraph_yt_subtitles_keys:
   - YOUTUBE_SUBTITLES_RUN_VIDEOS
   - YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES
   - YOUTUBE_SUBTITLES_BACKFILL_ENABLED
+
+# The summaries pass's settings, on the same footing: read by its Job alone.
+__itgraph_yt_summaries_keys:
+  - YOUTUBE_SUMMARIES_DAILY_VIDEOS
+  - YOUTUBE_SUMMARIES_RUN_VIDEOS
+  - YOUTUBE_SUMMARIES_MONTHLY_TOKENS
+  - YOUTUBE_SUMMARIES_BACKFILL_ENABLED
 
 # Each Secret's keys, read by what names it. Each workload holds only its own.
 __itgraph_secrets:
@@ -190,13 +201,25 @@ __itgraph_yt_exit_secret:
     PROXY_PORT: "1080"
     PROXY_USERNAME: itgraph
     PROXY_PASSWORD: "{{ itgraph_yt_proxy_password }}"
+# The summaries' provider — its address, its key and its model, with the extra
+# body — and nothing else. The first workload to send what was collected to a
+# party other than Telegram and YouTube, from the host's own address. Where no
+# key is configured there is no such pass, and no pod holds one.
+__itgraph_yt_summaries_secret:
+  itgraph-yt-summaries:
+    YOUTUBE_SUMMARIES_API_KEY: "{{ itgraph_yt_summaries_api_key }}"
+    YOUTUBE_SUMMARIES_BASE_URL: "{{ itgraph_yt_summaries_base_url }}"
+    YOUTUBE_SUMMARIES_MODEL: "{{ itgraph_yt_summaries_model }}"
+    YOUTUBE_SUMMARIES_REQUEST_EXTRA: "{{ itgraph_yt_summaries_request_extra | to_json }}"
 __itgraph_has_yt: "{{ itgraph_yt_api_key | length > 0 }}"
+__itgraph_has_summaries: "{{ itgraph_yt_summaries_api_key | length > 0 }}"
 __itgraph_has_offsite: "{{ itgraph_backup_offsite == 'b2' }}"
 __itgraph_all_secrets: >-
   {{ __itgraph_secrets
      | combine(__itgraph_offsite_secret if __itgraph_has_offsite | bool else {})
      | combine(__itgraph_yt_secret if __itgraph_has_yt | bool else {})
-     | combine(__itgraph_yt_exit_secret if __itgraph_has_yt | bool else {}) }}
+     | combine(__itgraph_yt_exit_secret if __itgraph_has_yt | bool else {})
+     | combine(__itgraph_yt_summaries_secret if __itgraph_has_summaries | bool else {}) }}
 
 # Each proxy: its name, the password of its SOCKS input, its one outbound, and
 # the whole configuration built from those two — exactly one outbound and no
@@ -252,6 +275,7 @@ __itgraph_from_metrics: {secretRef: {name: itgraph-metrics}}
 __itgraph_from_offsite: {secretRef: {name: itgraph-offsite}}
 __itgraph_from_yt: {secretRef: {name: itgraph-youtube}}
 __itgraph_from_yt_exit: {secretRef: {name: itgraph-youtube-exit}}
+__itgraph_from_summaries: {secretRef: {name: itgraph-yt-summaries}}
 
 __itgraph_tmp_mount: {name: tmp, mountPath: /tmp}
 __itgraph_tmp_volume: {name: tmp, emptyDir: {sizeLimit: 1Gi}}
@@ -598,9 +622,30 @@ __itgraph_yt_cronjobs_walk:
         args: [yt, backfill]
         env_from: "{{ __itgraph_yt_env }}"
         resources: "{{ __itgraph_job_resources }}"
+# The summaries pass: a video's track goes to its provider over the internet,
+# from the host's own address and through neither proxy — the label `internet`,
+# its own Secret, and no YouTube key. A provider's addresses are neither few
+# nor stable enough to name, so the label is the bot's.
+__itgraph_yt_summaries_cronjobs:
+  - name: itgraph-yt-summaries
+    schedule: "{{ itgraph_yt_summaries_schedule }}"
+    # A run missed while the host was off starts when it is back, the same hour.
+    starting_deadline: 1800
+    # Fifty-five minutes: a run of 150 videos at about ten seconds each is
+    # about 25, with room for a slower provider.
+    active_deadline: 3300
+    labels: >-
+      {{ __itgraph_may_reach_database | combine(__itgraph_may_reach_internet) }}
+    containers:
+      - name: itgraph
+        args: [yt, summarize]
+        env_from: >-
+          {{ [__itgraph_from_config, __itgraph_from_database, __itgraph_from_summaries] }}
+        resources: "{{ __itgraph_job_resources }}"
 __itgraph_cronjobs: >-
   {{ __itgraph_cronjobs_always
      + (__itgraph_yt_cronjobs if __itgraph_has_yt | bool else [])
+     + (__itgraph_yt_summaries_cronjobs if __itgraph_has_summaries | bool else [])
      + (__itgraph_yt_cronjobs_walk
         if __itgraph_has_yt | bool and itgraph_yt_backfill_enabled | bool else []) }}
 
@@ -621,7 +666,8 @@ __itgraph_retired:
   - [networkpolicy, deny-all-ingress]
 # Without a key, the subtitles' proxy goes with the pass that uses it: its
 # Deployment, its Service and the two Secrets that hold its configuration and
-# its password.
+# its password. Without a summaries key, that pass goes too: its job, and the
+# Secret that holds the key and the provider's settings.
 __itgraph_retired_yt: >-
   {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'],
        ['secret', 'itgraph-youtube'],
@@ -631,4 +677,6 @@ __itgraph_retired_yt: >-
       if not (__itgraph_has_yt | bool) else [])
      + ([['cronjob', 'itgraph-yt-backfill']]
         if not (__itgraph_has_yt | bool and itgraph_yt_backfill_enabled | bool) else [])
-     + ([['secret', 'itgraph-offsite']] if not (__itgraph_has_offsite | bool) else []) }}
+     + ([['secret', 'itgraph-offsite']] if not (__itgraph_has_offsite | bool) else [])
+     + ([['cronjob', 'itgraph-yt-summaries'], ['secret', 'itgraph-yt-summaries']]
+        if not (__itgraph_has_summaries | bool) else []) }}

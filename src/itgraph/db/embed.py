@@ -10,6 +10,14 @@ the next, and a model change re-embeds the corpus with no special mode.
 The YouTube join and its hash are stated here in SQL, so due rows are
 found without shipping every payload to Python.
 
+Summaries are a fourth. A video's summary is one text that changes only
+by being replaced, whole, in one write — and that write clears its
+vector — so the job selects the rows whose vector is missing or of
+another model. The vector is written only onto the summary that was
+read, named by its moment: one replaced between the selection and here
+is left for the next run, rather than given a vector of the text it
+replaced.
+
 Subtitles are a third selection. A video's searchable track is its
 English one where one is stored and otherwise its Russian one, worked
 out here and stored nowhere. A video is due when it has no row, or a
@@ -26,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, text
+from sqlalchemy import bindparam, delete, func, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +45,7 @@ from itgraph.db.models import (
     YtSubtitleEmbedding,
     YtSubtitleLang,
     YtVideoEmbedding,
+    YtVideoSummary,
 )
 from itgraph.db.session import Database
 from itgraph.embed.chunks import Chunk, chunk
@@ -122,6 +131,20 @@ _DUE_TRACKS = text(
 )
 
 
+# A summary whose vector is missing or was made by another model, with
+# the moment that names the text read.
+_DUE_SUMMARIES = text(
+    """
+    SELECT s.video_id AS video_id, s.text AS text,
+           s.summarized_at AS summarized_at
+      FROM yt_video_summaries s
+     WHERE s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL
+     ORDER BY s.video_id
+     LIMIT :batch
+"""
+)
+
+
 @dataclass(frozen=True)
 class DuePost:
     """A Telegram text to embed, addressed by its raw row."""
@@ -141,6 +164,15 @@ class DueVideo:
 
 
 @dataclass(frozen=True)
+class DueSummary:
+    """A video's summary to embed, with the moment that names the text."""
+
+    video_id: str
+    text: str
+    summarized_at: datetime
+
+
+@dataclass(frozen=True)
 class DueTrack:
     """A video's track its chunks are to be made from, by its two keys."""
 
@@ -154,14 +186,16 @@ class EmbedSummary:
 
     posts: int
     videos: int
+    summaries: int
     tracks: int
     chunks: int
 
     def line(self) -> str:
         return (
             f"embedded {self.posts} Telegram and {self.videos} YouTube "
-            f"texts, and chunked {self.tracks} subtitle tracks into "
-            f"{self.chunks} chunks ({MODEL_KEY})"
+            f"texts, {self.summaries} summaries, and chunked "
+            f"{self.tracks} subtitle tracks into {self.chunks} chunks "
+            f"({MODEL_KEY})"
         )
 
 
@@ -188,6 +222,24 @@ async def due_videos(
     return [
         DueVideo(
             video_id=row.video_id, body=row.body, content_hash=row.content_hash
+        )
+        for row in rows
+    ]
+
+
+async def due_summaries(
+    session: AsyncSession, model_key: str, batch: int
+) -> list[DueSummary]:
+    """Up to ``batch`` summaries due: never embedded, or embedded by
+    another model."""
+    rows = await session.execute(
+        _DUE_SUMMARIES, {"model_key": model_key, "batch": batch}
+    )
+    return [
+        DueSummary(
+            video_id=row.video_id,
+            text=row.text,
+            summarized_at=row.summarized_at,
         )
         for row in rows
     ]
@@ -268,6 +320,35 @@ async def _upsert_videos(
     await session.execute(statement)
 
 
+async def _write_summaries(
+    session: AsyncSession,
+    due: list[DueSummary],
+    vecs: list[bytes],
+    model_key: str,
+) -> None:
+    """Each vector written onto the summary that was read for it, and
+    onto no other: a summary replaced since the selection keeps its
+    vector absent, and the next run embeds it as it is now."""
+    await session.execute(
+        update(YtVideoSummary)
+        .where(YtVideoSummary.summarized_at == bindparam("_summarized_at"))
+        .values(
+            vec=bindparam("_vec"), model_key=model_key, embedded_at=func.now()
+        )
+        # The session holds no summary it need keep in step: the rows were
+        # read as plain ones, and nothing reads them back through it.
+        .execution_options(synchronize_session=None),
+        [
+            {
+                "video_id": row.video_id,
+                "_summarized_at": row.summarized_at,
+                "_vec": vec,
+            }
+            for row, vec in zip(due, vecs, strict=True)
+        ],
+    )
+
+
 def _embed_chunks(
     model: EmbeddingModel, lines: Sequence[dict[str, Any]], batch: int
 ) -> list[tuple[Chunk, bytes]]:
@@ -331,12 +412,13 @@ async def run_embed(
     """Embed everything due, one committed batch at a time.
 
     A batch is lost, not the run, when the process dies mid-loop: the
-    next run's selection skips what the last commit covered. The three
+    next run's selection skips what the last commit covered. The four
     selections interleave, so a large Telegram backfill does not hold the
     day's YouTube texts behind it, nor a long track the day's posts.
     """
     posts = 0
     videos = 0
+    summaries = 0
     tracks_done = 0
     chunks = 0
     async with database.session() as session:
@@ -353,6 +435,12 @@ async def run_embed(
                 await _upsert_videos(session, due_yt, vecs, model_key)
                 await session.commit()
                 videos += len(due_yt)
+            due_sum = await due_summaries(session, model_key, batch)
+            if due_sum:
+                vecs = model.embed_passages([row.text for row in due_sum])
+                await _write_summaries(session, due_sum, vecs, model_key)
+                await session.commit()
+                summaries += len(due_sum)
             due_subs = await due_tracks(session, model_key, tracks)
             written: list[
                 tuple[DueTrack, datetime, list[tuple[Chunk, bytes]]]
@@ -378,10 +466,11 @@ async def run_embed(
                 await session.commit()
                 tracks_done += len(written)
                 chunks += sum(len(pieces) for _, _, pieces in written)
-            if not due_tg and not due_yt and not due_subs:
+            if not due_tg and not due_yt and not due_sum and not due_subs:
                 return EmbedSummary(
                     posts=posts,
                     videos=videos,
+                    summaries=summaries,
                     tracks=tracks_done,
                     chunks=chunks,
                 )

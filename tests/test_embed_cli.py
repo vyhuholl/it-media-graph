@@ -34,6 +34,7 @@ from itgraph.db.models import (
     YtSubtitleEmbedding,
     YtSubtitleKind,
     YtSubtitleLang,
+    YtVideoSummary,
 )
 from itgraph.embed import model as embed_model
 
@@ -107,8 +108,8 @@ def test_embed_runs_the_loop_and_prints_its_line(
     assert result.exit_code == 0
     # One texted post embedded; the media-only message is not a text.
     assert result.output.strip() == (
-        "embedded 1 Telegram and 0 YouTube texts, and chunked 0 subtitle "
-        "tracks into 0 chunks (multilingual-e5-small-o4)"
+        "embedded 1 Telegram and 0 YouTube texts, 0 summaries, and chunked "
+        "0 subtitle tracks into 0 chunks (multilingual-e5-small-o4)"
     )
 
 
@@ -266,3 +267,78 @@ def test_a_missing_model_fails_with_the_loaders_sentence(
     assert result.exit_code != 0
     assert isinstance(result.exception, FileNotFoundError)
     assert str(tmp_path) in str(result.exception)
+
+
+def _seed_summary(url: str) -> None:
+    """A video found by its summary alone: no embedding of its title and
+    description, no track, a summary aligned with the query."""
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                session.add(_video())
+                await session.flush()
+                session.add(
+                    YtRawSubtitle(
+                        video_id="fakevideo01",
+                        lang=YtSubtitleLang.EN,
+                        language="en",
+                        kind=YtSubtitleKind.ASR,
+                        lines=[],
+                        fetched_at=NOW,
+                    )
+                )
+                await session.flush()
+                session.add(
+                    YtVideoSummary(
+                        video_id="fakevideo01",
+                        lang=YtSubtitleLang.EN,
+                        track_read_at=NOW,
+                        summarizer_key="fake-summarizer",
+                        text="An invented summary.",
+                        input_tokens=1,
+                        output_tokens=1,
+                        summarized_at=NOW,
+                        vec=vector(1.0),
+                        model_key="multilingual-e5-small-o4",
+                    )
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def test_search_prints_a_video_found_by_its_summary_with_its_title(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    """Found by its summary: listed with its title, and a link without a
+    time — as a video found by its title and description is."""
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_summary(cli_database)
+
+    result = runner.invoke(app, ["search", "anything"])
+
+    assert result.exit_code == 0, result.output
+    assert " youtube  " in result.output
+    assert "A Title That Says Nothing" in result.output
+    assert "https://www.youtube.com/watch?v=fakevideo01\n" in result.output
+    assert "&t=" not in result.output
+
+
+def test_the_help_says_a_video_is_found_by_its_title_its_summary_or_its_chunks() -> (
+    None
+):
+    search_help = runner.invoke(app, ["search", "--help"])
+    embed_help = runner.invoke(app, ["embed", "--help"])
+
+    # The terminal wraps the help: read it as one line.
+    said = " ".join(search_help.output.split())
+    assert search_help.exit_code == 0
+    assert "by their summary" in said
+    assert "the best of its three vectors" in said
+    assert embed_help.exit_code == 0
+    assert "A video's summary is embedded as one text" in " ".join(
+        embed_help.output.split()
+    )

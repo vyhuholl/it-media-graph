@@ -2053,13 +2053,14 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
 
     A spent quota is an ordinary thing to discover, and so is a channel
     nobody has added yet; neither deserves a traceback. Nor does a
-    subtitles pass with no route configured, which refuses before any
-    request.
+    subtitles pass with no route configured, nor a summaries pass with
+    no key: each refuses before any request.
     """
     from itgraph.db.yt_channels import YtChannelLookupError
     from itgraph.db.yt_quota import QuotaError
     from itgraph.yt.errors import YtError
     from itgraph.yt.subtitles import NoRoute
+    from itgraph.yt.summaries import NoKey
     from itgraph.yt_review import ReviewFileError, UnreadableReviewFile
 
     try:
@@ -2071,6 +2072,7 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
         ReviewFileError,
         UnreadableReviewFile,
         NoRoute,
+        NoKey,
     ) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
@@ -2386,6 +2388,189 @@ def yt_subtitles(
                 err=True,
             )
         elif summary.outcome is YtSubtitleRunOutcome.FAILED:
+            typer.secho(
+                f"failed: {summary.error}", fg=typer.colors.RED, err=True
+            )
+
+    _run_yt(run())
+
+
+@yt_app.command("summarize")
+def yt_summarize(
+    ref: Annotated[
+        str | None,
+        typer.Argument(
+            help="A YouTube link or video id: prints what is stored of it."
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help=(
+                "By hand: ask for at most this many videos, whatever the "
+                "day's ceiling and the month's budget."
+            ),
+        ),
+    ] = None,
+    resume: Annotated[
+        bool,
+        typer.Option(
+            "--resume",
+            help=(
+                "End the halt a refused key or a flagged account left: "
+                "the next run asks."
+            ),
+        ),
+    ] = False,
+    retry: Annotated[
+        str | None,
+        typer.Option(
+            "--retry",
+            help=(
+                "Ask again for a video the pass refused, by its link or "
+                "id: its refusal and its failures are cleared."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Summarize the videos that are due, or print a video's summary.
+
+    With no video named, the pass runs: every seed's video with a stored
+    track that has no summary yet — its English track where one is
+    stored, otherwise its Russian one — has that track, with the video's
+    title and description, sent to a chat model over an API, and the
+    answer stored as the video's summary: a few connected sentences in
+    the track's language, for the search. One video at a time under the
+    day's ceiling and the month's budget, both zero until the operator
+    sets them; while the backfill is off, only the videos the poll loop
+    still tracks. A 429 ends the run and is waited out; a refused key, a
+    403 or a code that names the account halts the pass until --resume; a
+    video the provider refuses, or whose answer cannot be stored, is
+    refused and asked for no more until --retry. Each run is recorded.
+    Runs hourly from a timer on the host.
+
+    Given a link or a video id, prints what is stored of that video — its
+    summary with the track it was made from, the model that wrote it and
+    its tokens, or its refusal and the reason — and reaches nothing
+    beyond the database.
+    """
+    from itgraph.db.models import YtSubtitleLang, YtSummaryRunOutcome
+    from itgraph.db.session import Database
+    from itgraph.db.yt_summaries import resume as end_the_halt
+    from itgraph.db.yt_summaries import retry as retry_video
+    from itgraph.db.yt_summaries import stored
+    from itgraph.yt.summaries_pass import run_summaries
+
+    # How the read-back says which track a summary was made from.
+    which = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
+
+    video: str | None = None
+    if ref is not None:
+        kind, video, _ = _parse_ref(ref)
+        assert kind == "youtube"
+    if resume and (
+        video is not None or limit is not None or retry is not None
+    ):
+        raise typer.BadParameter("--resume goes alone: it ends the halt")
+    if retry is not None and (video is not None or limit is not None):
+        raise typer.BadParameter("--retry goes alone: name the video after it")
+    if limit is not None and video is not None:
+        raise typer.BadParameter("--limit is for the pass, not for printing")
+
+    if resume:
+
+        async def end_halt() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    ended = await end_the_halt(session, at=datetime.now(UTC))
+            finally:
+                await database.dispose()
+            if ended:
+                typer.echo(
+                    f"resumed: {ended} halted run(s), the next one asks"
+                )
+            else:
+                typer.echo("nothing to resume: no run is halted")
+
+        _run_yt(end_halt())
+        return
+
+    if retry is not None:
+        kind, retried, _ = _parse_ref(retry)
+        assert kind == "youtube"
+
+        async def ask_again() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    done = await retry_video(
+                        session, video_id=retried, at=datetime.now(UTC)
+                    )
+            finally:
+                await database.dispose()
+            if not done:
+                typer.secho(
+                    f"no video {retried} is stored",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(1)
+            typer.echo(
+                f"{retried}: no longer refused; the next run finds it due"
+            )
+
+        _run_yt(ask_again())
+        return
+
+    if video is not None:
+
+        async def print_it() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    found = await stored(session, video_id=video)
+            finally:
+                await database.dispose()
+            if found is None:
+                typer.echo(f"{video}: no such video is stored")
+                return
+            kept, read = found.summary, found.read
+            if kept is not None:
+                typer.echo(
+                    f"{video} - {which[kept.lang]} track read "
+                    f"{_when(kept.track_read_at)} - {kept.summarizer_key}"
+                    f" - {kept.input_tokens} + {kept.output_tokens} tokens"
+                    f" - summarized {_when(kept.summarized_at)}"
+                )
+                typer.echo(kept.text)
+            if read is not None and read.refused_at is not None:
+                typer.echo(
+                    f"{video}: refused {_when(read.refused_at)} - {read.reason}"
+                )
+            if kept is None and (read is None or read.refused_at is None):
+                typer.echo("no summary of this video is stored")
+
+        _run_yt(print_it())
+        return
+
+    async def run() -> None:
+        database = Database()
+        try:
+            summary = await run_summaries(database, limit=limit)
+        finally:
+            await database.dispose()
+
+        typer.echo(summary.line())
+        if summary.outcome is YtSummaryRunOutcome.HALTED:
+            typer.secho(
+                f"halted: {summary.error}. Nothing more is asked until "
+                "`itgraph yt summarize --resume` is run.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+        elif summary.outcome is YtSummaryRunOutcome.FAILED:
             typer.secho(
                 f"failed: {summary.error}", fg=typer.colors.RED, err=True
             )
@@ -4410,7 +4595,9 @@ def embed() -> None:
     searchable track — the English one where one is stored, otherwise
     the Russian one — and chunked again when that track is replaced by
     a better one, when the English one arrives or when the model
-    changes. Makes no network request of any kind and takes no session
+    changes. A video's summary is embedded as one text, and again when
+    the summary is replaced or the model changes. Makes no network
+    request of any kind and takes no session
     lease. Runs nightly on the host.
     """
     from itgraph.config import settings
@@ -4447,12 +4634,12 @@ def search(
 
     The query is embedded with the model the image carries, the texts of
     the sources asked for are ranked together by cosine — Telegram posts;
-    YouTube videos by their title and description, or by a chunk of
-    their subtitles — and the best matches print with their channel,
-    date and a link: a Russian query finds English texts and the other
-    way round. A video is listed once, by its best vector; found by a
-    chunk of its subtitles, its line carries the chunk's time in the
-    video and its link opens the video there. Says so and exits cleanly
+    YouTube videos by their title and description, by their summary or
+    by a chunk of their subtitles — and the best matches print with
+    their channel, date and a link: a Russian query finds English texts
+    and the other way round. A video is listed once, by the best of its
+    three vectors; found by a chunk of its subtitles, its line carries
+    the chunk's time in the video and its link opens the video there. Says so and exits cleanly
     when nothing has been embedded yet. Reaches nothing beyond the
     database; run it through the console.
     """

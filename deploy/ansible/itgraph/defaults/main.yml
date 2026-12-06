@@ -60,6 +60,25 @@ itgraph_yt_subtitles_run_videos: 150
 itgraph_yt_subtitles_monthly_gigabytes: 250
 itgraph_yt_subtitles_backfill_enabled: false
 
+# The summaries pass. A video's track goes to a chat model over an API, free
+# on the default provider but a cap on every one, so nothing is asked until
+# the operator says how much a day and what thirty days may spend in tokens;
+# a run then stays inside what an hour holds. The backfill of videos past
+# the poll loop's horizon is off until the first days have been summarized.
+itgraph_yt_summaries_daily_videos: 0
+itgraph_yt_summaries_run_videos: 150
+itgraph_yt_summaries_monthly_tokens: 0
+itgraph_yt_summaries_backfill_enabled: false
+# The provider: any OpenAI-compatible one with a bearer key is a change of
+# these three, not of code. The default is Z.AI's, whose GLM-4.7-Flash is
+# free. Thinking is on by default for the series, and reasoning is output
+# tokens — time at a concurrency of one — that a summary does not use.
+itgraph_yt_summaries_base_url: https://api.z.ai/api/paas/v4
+itgraph_yt_summaries_model: glm-4.7-flash
+itgraph_yt_summaries_request_extra:
+  thinking:
+    type: disabled
+
 # The schedules, in itgraph_timezone. A test holds them to the table in the
 # change's design, so a hand edit fails `make validate`.
 itgraph_detect_schedule: "2-59/15 * * * *"
@@ -95,3 +114,6 @@ itgraph_yt_backfill_schedule: "30 * * * *"
 # The subtitles pass, hourly at a minute no other job takes, so that a
 # day's ceiling is spent over the day and never in one run.
 itgraph_yt_subtitles_schedule: "7 * * * *"
+# The summaries pass, the same: twenty past the subtitles', whose run is
+# over or still inside its own hour; no other job takes the minute.
+itgraph_yt_summaries_schedule: "27 * * * *"

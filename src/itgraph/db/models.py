@@ -665,6 +665,22 @@ class YtSubtitleRunOutcome(enum.StrEnum):
     FAILED = "failed"
 
 
+class YtSummaryRunOutcome(enum.StrEnum):
+    """How one run of the summaries pass ended.
+
+    ``rate_limited`` is the provider's 429: the run waits until the
+    moment it recorded, and no later run asks before it. ``halted`` is a
+    key the provider refuses, a forbidden one, or a code that names the
+    account: the newest run that ended so and was not resumed keeps every
+    later run from making a request.
+    """
+
+    COMPLETE = "complete"
+    RATE_LIMITED = "rate_limited"
+    HALTED = "halted"
+    FAILED = "failed"
+
+
 class YtRequestOutcome(enum.StrEnum):
     """What came of a booked request.
 
@@ -4042,3 +4058,152 @@ class YtSubtitleChunkEmbedding(Base):
             f"YtSubtitleChunkEmbedding(video_id={self.video_id!r}, "
             f"chunk_no={self.chunk_no})"
         )
+
+
+class YtVideoSummary(Base):
+    """A video's subtitles as a model summarized them: one row a video.
+
+    A derivation of a stored track, and one that is not free to make
+    again — quota on a free model, money on a paid one — so, unlike the
+    embeddings, it stays in every dump. The row names the track it was
+    made from as ``YtSubtitleEmbedding`` does — ``lang``, with the time
+    of the reading, since a stored track changes only with its reading —
+    and the model that wrote it in ``summarizer_key``: the pass compares
+    the three, and a video is summarized again where they disagree.
+
+    The vector is the row's own, and absent until ``itgraph embed`` makes
+    it. A summary changes only by being replaced, whole, in one write,
+    and that write clears the vector with it; so the embedding job selects
+    the rows whose vector is missing or of another model, and no hash is
+    needed. ``model_key`` is the embedding model's name, as on every
+    embedding table; the summarizer's is ``summarizer_key``.
+    """
+
+    __tablename__ = "yt_video_summaries"
+    __table_args__ = (
+        # To the track, by both of its keys: the row says which reading
+        # of which of a video's tracks it was made from.
+        ForeignKeyConstraint(
+            ["video_id", "lang"],
+            ["yt_raw_subtitles.video_id", "yt_raw_subtitles.lang"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    video_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    lang: Mapped[YtSubtitleLang] = mapped_column(
+        _pg_enum(YtSubtitleLang, "yt_subtitle_lang")
+    )
+    track_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    summarizer_key: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(Integer)
+    output_tokens: Mapped[int] = mapped_column(Integer)
+    summarized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The embedding's: fp16 little-endian bytes, the dimension named by
+    # the model — none until the embedding job makes it.
+    vec: Mapped[bytes | None] = mapped_column(LargeBinary)
+    model_key: Mapped[str | None] = mapped_column(Text)
+    embedded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"YtVideoSummary(video_id={self.video_id!r}, "
+            f"summarizer_key={self.summarizer_key!r})"
+        )
+
+
+class YtSummaryRead(Base):
+    """A video's attempts to be summarized, under one track and one model.
+
+    One row a video, as ``YtSubtitleRead`` is. It names the track and the
+    model its counts are about — ``lang``, ``track_read_at`` and
+    ``summarizer_key`` — because a failure made against one track says
+    nothing about the next, nor about another model's chances: the
+    selection joins on the three, so a row of another track or model
+    counts as no row, and nothing is reset when a track is replaced.
+
+    ``failures`` counts the route's failures — a timeout, a connection
+    that fails, a 5xx — and from the second the video is refused.
+    ``refused_at`` and ``reason`` hold a refusal: the provider's, for a
+    request it will not take, or the pass's own, for a track too long or
+    with nothing to say; never a person's words. ``last_attempt_at`` is
+    when the pass last asked the provider for the video, whatever came of
+    it: what the day's ceiling counts. A video that gets its summary keeps
+    its row with neither a failure nor a refusal, for that count.
+    """
+
+    __tablename__ = "yt_summary_reads"
+    __table_args__ = (
+        Index("ix_yt_summary_reads_last_attempt_at", "last_attempt_at"),
+    )
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    lang: Mapped[YtSubtitleLang] = mapped_column(
+        _pg_enum(YtSubtitleLang, "yt_subtitle_lang")
+    )
+    track_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    summarizer_key: Mapped[str] = mapped_column(Text)
+    failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    refused_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    reason: Mapped[str | None] = mapped_column(Text)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"YtSummaryRead(video_id={self.video_id!r})"
+
+
+class YtSummaryRun(Base):
+    """What one run of the summaries pass did, and how it ended.
+
+    Written once, at the run's end, so a process killed part way leaves
+    no row — and its tokens uncounted: the budget is a sum over the last
+    thirty days, so it is counted a run at a time here, as the subtitles'
+    bytes are, and what a killed run spent is at most its bound of
+    requests. ``wait_until`` is set by a run that ended on the provider's
+    429: no run makes a request before it. The exporter reads of a run
+    its moments and its outcome alone.
+    """
+
+    __tablename__ = "yt_summary_runs"
+    __table_args__ = (Index("ix_yt_summary_runs_started_at", "started_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[YtSummaryRunOutcome] = mapped_column(
+        _pg_enum(YtSummaryRunOutcome, "yt_summary_run_outcome")
+    )
+    videos_due: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    videos_summarized: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
+    videos_refused: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
+    requests: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    input_tokens: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("0")
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("0")
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    wait_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    resumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"YtSummaryRun(id={self.id!r}, outcome={self.outcome!r})"

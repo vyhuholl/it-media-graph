@@ -45,6 +45,8 @@ from itgraph.db.models import (
     YtRefreshRun,
     YtSubtitleRun,
     YtSubtitleRunOutcome,
+    YtSummaryRun,
+    YtSummaryRunOutcome,
     YtWatchPass,
     YtWeeklyList,
 )
@@ -80,6 +82,8 @@ EXPECTED = {
     "itgraph_youtube_rising_lookups_timestamp_seconds",
     "itgraph_youtube_subtitles_last_run_timestamp_seconds",
     "itgraph_youtube_subtitles_halted",
+    "itgraph_youtube_summaries_last_run_timestamp_seconds",
+    "itgraph_youtube_summaries_halted",
     "itgraph_alerts_oldest_undelivered_seconds",
     "itgraph_alerts_failing",
     "itgraph_baselines_completed_timestamp_seconds",
@@ -620,6 +624,7 @@ async def test_no_series_reads_the_big_tables_and_no_label_comes_from_data(
         }
         | {route.value for route in YtAlertRoute}
         | {outcome.value for outcome in YtSubtitleRunOutcome}
+        | {outcome.value for outcome in YtSummaryRunOutcome}
         | {outcome.value for outcome in YtPassOutcome}
     )
     body = render(read)
@@ -1257,3 +1262,67 @@ async def test_no_subtitles_run_reads_as_zero(database: Database) -> None:
         for labels, sample in family.samples
     ) == [(name, outcome.value, 0) for outcome in sorted(YtSubtitleRunOutcome)]
     assert value(read, "itgraph_youtube_subtitles_halted") == 0
+
+
+# --- the summaries pass ------------------------------------------------------
+
+
+def _summary_run(
+    outcome: YtSummaryRunOutcome, ended: datetime, **columns: Any
+) -> YtSummaryRun:
+    return YtSummaryRun(
+        started_at=ended - timedelta(minutes=5),
+        finished_at=ended,
+        outcome=outcome,
+        **columns,
+    )
+
+
+async def test_summaries_runs_by_outcome(database: Database) -> None:
+    """The newest of each outcome, and 0 for an outcome no run had."""
+    morning = NOW - timedelta(hours=5)
+    noon = NOW - timedelta(hours=2)
+    async with database.session() as session:
+        session.add(_summary_run(YtSummaryRunOutcome.COMPLETE, morning))
+        session.add(_summary_run(YtSummaryRunOutcome.RATE_LIMITED, noon))
+
+    read = await families(database)
+    name = "itgraph_youtube_summaries_last_run_timestamp_seconds"
+
+    assert value(read, name, outcome="complete") == morning.timestamp()
+    assert value(read, name, outcome="rate_limited") == noon.timestamp()
+    assert value(read, name, outcome="halted") == 0
+    assert value(read, name, outcome="failed") == 0
+    # A pass waiting on the provider's cap is not one that stopped.
+    assert value(read, "itgraph_youtube_summaries_halted") == 0
+
+
+async def test_summaries_halted_until_resumed(database: Database) -> None:
+    name = "itgraph_youtube_summaries_last_run_timestamp_seconds"
+    an_hour_ago = NOW - timedelta(hours=1)
+
+    async with database.session() as session:
+        session.add(_summary_run(YtSummaryRunOutcome.HALTED, an_hour_ago))
+    read = await families(database)
+    assert value(read, name, outcome="halted") == an_hour_ago.timestamp()
+    assert value(read, "itgraph_youtube_summaries_halted") == 1
+
+    # Resumed, and nothing run since: the halt is over.
+    async with database.session() as session:
+        run = (await session.scalars(select(YtSummaryRun))).one()
+        run.resumed_at = NOW
+    read = await families(database)
+    assert value(read, "itgraph_youtube_summaries_halted") == 0
+
+
+async def test_no_summaries_run_reads_as_zero(database: Database) -> None:
+    read = await families(database)
+    name = "itgraph_youtube_summaries_last_run_timestamp_seconds"
+
+    assert sorted(
+        (family.name, labels["outcome"], sample)
+        for family in read
+        if family.name == name
+        for labels, sample in family.samples
+    ) == [(name, outcome.value, 0) for outcome in sorted(YtSummaryRunOutcome)]
+    assert value(read, "itgraph_youtube_summaries_halted") == 0

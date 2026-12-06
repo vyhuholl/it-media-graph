@@ -328,6 +328,7 @@ def test_walks_are_kept_whether_or_not_the_walk_is_enabled(
         "quota",
         "refresh",
         "add",
+        "summarize",
         "review-export",
         "review-apply",
         "mark",

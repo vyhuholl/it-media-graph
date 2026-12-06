@@ -54,12 +54,15 @@ from itgraph.db.models import (
 )
 
 __all__ = [
+    "REFERENCE",
+    "SECONDS",
     "DueVideo",
     "StoredSubtitles",
     "asked_in_last_day",
     "better",
     "bytes_in_last_month",
     "due_videos",
+    "inside_horizon",
     "load_subtitles",
     "open_halt",
     "record_failure",
@@ -99,7 +102,7 @@ _PUBLISHED = YtRawVideo.payload["snippet"]["publishedAt"].astext.cast(
 _ENDED = YtRawVideo.payload["liveStreamingDetails"][
     "actualEndTime"
 ].astext.cast(DateTime(timezone=True))
-_REFERENCE = func.coalesce(_ENDED, _PUBLISHED).label("reference")
+REFERENCE = func.coalesce(_ENDED, _PUBLISHED).label("reference")
 _LIVE = YtRawVideo.payload["liveStreamingDetails"].astext
 _DURATION = YtRawVideo.payload["contentDetails"]["duration"].astext
 
@@ -111,7 +114,7 @@ def _units(letter: str) -> Any:
     )
 
 
-_SECONDS = _units("H") * 3600 + _units("M") * 60 + _units("S")
+SECONDS = _units("H") * 3600 + _units("M") * 60 + _units("S")
 
 # Whether a video has ever failed for a reason that is not YouTube's answer.
 _FAILED = func.coalesce(YtSubtitleRead.failures, 0) > 0
@@ -163,9 +166,9 @@ def _late(reference: datetime, at: datetime) -> bool:
     return reference <= _second_age(at)
 
 
-def _inside_horizon(now: datetime) -> Any:
+def inside_horizon(now: datetime) -> Any:
     """Whether a video is young enough for the poll loop still to track it."""
-    return _REFERENCE >= now - timedelta(
+    return REFERENCE >= now - timedelta(
         days=settings.youtube_watch_horizon_days
     )
 
@@ -174,13 +177,13 @@ def _due(now: datetime) -> Any:
     first = YtSubtitleRead.first_read_at
     conditions = [
         YtChannel.status == ChannelStatus.SEED,
-        _REFERENCE.is_not(None),
+        REFERENCE.is_not(None),
         # A broadcast is due once it has ended, and not before.
         or_(_LIVE.is_(None), _ENDED.is_not(None)),
         or_(
             and_(
                 first.is_(None),
-                _REFERENCE
+                REFERENCE
                 <= now
                 - timedelta(hours=settings.youtube_subtitles_first_age_hours),
             ),
@@ -188,7 +191,7 @@ def _due(now: datetime) -> Any:
                 first.is_not(None),
                 YtSubtitleRead.first_outcome != YtSubtitleReading.UNREADABLE,
                 YtSubtitleRead.second_read_at.is_(None),
-                _REFERENCE <= _second_age(now),
+                REFERENCE <= _second_age(now),
             ),
         ),
         # A shelved video waits the second age from its last attempt,
@@ -196,11 +199,11 @@ def _due(now: datetime) -> Any:
         or_(~_SHELVED, YtSubtitleRead.last_attempt_at <= _second_age(now)),
     ]
     if not settings.youtube_subtitles_backfill_enabled:
-        conditions.append(_inside_horizon(now))
+        conditions.append(inside_horizon(now))
     return (
         select(
             YtRawVideo.video_id,
-            _REFERENCE,
+            REFERENCE,
             first.label("first_read_at"),
             YtSubtitleRead.failures,
             YtRawVideo.channel_id,
@@ -234,7 +237,7 @@ async def due_videos(
         or 0
     )
     backfill_first = (
-        [case((_inside_horizon(now), 0), else_=1).asc()]
+        [case((inside_horizon(now), 0), else_=1).asc()]
         if settings.youtube_subtitles_backfill_enabled
         else []
     )
@@ -246,8 +249,8 @@ async def due_videos(
                 # Those that have never failed, before any that has: a
                 # row with no failure and no row at all are both "never".
                 case((_FAILED, 1), else_=0).asc(),
-                _SECONDS.desc(),
-                _REFERENCE.desc(),
+                SECONDS.desc(),
+                REFERENCE.desc(),
             ).limit(max(limit, 0))
         )
     ).all()

@@ -772,6 +772,14 @@ for gone in cronjob/itgraph-yt-subtitles deployment/itgraph-proxy-youtube servic
 done
 kubectl -n "$namespace" get configmap itgraph-console -o 'jsonpath={.data}' | grep -q 'subtitles' && fail "a console variant reaching the subtitles' proxy without a key"
 ok 'without a key there is no subtitles job, no second proxy and no password of its own'
+# The summaries' job and the Secret that holds its provider's key ride with
+# their own key: a restored copy collects nothing, and nothing on it may send
+# what was collected to the summaries' provider.
+for gone in cronjob/itgraph-yt-summaries secret/itgraph-yt-summaries; do
+	kubectl -n "$namespace" get "$gone" >/dev/null 2>&1 && fail "$gone without a key"
+done
+kubectl -n "$namespace" get configmap itgraph-console -o 'jsonpath={.data}' | grep -q 'summaries' && fail 'a console variant reaching the summaries provider without a key'
+ok 'without a key there is no summaries job and no Secret that holds a provider key: nothing on the copy reaches the provider'
 for job in yt-baselines yt-score; do
 	kubectl -n "$namespace" create job "e2e-$job" --from="cronjob/itgraph-$job" >/dev/null
 	kubectl -n "$namespace" wait --for=condition=complete "job/e2e-$job" --timeout=180s >/dev/null || fail "$job failed on the copy"
@@ -792,9 +800,10 @@ kubectl -n "$namespace" delete job e2e-offer >/dev/null
 	fail "the copy's selection of the day was not recorded"
 ok "Telegram's rising selection is scheduled on the copy, and a run records its day"
 kubectl -n "$namespace" get cronjob itgraph-embed >/dev/null 2>&1 || fail "no embedding job where nothing is collected"
-# A synthetic track on a synthetic video, for the pass to chunk: the image's
-# tokenizer, the chunker and the model meet nowhere else. Three hundred made-up
-# lines, a line every 2.3 seconds as a generated track has them.
+# A synthetic track on a synthetic video, for the pass to chunk, and a summary
+# of it for the pass to embed whole: the image's tokenizer, the chunker and the
+# model meet nowhere else. Three hundred made-up lines, a line every 2.3 seconds
+# as a generated track has them.
 psql_in "$namespace" "
 	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
 	VALUES ('e2eChunk001', jsonb_build_object('snippet', jsonb_build_object('title', 'A synthetic talk to chunk')),
@@ -805,7 +814,10 @@ psql_in "$namespace" "
 	                                     'text', 'an invented line about kubernetes evicting pods number ' || number)
 	                 ORDER BY number),
 	       now()
-	  FROM generate_series(0, 299) AS number;" >/dev/null
+	  FROM generate_series(0, 299) AS number;
+	INSERT INTO yt_video_summaries (video_id, lang, track_read_at, summarizer_key, text, input_tokens, output_tokens, summarized_at)
+	VALUES ('e2eChunk001', 'en', now(), 'e2e-synthetic',
+	        'An invented summary of a synthetic talk about kubernetes evicting pods.', 400, 40, now());" >/dev/null
 kubectl -n "$namespace" create job e2e-embed --from=cronjob/itgraph-embed >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-embed --timeout=300s >/dev/null || fail 'the embedding pass failed on the copy'
 kubectl -n "$namespace" delete job e2e-embed >/dev/null
@@ -817,8 +829,10 @@ chunked="$(read_rows "SELECT COALESCE(sum(last_line - first_line + 1), 0) || ' l
 [ "$chunked" != "0 lines in 0 chunks, the last ending at line -1" ] || fail "the copy's subtitles were not chunked"
 [ "$chunked" = "300 lines in ${chunked#300 lines in }" ] && [ "${chunked##*line }" = 299 ] ||
 	fail "the copy's subtitle track was not chunked whole: $chunked"
+[ "$(read_rows "SELECT count(*) FROM yt_video_summaries WHERE video_id = 'e2eChunk001' AND vec IS NOT NULL AND model_key IS NOT NULL")" = 1 ] ||
+	fail "the copy's summary was not embedded"
 psql_in "$namespace" "DELETE FROM yt_raw_videos WHERE video_id = 'e2eChunk001'" >/dev/null
-ok "the embedding pass is scheduled on the copy, a run embeds its texts with the model from the image, and chunks a subtitle track whole: $chunked"
+ok "the embedding pass is scheduled on the copy, a run embeds its texts with the model from the image, a summary whole and a subtitle track in chunks: $chunked"
 
 say 'a second restore, from a dump of the neutralised copy'
 dump_from_claim "$work/neutralised.dump"

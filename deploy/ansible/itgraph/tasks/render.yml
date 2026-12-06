@@ -3,12 +3,13 @@
 # applies in turn. Nothing reaches a cluster here.
 
 - name: Sum what each long-running workload reads
-  # The configuration without the subtitles pass's settings, which none of
-  # them reads: a Job reads those each time it starts.
+  # The configuration without the subtitles' and the summaries' settings,
+  # which none of them reads: a Job reads those each time it starts.
   ansible.builtin.set_fact:
     __itgraph_config_long_running: >-
       {{ __itgraph_config | dict2items
-         | rejectattr('key', 'in', __itgraph_yt_subtitles_keys) | items2dict }}
+         | rejectattr('key', 'in', __itgraph_yt_subtitles_keys + __itgraph_yt_summaries_keys)
+         | items2dict }}
   no_log: false
 
 - name: Sum what each long-running workload reads

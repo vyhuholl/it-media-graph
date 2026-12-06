@@ -823,6 +823,8 @@ The bot connects under this role through the same `DATABASE_URL` variable — ex
 | `itgraph_youtube_last_complete_refresh_timestamp_seconds` | when `yt refresh` last completed in full including late readings (quota-halted excluded); `0` if never |
 | `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | when the newest `yt subtitles` run that ended `complete`, `halted` or `failed` ended; `0` if never. A schedule still fires while collection is halted, so this and the series below are what say whether anything is read |
 | `itgraph_youtube_subtitles_halted` | `1` while the newest `yt subtitles` run stopped — on YouTube's bot check, a 429 or a 403, or on videos refused in a row from three channels — and nobody has run `yt subtitles --resume`; else `0` |
+| `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome}` | when the newest `yt summarize` run that ended `complete`, `rate_limited`, `halted` or `failed` ended; `0` if never. The job exists only where a summaries key is configured, so `0` is also what an environment without one serves |
+| `itgraph_youtube_summaries_halted` | `1` while the newest `yt summarize` run stopped — on a key the provider refused, a 403, or a code that names the account — and nobody has run `yt summarize --resume`; else `0`. A run a 429 ended is `rate_limited`, not halted: nobody has to resume it |
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | age of the oldest API payload of each kind; omitted if none of that kind exist |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | age of the oldest undelivered alert in `telegram` or `youtube`, including held-for-digest alerts |
 | `itgraph_alerts_failing{platform}` | how many undelivered alerts hit the failure attempt threshold |
@@ -833,7 +835,7 @@ The bot connects under this role through the same `DATABASE_URL` variable — ex
 | `itgraph_telegram_weekly_list_computed_timestamp_seconds` | when the latest Telegram weekly list was computed; `0` if never |
 | `itgraph_telegram_weekly_list_delivered_timestamp_seconds` | when the latest Telegram weekly list was delivered; `0` if never |
 
-The process connects under role `itgraph_metrics`. The migration creates it without a password and grants read access only to operational tables — from `yt_raw_*` only the fetched timestamp column, from `yt_alerts` only timestamps and delivery state, from baseline runs of both platforms only completion time and channel counts, from YouTube weekly lists only language and timestamps, from Telegram weekly lists only timestamps, and from daily rising-channel selections of both platforms only timestamps: it cannot read titles, handles, or descriptions, see which video triggered an alert or at what score, inspect channel references/curves/factors, see which channel was offered or what was decided, or write anywhere. A YouTube alert excluded by language counts as neither undelivered nor stuck: it was never supposed to be sent. All label values come strictly from code constants and enums, so no channel, video, or person can ever enter the metrics store. Alert rules and dashboards live in the infrastructure repository; the project's own chat alerts are separate.
+The process connects under role `itgraph_metrics`. The migration creates it without a password and grants read access only to operational tables — from `yt_raw_*` only the fetched timestamp column, from `yt_alerts` only timestamps and delivery state, from baseline runs of both platforms only completion time and channel counts, from YouTube weekly lists only language and timestamps, from Telegram weekly lists only timestamps, from daily rising-channel selections of both platforms only timestamps, and from the runs of the subtitles and the summaries passes only when they started and ended, how they ended and when they were resumed: it cannot read titles, handles, or descriptions, see which video triggered an alert or at what score, inspect channel references/curves/factors, see which channel was offered or what was decided, or write anywhere. A YouTube alert excluded by language counts as neither undelivered nor stuck: it was never supposed to be sent. All label values come strictly from code constants and enums, so no channel, video, or person can ever enter the metrics store. Alert rules and dashboards live in the infrastructure repository; the project's own chat alerts are separate.
 
 ### Database reader role
 
@@ -1268,6 +1270,41 @@ The engine is `yt-dlp`, pinned, with no JavaScript runtime, no token and no acco
 
 In logs the pass writes ids and counts, never a title and never the proxy's password.
 
+### Summaries: `yt summarize`
+
+A search found a video by its title — what a creator chose to call it — or by one fragment of its subtitles, two and a half minutes of it. A summary of the whole track is the video's subject at a length one vector holds whole: connected prose of a few sentences, in the track's language, at most 120 words. It is written by a chat model reached over an API — GLM-4.7-Flash by default, which its vendor lists as completely free. The provider is three settings: the address, the key and the model (`YOUTUBE_SUMMARIES_BASE_URL`, `YOUTUBE_SUMMARIES_API_KEY`, `YOUTUBE_SUMMARIES_MODEL`), spoken to as an OpenAI-compatible chat completion with a bearer key, so another provider is a change of inputs and not of code. A JSON object of settings, `YOUTUBE_SUMMARIES_REQUEST_EXTRA`, is added to every request's body for a switch of the provider's own; its default turns the default provider's thinking off, since reasoning is output tokens — time at a concurrency of one — that a summary does not use.
+
+**This is the first workload to send what was collected to a party other than Telegram and YouTube.** What leaves is public — titles, descriptions and transcripts, in clear, over TLS, from the host's own address and through neither proxy. Nothing a person wrote into the database is read for a request, and nothing of the operator's. The address must be `https://`, and with no key the pass exits non-zero naming `youtube_summaries_api_key`, before any request and before any run is recorded.
+
+```bash
+uv run itgraph yt summarize                                         # the pass: what the timer runs
+uv run itgraph yt summarize --limit 3                               # by hand: at most three videos, whatever the ceilings
+uv run itgraph yt summarize --resume                                # after a halt: the next run asks
+uv run itgraph yt summarize --retry VIDEO_ID                        # a video the pass refused: asked for again
+uv run itgraph yt summarize https://www.youtube.com/watch?v=...     # prints what is stored, nothing asked
+```
+
+**What is sent and what is kept.** One request a video: its title, its description and the lines of its track joined in order without their timings — the English track where one is stored, otherwise the Russian one — with an instruction naming the track's language and the word limit. The answer is stored as it was given, trimmed of the whitespace around it: one row a video in `yt_video_summaries`, naming the track it was made from (its language and the time of its reading), the model that wrote it, its tokens and the moment. An answer that is empty, cut off by its limit of tokens or over three times the word limit is not stored. The summary's vector lives on the same row, absent until the embedding job makes it and cleared when the summary is replaced — [Text embeddings](#text-embeddings-embed-and-search) embeds what is missing, so a summary written in the day is searchable from the next night's run.
+
+**When.** A video is summarized once, and again when its track changes — a better track, the arrival of its English one, another configured model — as it is chunked again. While the backfill is off, only the videos the poll loop still tracks are summarized; the stock is switched on by the role input `itgraph_yt_summaries_backfill_enabled`. Inside the horizon before past it, those that have never failed on the route before any that has, longest first, and among one length the newest.
+
+**How it is paced.** One video at a time, never two requests at once, `YOUTUBE_SUMMARIES_GAP_SECONDS` (1) between the end of one request and the start of the next; at most `YOUTUBE_SUMMARIES_RUN_VIDEOS` (150) a run; and no video once the day has cost `YOUTUBE_SUMMARIES_DAILY_VIDEOS` or thirty days `YOUTUBE_SUMMARIES_MONTHLY_TOKENS`. Both are 0 by default: a deployment asks for nothing until the operator says how much. A run by hand with `--limit` is bounded by its limit alone, whatever both ceilings, and what it asks for counts towards them all the same — the pilot runs under ceilings still at zero. A video counts as asked when a request was made for it, whatever came of it; a track too long to send is refused without a request and does not count.
+
+**How it stops.** Four ways, each recorded once at its end in `yt_summary_runs` with what it spent — and, where a video ended it, an error beginning with the video's id:
+
+- a ceiling or the budget spent — `complete`, and what is left stays due;
+- the provider's 429 — `rate_limited`: no run asks again before thirty minutes (`YOUTUBE_SUMMARIES_RETRY_MINUTES`) or, where it is later, the moment a `Retry-After` names. A run that starts inside the wait asks for nothing and is recorded the same way, so the series say the pass is waiting rather than that it completed;
+- a 401, a 403, or a 429 whose code is in `YOUTUBE_SUMMARIES_HALTING_CODES` (`1113`, no balance; `1313`, an account flagged) — `halted`, and **no later run makes any request** until `--resume`;
+- a failure of the route — a connection, a timeout, a 5xx — on a video that has never failed on it: `failed`, the video still due. From the second failure on one video, under one track and one model, the video is refused and the run reads on; a success clears the count. Three refusals in a row end the run `failed` the same way, naming the three: what is refused whatever the video is the pass's own fault, in its request or in what it accepts, and the run after a release needs nobody to resume it.
+
+Nothing is retried in a run that one of these ended, and no other key, model or address is tried in its place.
+
+**The ways a video stops being asked for.** A refusal is recorded in `yt_summary_reads` with its reason and holds while the video's track and the model stay: a request the provider will not take (a 400, or any other answer that is none of the above), an answer that cannot be stored, a track longer than `YOUTUBE_SUMMARIES_MAX_CHARS` (600,000 — never split in parts), a track with no line that carries text, and a second failure of the route. `--retry <video>` clears the refusal and the failures, by link or id, so that a prompt corrected or a limit moved reaches the videos refused before it; for a video that is not stored it changes nothing and exits non-zero.
+
+**The pilot.** The instruction's wording is what the first runs calibrate: three videos by hand say whether the model's id is right as the provider spells it and whether it takes the switch in the extra body — an unknown parameter is a 400 on every request, and three refusals in a row end a run at once. Then about 200 across the lengths and both languages, read through the tunnel: lengths and languages of the summaries, refusals and their reasons, the tokens a video. Where the pilot says so, the instruction is corrected in a release and the refused videos are brought back with `--retry`. The runbook has the steps.
+
+Given a link or a video id, the command prints what is stored — the summary with its track, the model, its tokens and the moment, or the refusal and its reason — and reaches nothing beyond the database. Two series are served of the runs — when the newest of each outcome ended, and whether the pass is halted — and the alerts are theirs. In logs the pass writes ids and counts, never a title and never the key.
+
 ### Adding channels: `yt add`
 
 The starter list was assembled manually from outside suggestions, including LLM outputs. That means it contains renamed, dead, and hallucinated handles — and a hallucinated handle can turn out to be someone else's real channel. Every entry is therefore resolved to a channel ID via the API before anything is written to the inventory. Entries that fail to resolve create nothing.
@@ -1344,6 +1381,16 @@ scripts/on-host.sh --subtitles yt subtitles --resume   # left to its Job: the te
 ```
 
 Printing what is stored needs neither: `scripts/on-host.sh yt subtitles <link or id>` reads the database alone.
+
+The summaries pass has a variant of its own in the same way, which reaches the summaries' provider and the database and holds that provider's key and no Telegram credential — the pilot's run by hand, a resume, a video asked for again. A long run by hand, the pilot's two hundred across the lengths, is left to its Job with `--detach`, after the variant flag:
+
+```bash
+scripts/on-host.sh --summaries yt summarize --limit 3
+scripts/on-host.sh --summaries yt summarize --resume
+scripts/on-host.sh --summaries --detach yt summarize --limit 200
+```
+
+And printing what is stored needs neither here too: `scripts/on-host.sh yt summarize <link or id>` reads the database alone. Both variants exist only where their key is configured.
 
 ### YouTube: review
 
@@ -1795,7 +1842,7 @@ The command reaches nothing beyond the database: no request to either platform, 
 
 ## Text embeddings: `embed` and `search`
 
-A vector is made for what a text is about, so that it is found by its subject and not by its words. Nothing is collected for it: the texts are already stored — a Telegram post's text, a YouTube video's title and description, and a video's subtitles.
+A vector is made for what a text is about, so that it is found by its subject and not by its words. Nothing is collected for it: the texts are already stored — a Telegram post's text, a YouTube video's title and description, a video's summary and its subtitles.
 
 ```bash
 uv run itgraph embed                              # the nightly job: what is missing or stale, and nothing else
@@ -1804,10 +1851,10 @@ uv run itgraph search "..." --source yt           # YouTube alone; `--source tg`
 uv run itgraph search "..." --top 5
 ```
 
-**What is embedded.** One vector for a Telegram text and one for a video's title with its description — a text longer than the model's window is embedded from its head and its tail discarded. A video's subtitles are too long for that and are embedded as chunks. The video's English track is the one embedded where a track is stored, otherwise its Russian one; it is cut at line boundaries into chunks that each fit the window — about 150 seconds of speech — at a pause where one falls near the cut, so that every line is in exactly one chunk and nothing is lost. A vector a chunk, in `yt_subtitle_chunk_embeddings`, naming the lines it was made from; a chunk's time and text are read from its track when a result prints them, never copied. A video is chunked again when its track is replaced by a better one or its English track arrives. The model is `intfloat/multilingual-e5-small`, carried in the image, and every row names it: another model is every row embedded again under the new name, never a migration.
+**What is embedded.** One vector for a Telegram text, one for a video's title with its description and one for a video's summary — a text longer than the model's window is embedded from its head and its tail discarded. A summary is written by [the summaries pass](#summaries-yt-summarize); its vector sits on its own row and is made again when the summary is replaced or the model changes. A video's subtitles are too long for one and are embedded as chunks. The video's English track is the one embedded where a track is stored, otherwise its Russian one; it is cut at line boundaries into chunks that each fit the window — about 150 seconds of speech — at a pause where one falls near the cut, so that every line is in exactly one chunk and nothing is lost. A vector a chunk, in `yt_subtitle_chunk_embeddings`, naming the lines it was made from; a chunk's time and text are read from its track when a result prints them, never copied. A video is chunked again when its track is replaced by a better one or its English track arrives. The model is `intfloat/multilingual-e5-small`, carried in the image, and every row names it: another model is every row embedded again under the new name, never a migration.
 
 **The job.** `itgraph embed` embeds what is missing or stale, one committed batch at a time: the first run on a database is the backfill, an interrupted run is resumed by the next, and a day's increment is minutes. It runs once a day at 04:00 Moscow time, on the schedule the role is given (`itgraph_embed_schedule`), and reaches nothing beyond the database. The first pass over a database's subtitles is hours rather than minutes, and is left to successive nightly runs or taken at once by `scripts/on-host.sh embed`, which starts the job from its CronJob's template, with the memory and the deadline it needs, and returns once the job has started, leaving it to run and its logs to the Job.
 
-**The search.** `itgraph search` embeds the query with the same model and ranks by cosine, brute force over every vector in memory. A video is listed once, by its best vector — the one made from its title and description, or the best of its chunks; found by a chunk, its line carries the chunk's time in the video and its link opens the video there. `--source tg` or `--source yt` searches one platform; by default both are ranked in one list.
+**The search.** `itgraph search` embeds the query with the same model and ranks by cosine, brute force over every vector in memory. A video is listed once, by the best of its three vectors — the one made from its title and description, the one from its summary, or the best of its chunks; found by a chunk, its line carries the chunk's time in the video and its link opens the video there, and found by its title or its summary it is listed with the title and a link to the video. `--source tg` or `--source yt` searches one platform; by default both are ranked in one list.
 
 **One list over both platforms is not an even one.** A text in the query's language scores a little above the same text in another language: measured on twelve synthetic pairs, by 0.01 for a Russian query and 0.03 for an English one, against 0.04 to 0.06 between a relevant and an unrelated text. A Russian query therefore leans to Telegram's posts and an English one to YouTube's; a source of its own is the way around it. Through the console, as [Running from the host](#running-from-the-host) says.

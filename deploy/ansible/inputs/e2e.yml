@@ -29,5 +29,6 @@ itgraph_yt_proxy_password: fakeYoutubeProxyPasswordSetE2Eeee
 itgraph_yt_proxy_outbound:
   protocol: blackhole
 itgraph_yt_api_key: ""
+itgraph_yt_summaries_api_key: ""
 itgraph_backup_offsite: none
 itgraph_restore_allowed: true

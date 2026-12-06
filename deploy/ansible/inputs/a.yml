@@ -30,6 +30,7 @@ itgraph_tg_proxy_outbound:
       - address: fake-vpn-exit-a.invalid
         port: 443
 itgraph_yt_api_key: fakeYoutubeKeySetA
+itgraph_yt_summaries_api_key: fakeSummariesKeySetA
 itgraph_backup_offsite: b2
 itgraph_b2_key_id: fakeB2KeyIdSetA
 itgraph_b2_application_key: fakeB2ApplicationKeySetA

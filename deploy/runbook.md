@@ -10,7 +10,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 |---|---|
 | `itgraph-postgres` | Postgres 16 running as uid 999, read-only root filesystem, data on volume `itgraph-database` |
 | `itgraph-postgres-access` | second Service for the same database on a fixed address where the operator's SSH tunnel terminates |
-| `itgraph-console` | ConfigMap holding a Job manifest for each `scripts/on-host.sh` mode — `plain`, `session`, `--backups` and, where a YouTube key is configured, `--subtitles`; `embed` runs from its own CronJob. Operator commands run inside the namespace in the deployed image; each Job is deleted when done |
+| `itgraph-console` | ConfigMap holding a Job manifest for each `scripts/on-host.sh` mode — `plain`, `session`, `--backups`, where a YouTube key is configured `--subtitles`, and where a summaries key is `--summaries`; `embed` runs from its own CronJob. Operator commands run inside the namespace in the deployed image; each Job is deleted when done |
 | `itgraph-watch` | collector, `Recreate`: two pollers on one session are forbidden |
 | `itgraph-bot` | bot, also `Recreate`; not connected to the proxy and cannot be |
 | `itgraph-proxy` | xray: single SOCKS input and single outbound. No `freedom` outbound and no routing fallback: an unreachable exit drops the connection rather than leaking the host IP |
@@ -18,7 +18,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-metrics` | serves series for shared monitoring on port 9090 from what is already in the database |
 | `itgraph-detect` | every 15 minutes: `tg derive`, `tg alerts`, plus `tg score` and `apply-reviews` — bot button decisions for both platforms |
 | `itgraph-tg-baselines` | once a day |
-| `itgraph-embed` | once a day at 04:00: embeds texts from both platforms into vectors for semantic search, and a video's subtitles as chunks. The model ships inside the image, so it downloads nothing and touches only the database — in every environment; the first run on a database backfills, an interrupted run resumes on the next run, and a missed run catches up the same day. The first runs after a release that adds subtitle chunks take hours, not minutes |
+| `itgraph-embed` | once a day at 04:00: embeds texts from both platforms into vectors for semantic search, a video's summary, and a video's subtitles as chunks. The model ships inside the image, so it downloads nothing and touches only the database — in every environment; the first run on a database backfills, an interrupted run resumes on the next run, and a missed run catches up the same day. The first runs after a release that adds subtitle chunks take hours, not minutes |
 | `itgraph-backup` | every four hours: dump intervals decide what is due; a no-op run takes four seconds while a failed upload retries within hours |
 | `itgraph-yt-watch`, `itgraph-yt-refresh`, `itgraph-yt-backfill` | only where a YouTube API key is configured |
 | `itgraph-yt-lookup` | once a day at 06:00 after `yt refresh`, also only where a key is configured: resolves names referenced in Telegram seed posts and video descriptions — both queues, each within its daily request cap. Prints counts only |
@@ -29,6 +29,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-tg-offer` | daily at 11:00: selects rising Telegram channels for the bot to send as review cards. Sessionless and keyless, database-only, runs in every environment; missed runs catch up the same day. Prints counts only |
 | `itgraph-yt-offer` | daily at 11:00 alongside `itgraph-tg-offer`: selects rising YouTube channels referenced by multiple families in the window for the bot to send as cards to YouTube alert topics. Ranks from stored data so it runs in every environment; where a YouTube key is set, fetches payloads for offered channels in one call so day-one cards carry titles (making one external request), while test environments without a key ask nothing. Sessionless; missed runs catch up the same day. Prints counts only |
 | `itgraph-yt-subtitles` | hourly at :07, only where a YouTube key is configured: reads the subtitles that are due from YouTube's site, through `itgraph-proxy-youtube` and never the Data API's way. Reads nothing while the day's ceiling is 0, which is the default. Prints counts only |
+| `itgraph-yt-summaries` | hourly at :27, only where a summaries key is configured: sends a video's stored track, with its title and description, to the chat model the key's Secret names and stores the answer as the video's summary. Reaches the database and the internet from the host's own address, through neither proxy. Asks nothing while the daily ceiling or the monthly budget is 0, which is the default. Prints counts only |
 
 Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else.
 
@@ -150,7 +151,7 @@ Each command gets its own Job from what the role left in the namespace, so it ex
 
 A long command is left to its Job instead, and the terminal is free: `scripts/on-host.sh embed`, `scripts/on-host.sh --subtitles yt subtitles --resume`, and any other command with `--detach` (`src/itgraph/README.md`, "Running from the host"). The script returns once the Job has run for twenty seconds without failing, and prints its name with the commands to follow its logs, read its status and remove it. The Job keeps its logs: a day, or until they are removed by hand for `embed`'s.
 
-`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps. `--subtitles` gives it the subtitles' proxy route and the database, and no Telegram credential; it exists only where a YouTube key is configured.
+`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps. `--subtitles` gives it the subtitles' proxy route and the database, and no Telegram credential; it exists only where a YouTube key is configured. `--summaries` gives it the summaries' provider and the database, with that provider's key and no Telegram credential; it exists only where a summaries key is configured.
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
@@ -241,11 +242,47 @@ A test environment has no key: there the second proxy, its Secrets and the job a
 
 **The infrastructure repository** needs, for this change: the two vaulted inputs; the production inventory's `itgraph_yt_subtitles_daily_videos: 0` at first; the pin at the tag; and for the shared monitoring a panel of `itgraph_youtube_subtitles_last_run_timestamp_seconds` by outcome, with two rules — `itgraph_youtube_subtitles_halted == 1` for five minutes, and `time() - itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` scoped to the environment where the job is scheduled (in a test environment the series is 0, as every YouTube series is).
 
+## Summaries
+
+The summaries pass (`src/itgraph/README.md`, "Summaries") sends a video's title, its description and the lines of its stored track to a chat model over an OpenAI-compatible API, and stores the answer — a few connected sentences in the track's language — as the video's summary, for the search. **It is the first workload to send what was collected to a party other than Telegram and YouTube**: public titles, descriptions and transcripts, over TLS from the host's own address and through neither proxy. Nothing a person wrote into the database is read for a request. The provider is inputs, so another one is a change of inputs and not of code.
+
+**What the role takes**, beyond the usual:
+
+| input | what | where |
+|---|---|---|
+| `itgraph_yt_summaries_api_key` | the provider's key; **empty means no summaries job, no Secret of its own and no console variant** | vault, `no_log` |
+| `itgraph_yt_summaries_base_url` | the provider's address, over `https://` and with no query; Z.AI's by default | vault |
+| `itgraph_yt_summaries_model` | the model, as the provider names it; `glm-4.7-flash` by default | vault |
+| `itgraph_yt_summaries_request_extra` | a JSON object added to every request's body; `{"thinking": {"type": "disabled"}}` by default, which turns the default provider's thinking off | vault |
+| `itgraph_yt_summaries_daily_videos` | videos a day the pass may ask for, whatever came of them; **0 by default, and nothing is asked at 0** | inventory |
+| `itgraph_yt_summaries_run_videos` | videos one run may ask for; 150 | inventory |
+| `itgraph_yt_summaries_monthly_tokens` | what the pass may spend in thirty days, in input and output tokens; **0 by default, and nothing is asked at 0** | inventory |
+| `itgraph_yt_summaries_backfill_enabled` | videos past the poll loop's horizon are summarized too; off | inventory |
+
+The provider's four are the Secret `itgraph-yt-summaries`, read by the summaries job alone and by no other pod; the ceilings are in the ConfigMap and restart nothing, as the subtitles' do. A test environment has no key: there the job and the Secret are not rendered, and the role refuses a key where nothing is collected — which is also what keeps a restored copy from the provider. Every inventory defines the key, empty or not: the input has no default on purpose, so that one missing in production fails the run instead of leaving the pass silently out.
+
+**The first days.**
+
+1. Deploy, test first, then production, with both ceilings at 0 and the backfill off. The job then records complete empty runs hourly, each line ending `the day's ceiling is spent; the month's budget is spent`. Its report should name no restart of any long-running workload.
+2. **The pilot**, by hand under the ceilings as they are — a run with `--limit` is bounded by its limit alone: `scripts/on-host.sh --summaries yt summarize --limit 3`. The line it prints carries the videos summarized, the requests and the tokens. Then what was stored: `scripts/on-host.sh yt summarize <video id>` — the summary with the track it was made from, the model and its tokens. The three say what the first requests are for: whether the model's id is right as the provider spells it, whether the provider takes the switch in the extra body (an unknown parameter is a 400 on every request), and whether the answer is prose in the track's language of a sensible length. A wrong id or switch is the run's error, naming the videos, and the three stay refused until `--retry` brings them back.
+3. About 200 across the lengths and both languages: `scripts/on-host.sh --summaries --detach yt summarize --limit 200`, followed as the script prints. Read through the tunnel — lengths and languages of the summaries in `yt_video_summaries`, refusals and their reasons in `yt_summary_reads`, the tokens a video and the length of a run in `yt_summary_runs`. Where the pilot says so, the instruction is corrected in a release, and the refused videos are brought back with `--retry`.
+4. Set `itgraph_yt_summaries_daily_videos` in the inventory — and the budget, `itgraph_yt_summaries_monthly_tokens`, which is 0 like the ceiling: the stock is about 300 million tokens and the fresh videos about a million a day — and deploy. At 2,400 videos a day the stock of about 67,000 takes about 28 days. Nothing restarts: a Job reads the settings each time it starts. After some days of clean runs, switch the backfill on, `itgraph_yt_summaries_backfill_enabled: true`.
+
+**If the pass is waiting** — the newest row of `yt_summary_runs` is `rate_limited`, with its `wait_until` ahead — the provider answered a 429: a cap is reached, and the schedule asks again by itself once the moment passes. The run's error carries the provider's message, the key replaced by `[key]` had the provider echoed it. A cap that comes back every day at the same count is the free tier's limit: bring the day's ceiling down to it.
+
+**If the pass is halted** — `itgraph_youtube_summaries_halted` is 1 — a 401, a 403 or a code that names the account ended a run, and the newest row of `yt_summary_runs` says which, when and — its error beginning with the video's id — on which video. Nothing is asked again until someone has read it: a key the provider no longer accepts is replaced in the vault and deployed, and an account flagged or out of balance is settled with the provider. Then, and only then, `scripts/on-host.sh --summaries yt summarize --resume`. `itgraph_yt_summaries_daily_videos: 0` stops all asking without a release.
+
+**A run that fails on refusals** — three in a row — is the pass's own fault, in its request or in what it accepts: its error names the three, and each keeps the provider's reason in `yt_summary_reads`. Correct what the pilot's reading says is wrong — the model, the switch, a release — and bring the three back, one command a video: `scripts/on-host.sh --summaries yt summarize --retry <id>`. **A video refused on its own** — a 400 on that request alone, a track past 600,000 characters, a track with nothing said in it — is left refused: it stays findable by its title and its chunks.
+
+**The infrastructure repository** needs, for this change: the provider's key and settings in the vault — the key is created at the provider's console as a *Standard* key, which spends no coding plan's quota; in the production inventory `itgraph_yt_summaries_daily_videos: 0` and `itgraph_yt_summaries_monthly_tokens: 0` at first, and in the test inventory's the key left empty; the pin at the tag; and for the shared monitoring a panel of `itgraph_youtube_summaries_last_run_timestamp_seconds` by outcome, with two rules — `itgraph_youtube_summaries_halted == 1` for five minutes, and `time() - itgraph_youtube_summaries_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` scoped to the environment where the job is scheduled (in a test environment the series is 0) — and a third for a pass that stays `rate_limited` or `failed` for long, its threshold read from the first weeks.
+
 ## Monitoring
 
 Series are documented in `src/itgraph/README.md`, "Metrics for shared monitoring". Alert rules and the dashboard live in the infrastructure repository. Workload health alerts go to the shared monitoring bot; the project's own bot speaks only about posts.
 
 The subtitles pass is watched by its two series. `itgraph_youtube_subtitles_halted` at 1 means a run stopped — on YouTube's bot check, a 429 or a 403, or on videos refused in a row from three channels — and nobody has resumed it: the schedule still fires and records halted runs, so nothing else will look wrong. `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` is when the newest run of each outcome ended — a `failed` one that keeps being the newest is a route or an engine that has changed under the pass, or one video the route keeps failing on, whose id the run's error begins with. Both rules live in the infrastructure repository; "Subtitles" above says what to do.
+
+The summaries pass is watched by its two series in the same way. `itgraph_youtube_summaries_halted` at 1 means a run stopped — on a key the provider refused, a 403, or a code that names the account — and nobody has resumed it: the schedule still fires and records halted runs, so nothing else will look wrong. `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome}` is when the newest run of each outcome ended: `rate_limited` as the newest says the pass is waiting on the provider's cap and needs nobody, while `failed` as the newest is three refusals in a row or the route failing on one video, whose id the run's error begins with. The rules live in the infrastructure repository; "Summaries" above says what to do.
 
 If the collector breaks, `ItgraphCollectionStalled` fires (no poll for 30 minutes outside quiet hours) alongside standard container-down alerts.
 

@@ -16,6 +16,7 @@ channel, video or person can reach the store.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +45,8 @@ from itgraph.db.models import (
     YtRefreshRun,
     YtSubtitleRun,
     YtSubtitleRunOutcome,
+    YtSummaryRun,
+    YtSummaryRunOutcome,
     YtWatchPass,
     YtWeeklyList,
 )
@@ -168,6 +171,47 @@ async def _telegram(session: AsyncSession, now: datetime) -> list[Family]:
     ]
 
 
+async def _ended_runs(
+    session: AsyncSession, runs: Any
+) -> tuple[dict[Any, datetime], Any]:
+    """A pass's runs, by how they ended: the newest end of each outcome,
+    and the newest run of all — its outcome and whether it was resumed.
+
+    A run that stopped and was not resumed keeps every later run from
+    asking for anything, while the schedule still fires and records: so
+    the newest run's outcome is the one series that says whether anything
+    is being read.
+    """
+    newest: dict[Any, datetime] = {}
+    for outcome, ended in (
+        await session.execute(
+            select(runs.outcome, func.max(runs.finished_at)).group_by(
+                runs.outcome
+            )
+        )
+    ).all():
+        newest[outcome] = ended
+    latest = (
+        await session.execute(
+            select(runs.outcome, runs.resumed_at).order_by(
+                runs.finished_at.desc()
+            )
+        )
+    ).first()
+    return newest, latest
+
+
+def _stopped(latest: Any, halted: Any) -> float:
+    """1 while the newest run stopped on what only a person mends and has
+    not been resumed, else 0."""
+    stopped = (
+        latest is not None
+        and latest.outcome == halted
+        and latest.resumed_at is None
+    )
+    return 1.0 if stopped else 0.0
+
+
 async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
     day = quota_day(now)
     spent = {
@@ -237,29 +281,17 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
     lookups_at = await session.scalar(
         select(func.max(YtLookupRun.finished_at))
     )
-    # The subtitles pass, by how its runs ended. A run that stopped — on
-    # YouTube's bot check, or on videos refused in a row from three
-    # channels — and was not resumed keeps every later run from
-    # asking for anything, while the schedule still fires and records:
-    # so the newest run's outcome is the one series that says whether
-    # anything is being read.
-    subtitles: dict[YtSubtitleRunOutcome, datetime] = {}
-    for outcome, ended in (
-        await session.execute(
-            select(
-                YtSubtitleRun.outcome,
-                func.max(YtSubtitleRun.finished_at),
-            ).group_by(YtSubtitleRun.outcome)
-        )
-    ).all():
-        subtitles[outcome] = ended
-    newest_subtitles = (
-        await session.execute(
-            select(YtSubtitleRun.outcome, YtSubtitleRun.resumed_at).order_by(
-                YtSubtitleRun.finished_at.desc()
-            )
-        )
-    ).first()
+    # The subtitles pass and the summaries pass, each by how its runs
+    # ended. A subtitles run that stopped — on YouTube's bot check, or on
+    # videos refused in a row from three channels — and was not resumed
+    # keeps every later run from asking for anything, while the schedule
+    # still fires and records: so the newest run's outcome is the one
+    # series that says whether anything is being read. So with a summaries
+    # run that stopped on a refused key or on a code that names the
+    # account; one a 429 ended is an outcome of its own, so that a pass
+    # waiting on the provider's cap is told from one that fails.
+    subtitles, newest_subtitles = await _ended_runs(session, YtSubtitleRun)
+    summaries, newest_summaries = await _ended_runs(session, YtSummaryRun)
 
     return [
         Family(
@@ -339,13 +371,28 @@ async def _youtube(session: AsyncSession, now: datetime) -> list[Family]:
             "1 while the newest subtitles run stopped on a bot check or on "
             "refusals from three channels in a row and has not been resumed, "
             "else 0.",
-            (
-                1.0
-                if newest_subtitles is not None
-                and newest_subtitles.outcome is YtSubtitleRunOutcome.HALTED
-                and newest_subtitles.resumed_at is None
-                else 0.0
+            _stopped(
+                newest_subtitles,
+                YtSubtitleRunOutcome.HALTED,
             ),
+        ),
+        Family(
+            "itgraph_youtube_summaries_last_run_timestamp_seconds",
+            "When the newest summaries run that ended with that outcome "
+            "ended, 0 when none.",
+            [
+                (
+                    {"outcome": outcome.value},
+                    _timestamp(summaries.get(outcome)),
+                )
+                for outcome in YtSummaryRunOutcome
+            ],
+        ),
+        _gauge(
+            "itgraph_youtube_summaries_halted",
+            "1 while the newest summaries run stopped on a refused key or on "
+            "a code that names the account and has not been resumed, else 0.",
+            _stopped(newest_summaries, YtSummaryRunOutcome.HALTED),
         ),
     ]
 
