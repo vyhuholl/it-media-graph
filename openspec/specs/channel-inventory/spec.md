@@ -2,7 +2,9 @@
 
 ## Purpose
 The inventory of Telegram channels that collection reads from: how a channel enters it — from the account's own subscriptions, by hand, or by reference — how the operator reviews it, and why no record is ever deleted. It also owns the collecting account's session and how that account connects out.
+
 ## Requirements
+
 ### Requirement: Telegram Session Authentication
 
 The system SHALL connect to Telegram using an existing Telethon session file and MUST NOT attempt an interactive login. The session SHALL be held by at most one process at a time: a command requiring Telegram access SHALL acquire an exclusive lease before connecting, SHALL refuse to run when the lease is held elsewhere, and MUST NOT hold a lease beyond the life of the process that took it.
@@ -78,7 +80,7 @@ The system SHALL store one record per Telegram channel or chat, keyed by its Tel
 
 ### Requirement: Subscription Import
 
-The system SHALL provide `itgraph dump-dialogs`, importing every channel and chat
+The system SHALL provide `itgraph tg dump-dialogs`, importing every channel and chat
 the authorized account is subscribed to.
 
 #### Scenario: First run populates the inventory
@@ -109,7 +111,7 @@ the authorized account is subscribed to.
 
 ### Requirement: Manual Review
 
-The system SHALL provide `itgraph mark`, recording the review outcome for a single channel addressed by its Telegram id or by its username.
+The system SHALL provide `itgraph tg mark`, recording the review outcome for a single channel addressed by its Telegram id or by its username.
 
 #### Scenario: Addressing a channel by username
 - **WHEN** the channel is given as a username, with or without a leading `@`
@@ -167,7 +169,7 @@ The system SHALL retain every discovered channel, including rejected ones, and M
 
 ### Requirement: Inventory Listing
 
-The system SHALL provide `itgraph channels`, showing the inventory so review
+The system SHALL provide `itgraph tg channels`, showing the inventory so review
 progress is visible.
 
 #### Scenario: Listing by status
@@ -193,7 +195,7 @@ progress is visible.
 
 ### Requirement: Manual Addition
 
-The system SHALL provide `itgraph add`, creating inventory records for channels named by public username. The command MUST resolve each username by public lookup and MUST NOT join, subscribe to, or read the dialog list of any account. A run SHALL be bounded by the number of requests it makes, resumable from the same input, and MUST NOT spend a request on a username the inventory already holds.
+The system SHALL provide `itgraph tg add`, creating inventory records for channels named by public username. The command MUST resolve each username by public lookup and MUST NOT join, subscribe to, or read the dialog list of any account. A run SHALL be bounded by the number of requests it makes, resumable from the same input, and MUST NOT spend a request on a username the inventory already holds.
 
 #### Scenario: A channel is added by username
 
@@ -390,4 +392,3 @@ Falling back would produce a collector that runs correctly while reaching Telegr
 - **GIVEN** a proxy configured with a host and port and no credentials
 - **WHEN** a command connects
 - **THEN** the connection is attempted through that proxy without authentication
-

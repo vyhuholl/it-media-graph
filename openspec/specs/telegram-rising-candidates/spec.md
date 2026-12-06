@@ -96,7 +96,7 @@ The system SHALL leave out of the ranking a supergroup, a channel whose resoluti
 
 ### Requirement: The Rising Report
 
-The system SHALL provide `itgraph rising`, printing each rising channel that has a public username, in rank order. The report SHALL also print how many rising candidates await a resolution, how many were left out and why, and the resolutions of the last 24 hours against the cap. It SHALL make no request to Telegram, take no lease, write nothing, and never print a pending username.
+The system SHALL provide `itgraph tg rising`, printing each rising channel that has a public username, in rank order. The report SHALL also print how many rising candidates await a resolution, how many were left out and why, and the resolutions of the last 24 hours against the cap. It SHALL make no request to Telegram, take no lease, write nothing, and never print a pending username.
 
 #### Scenario: A ranked channel
 
@@ -113,7 +113,7 @@ The system SHALL provide `itgraph rising`, printing each rising channel that has
 
 #### Scenario: The cap
 
-- **GIVEN** three resolutions by `itgraph resolve` and two by the poll loop within the last 24 hours
+- **GIVEN** three resolutions by `itgraph tg resolve` and two by the poll loop within the last 24 hours
 - **WHEN** the report runs
 - **THEN** it says five of the cap were spent, and by which commands
 
@@ -159,7 +159,7 @@ When no channel is due and no walk has a page to take, the poll loop SHALL resol
 
 ### Requirement: Resolutions Are Capped Across Every Command
 
-The poll loop SHALL NOT resolve when `resolution_cap` resolutions or more were made in the last 24 hours, counting those of `itgraph resolve`, `itgraph add` and the loop alike. The cap SHALL NOT stop a command the operator runs.
+The poll loop SHALL NOT resolve when `resolution_cap` resolutions or more were made in the last 24 hours, counting those of `itgraph tg resolve`, `itgraph tg add` and the loop alike. The cap SHALL NOT stop a command the operator runs.
 
 #### Scenario: The loop stops at the cap
 
@@ -169,14 +169,14 @@ The poll loop SHALL NOT resolve when `resolution_cap` resolutions or more were m
 
 #### Scenario: A manual run spends the loop's share
 
-- **GIVEN** the operator's `itgraph resolve --limit 50` an hour ago
+- **GIVEN** the operator's `itgraph tg resolve --limit 50` an hour ago
 - **WHEN** the loop ticks with a rising candidate awaiting an identity
 - **THEN** it resolves nothing
 
 #### Scenario: The operator is not stopped
 
 - **GIVEN** ten resolutions by the loop in the last 24 hours
-- **WHEN** the operator runs `itgraph add` with a new username
+- **WHEN** the operator runs `itgraph tg add` with a new username
 - **THEN** it is resolved
 
 ### Requirement: A Rate Limit On Resolution Stops Resolution Alone
@@ -199,11 +199,11 @@ A rate limit on a resolution by the poll loop SHALL be recorded and SHALL hold t
 
 ### Requirement: Every Resolution Is Journaled And Names Nothing
 
-Every resolution by `itgraph resolve`, `itgraph add` or the poll loop SHALL be recorded when its request is made, with its time, its command, whether it asked by id or by username, and what it found: a channel, not a channel, or a failure. The record SHALL NOT hold the username or the id it asked about.
+Every resolution by `itgraph tg resolve`, `itgraph tg add` or the poll loop SHALL be recorded when its request is made, with its time, its command, whether it asked by id or by username, and what it found: a channel, not a channel, or a failure. The record SHALL NOT hold the username or the id it asked about.
 
 #### Scenario: Each command is journaled
 
-- **WHEN** `itgraph resolve`, `itgraph add` and the loop each resolve one name
+- **WHEN** `itgraph tg resolve`, `itgraph tg add` and the loop each resolve one name
 - **THEN** three rows are recorded, one per command
 
 #### Scenario: A person is not recorded

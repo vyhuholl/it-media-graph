@@ -103,7 +103,7 @@ An offer whose channel is no longer a candidate or a maybe, or no longer has a p
 
 #### Scenario: Marked from the command line first
 
-- **GIVEN** an offer computed at 11:00, and its channel marked a seed with `itgraph mark` before the bot sent it
+- **GIVEN** an offer computed at 11:00, and its channel marked a seed with `itgraph tg mark` before the bot sent it
 - **WHEN** the bot polls
 - **THEN** no card for it is sent, and the offer is closed
 
@@ -113,9 +113,9 @@ An offer whose channel is no longer a candidate or a maybe, or no longer has a p
 - **WHEN** the bot polls
 - **THEN** no card for it is sent, and the offer is closed
 
-### Requirement: A Card Is Reviewed As `itgraph mark` Reviews
+### Requirement: A Card Is Reviewed As `itgraph tg mark` Reviews
 
-A card SHALL carry three buttons: «🌱 В сиды», «🤔 Может быть», «🚫 Отклонить». Maybe SHALL be decided by one press. Seed SHALL ask for one of the seven kinds, and reject for one of the seven reasons, each with «↩️ Назад» back to the three. A decision SHALL be what `itgraph mark` would record with the same choices.
+A card SHALL carry three buttons: «🌱 В сиды», «🤔 Может быть», «🚫 Отклонить». Maybe SHALL be decided by one press. Seed SHALL ask for one of the seven kinds, and reject for one of the seven reasons, each with «↩️ Назад» back to the three. A decision SHALL be what `itgraph tg mark` would record with the same choices.
 
 #### Scenario: A seed
 
@@ -140,7 +140,7 @@ A card SHALL carry three buttons: «🌱 В сиды», «🤔 Может быт
 
 ### Requirement: A Decision Is Final In The Bot
 
-Once decided, the card SHALL show the decision and carry no button. A press on an offer already decided SHALL change nothing and SHALL be answered that it is decided. A decision SHALL be changed only with `itgraph mark`.
+Once decided, the card SHALL show the decision and carry no button. A press on an offer already decided SHALL change nothing and SHALL be answered that it is decided. A decision SHALL be changed only with `itgraph tg mark`.
 
 #### Scenario: The card after a decision
 
@@ -164,7 +164,7 @@ A decision SHALL record what was decided and when, and SHALL NOT record, store o
 
 ### Requirement: A Decision Reaches The Inventory Within Fifteen Minutes
 
-A decision SHALL be applied to the channel's review by the detection pass that follows it, as `itgraph mark` applies the same choices, if the channel is still a candidate or a maybe. Otherwise it SHALL NOT be applied, and SHALL be recorded as not applied. Either way it SHALL be applied once.
+A decision SHALL be applied to the channel's review by the detection pass that follows it, as `itgraph tg mark` applies the same choices, if the channel is still a candidate or a maybe. Otherwise it SHALL NOT be applied, and SHALL be recorded as not applied. Either way it SHALL be applied once.
 
 #### Scenario: A seed decided in the bot
 
@@ -174,7 +174,7 @@ A decision SHALL be applied to the channel's review by the detection pass that f
 
 #### Scenario: Reviewed in the meantime
 
-- **GIVEN** a rejection decided on a card, and the channel marked a seed with `itgraph mark` before the next detection pass
+- **GIVEN** a rejection decided on a card, and the channel marked a seed with `itgraph tg mark` before the next detection pass
 - **WHEN** that pass runs
 - **THEN** the channel stays a seed, and the decision is recorded as not applied
 

@@ -424,7 +424,7 @@ The system SHALL let the operator read the recorded events, both individually an
 
 ### Requirement: Quota-Free History Walk
 
-The system SHALL walk a channel's history without issuing any request that carries a per-day quota. In particular a walk MUST NOT resolve a username. `contacts.resolveUsername` SHALL be issued only by the resolution pass, by `itgraph add`, and by the poll loop resolving the head of the rising ranking under its cap — never by a walk, a poll or the metadata pass.
+The system SHALL walk a channel's history without issuing any request that carries a per-day quota. In particular a walk MUST NOT resolve a username. `contacts.resolveUsername` SHALL be issued only by the resolution pass, by `itgraph tg add`, and by the poll loop resolving the head of the rising ranking under its cap — never by a walk, a poll or the metadata pass.
 
 #### Scenario: The peer comes from the session's own cache
 
@@ -462,7 +462,7 @@ The poll loop SHALL walk every seed in scope whose walk is not complete, back to
 
 - **GIVEN** a channel marked as a seed, never walked, whose peer the session holds
 - **WHEN** the poll loop runs with no poll due
-- **THEN** its history is fetched back to the configured cutoff, as `itgraph backfill` would fetch it
+- **THEN** its history is fetched back to the configured cutoff, as `itgraph tg backfill` would fetch it
 - **AND** its walk is recorded complete to that cutoff
 
 #### Scenario: A seed added with its review is walked

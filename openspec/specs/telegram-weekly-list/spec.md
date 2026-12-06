@@ -7,7 +7,7 @@ The weekly list of what took off on Telegram: which week it covers, how a post a
 
 ### Requirement: A List For Each Week That Has Ended
 
-The system SHALL provide `itgraph weekly`, which computes one list for one week and stores it. A week SHALL run from Monday 00:00 to the next Monday 00:00 in Moscow time, and a post SHALL belong to the week of its publication. Without `--week`, the week SHALL be the last one that has ended before the run.
+The system SHALL provide `itgraph tg weekly`, which computes one list for one week and stores it. A week SHALL run from Monday 00:00 to the next Monday 00:00 in Moscow time, and a post SHALL belong to the week of its publication. Without `--week`, the week SHALL be the last one that has ended before the run.
 
 #### Scenario: A post of Sunday evening
 
@@ -223,7 +223,7 @@ A list SHALL NOT be counted against the chat's daily cap nor held for its digest
 
 ### Requirement: Computing A List Reads Only Collected Data
 
-`itgraph weekly` SHALL make no request to Telegram and take no session lease. It SHALL write nothing but the list tables. With `--preview` it SHALL print the list by ids and scores and write nothing. Its logs SHALL name channel and message ids only.
+`itgraph tg weekly` SHALL make no request to Telegram and take no session lease. It SHALL write nothing but the list tables. With `--preview` it SHALL print the list by ids and scores and write nothing. Its logs SHALL name channel and message ids only.
 
 #### Scenario: No request
 
