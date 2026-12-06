@@ -24,9 +24,9 @@
 
 ## 5. Operator steps
 
-- [ ] 5.1 **(operator)** A commit and a release tag; the pin moved and deployed in the test environment first, then in production. The revision adds one column; no revision of rows runs.
-- [ ] 5.2 **(operator)** Either before the release `scripts/on-host.sh --subtitles yt subtitles --skip <id>` for each video now ending the runs — the ids are the rows of `yt_subtitle_reads` with failures and no reading — or nothing by hand: after the release each ends one run more as failed and is shelved by the next.
-- [ ] 5.3 **(operator)** Over the first days: `yt_subtitle_runs` shows complete runs hourly, `ItgraphSubtitlesNotCompleting` has cleared, and the videos past the horizon are asked for.
+- [x] 5.1 **(operator)** A commit and a release tag; the pin moved and deployed in the test environment first, then in production. The revision adds one column; no revision of rows runs.
+- [x] 5.2 **(operator)** Either before the release `scripts/on-host.sh --subtitles yt subtitles --skip <id>` for each video now ending the runs — the ids are the rows of `yt_subtitle_reads` with failures and no reading — or nothing by hand: after the release each ends one run more as failed and is shelved by the next.
+- [x] 5.3 **(operator)** Over the first days: `yt_subtitle_runs` shows complete runs hourly, `ItgraphSubtitlesNotCompleting` has cleared, and the videos past the horizon are asked for.
 
 ## Workflow follow-up
 
