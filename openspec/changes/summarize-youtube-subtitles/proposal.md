@@ -26,6 +26,7 @@
 - `youtube-data-retention`: summaries join the two enumerations — not removed by age, gone with their video.
 - `collection-deploy`: the summaries job, its key, its schedule, its egress and its console variant; a summaries key refused where nothing collects.
 - `collection-monitoring`: the summaries pass's two series, and what the exporter may read of its runs.
+- `database-backups`: a restored copy makes no request to the summaries' provider — the requirement names it beside Telegram, YouTube and B2, and a scenario says no summaries job is there to make one.
 
 ## Impact
 

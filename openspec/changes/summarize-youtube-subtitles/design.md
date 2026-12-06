@@ -150,7 +150,7 @@ Rejected: a summary in parts, each summarized and their summaries summarized aga
 ### 10. The role — **not covered by the requirements**
 
 - **Inputs.** `itgraph_yt_summaries_api_key`, `itgraph_yt_summaries_base_url`, `itgraph_yt_summaries_model`, `itgraph_yt_summaries_request_extra` — the provider, four together; `itgraph_yt_summaries_daily_videos`, `itgraph_yt_summaries_run_videos`, `itgraph_yt_summaries_monthly_tokens`, `itgraph_yt_summaries_backfill_enabled` — the pacing; `itgraph_yt_summaries_schedule`.
-- **Two objects, so that a change restarts nothing.** The provider's four are the Secret `itgraph-yt-summaries`, read by the summaries Job at each run it starts. The pacing's four are in the ConfigMap and left out of the long-running workloads' checksums, as the subtitles' are. The key is refused where collection is off, with the YouTube key.
+- **Two objects, so that a change restarts nothing.** The provider's four are the Secret `itgraph-yt-summaries`, read by the summaries Job at each run it starts. The pacing's four are in the ConfigMap and left out of the long-running workloads' checksums, as the subtitles' are. The key is refused where collection is off, with the YouTube key — which is also what keeps a restored copy from the provider (`database-backups`, "A Restored Copy Acts On Nobody"): the role holds that requirement true, and the delta names the pass in it rather than adding a mechanism.
 - **The CronJob `itgraph-yt-summaries`**: hourly at :27, a minute no other job takes; a starting deadline of 1800 and an active one of 3300, as the subtitles'; labels database and internet. A provider's addresses are neither few nor stable enough to name, so the label is the bot's: everything outside the private ranges. Rendered only where the key is; without one, no job, no Secret and no console variant, and both are retired by name.
 - **The console variant `--summaries`**: `scripts/on-host.sh --summaries <command>` runs in a Job that reaches the database and the internet, holding the provider's Secret and no Telegram credential — the pilot's door. A long run by hand is left to its Job with `--detach`, as any other command's is.
 
@@ -191,7 +191,6 @@ Operator steps after the release: the pilot by hand through `--summaries`, a rea
 
 ## Open Questions
 
-- **Outside the capabilities this capture was confirmed for.** `database-backups`, "A Restored Copy Acts On Nobody", says a restored copy makes no request to Telegram, YouTube or B2; the summaries' provider belongs in that sentence. The role already keeps it true by refusing a summaries key where nothing collects. One sentence and one scenario, once the operator says yes to the delta.
 - The instruction's wording, and whether 120 words is the right length — the pilot, then real lists.
 - Whether GLM-4.7-Flash takes `thinking` disabled, and what else its free tier caps — the pilot and the first 429s.
 - The alert's threshold for runs that are rate-limited, halted or failing for long, and the graphs — the infrastructure repository's.

@@ -35,9 +35,9 @@
 
 - [ ] 7.1 `meta/argument_specs.yml` and `defaults/main.yml`: the nine inputs, the key `no_log`; the schedule at :27 (design.md, Decision 10). Verify: `make ansible-lint`.
 - [ ] 7.2 `vars/main.yml`: whether a summaries key is configured; the Secret `itgraph-yt-summaries` with the provider's four; the pacing's four in the ConfigMap and out of the long-running workloads' checksums; the CronJob — Forbid, no retry, deadlines of 1800 and 3300, labels database and internet, its own Secret; the console variant `summaries`; both retired by name without a key. `templates/console.yaml.j2`'s comment. Verify: `tests/test_deploy_role.py` — with a key: the job hourly, its pod holding the database's URL and the provider's four and nothing else of the secrets, labelled database and internet; the variant; without a key: no job, no Secret and no variant; a changed key restarts no long-running workload, and neither does a changed ceiling.
-- [ ] 7.3 `tasks/inputs.yml`: a summaries key refused where collection is off, beside the YouTube key, naming the inputs and printing neither value. Verify: `tests/test_deploy_role_run.py` — the refusal where collection is off.
+- [ ] 7.3 `tasks/inputs.yml`: a summaries key refused where collection is off, beside the YouTube key, naming the inputs and printing neither value — what keeps a restored copy from the provider (`database-backups`, "A Restored Copy Acts On Nobody"). Verify: `tests/test_deploy_role_run.py` — the refusal where collection is off.
 - [ ] 7.4 `scripts/on-host.sh`: `--summaries` chooses the variant; the header's comment and the usage line. Verify: the usage line prints; `tests/test_deploy_role.py` asserts the variant's manifest in the console's ConfigMap.
-- [ ] 7.5 `deploy/ansible/e2e.sh`: without a key no summaries job, no Secret and no console variant; a synthetic summary seeded on the copy is given its vector by the embedding job. Verify: `make test-e2e`'s output.
+- [ ] 7.5 `deploy/ansible/e2e.sh`: without a key no summaries job, no Secret and no console variant — the `database-backups` delta's "No summaries request" on a restored copy; a synthetic summary seeded on the copy is given its vector by the embedding job. Verify: `make test-e2e`'s output.
 
 ## 8. Documents
 
@@ -62,5 +62,4 @@
 
 ## Workflow follow-up
 
-- `database-backups`, "A Restored Copy Acts On Nobody": one sentence and one scenario, with a task of their own, once the operator says yes to a delta outside the capabilities this capture was confirmed for (design.md, Open Questions).
 - Archive the change after the release is deployed and the operator's steps are done.
