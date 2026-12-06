@@ -67,6 +67,7 @@ __all__ = [
     "Spent",
     "SubtitlesError",
     "Track",
+    "Verdict",
     "build_engine",
     "classify",
     "count_bytes",
@@ -179,11 +180,23 @@ class Refusal(SubtitlesError):
 
 
 class Failure(SubtitlesError):
-    """Not YouTube's answer.
+    """Not YouTube's answer, and not the pass's own.
 
     A connection that cannot be made, a timeout, a proxy that does not
-    answer, or an answer that cannot be read. The run ends failed and the
-    video stays due.
+    answer, or an answer that cannot be read. Every run ends failed on
+    one, however many times the video has failed, and the video stays
+    due.
+    """
+
+
+class Verdict(Failure):
+    """The pass cannot say which track is the video's own.
+
+    Not the route's: the listing came, and of several generated tracks
+    nothing names the video's — the channel's language is neither English
+    nor Russian, or names no track. The first run to give the verdict ends
+    failed; from the second the video is shelved, asked again only at the
+    second age, and the run reads on.
     """
 
 
@@ -654,8 +667,9 @@ def _in_the_channel_s(
 
     The operator's rule: imperfect subtitles in the channel's language are
     better than none, where that language is English or Russian. Where it
-    is not, or no track is in it, the failure names the languages found,
-    and the run ends failed with the video still due.
+    is not, or no track is in it, the verdict names the languages found:
+    the first run to meet the video ends failed with it still due, and
+    from the second it is shelved.
     """
     found = sorted(
         {
@@ -670,7 +684,7 @@ def _in_the_channel_s(
             if channel_language is not None
             else "not set"
         )
-        raise Failure(
+        raise Verdict(
             f"generated tracks in {', '.join(found)} and nothing names "
             f"the video's own; the channel's language is {spoken}"
         )
@@ -680,7 +694,7 @@ def _in_the_channel_s(
         if _primary(track.language) == channel_language.value
     ]
     if not in_it:
-        raise Failure(
+        raise Verdict(
             f"generated tracks in {', '.join(found)} and nothing names "
             f"the video's own; no track is in the channel's language, "
             f"{channel_language.value}"

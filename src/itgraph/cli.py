@@ -2239,7 +2239,10 @@ def yt_subtitles(
     month's budget. A bot check, a 429, a 403, or videos
     refused in a row from three channels halts collection until
     --resume; a failure that is not YouTube's answer ends the run and
-    leaves its video due. Each run is recorded.
+    leaves its video due, the error naming it. The first run that
+    cannot say which track is a video's own ends the same way; from
+    the second the video is shelved, asked again only at the second
+    age, and the run reads on. Each run is recorded.
     Runs hourly from a timer on the host.
 
     Given a link or a video id, prints what is stored of that video —

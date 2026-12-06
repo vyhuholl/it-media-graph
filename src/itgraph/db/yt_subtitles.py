@@ -7,11 +7,13 @@ video, and its Russian one where the video is Russian — and a run a
 where it had one, and from its publication otherwise; a broadcast
 without an end is never due.
 
-Due videos are read in one order — with the backfill on, those the poll
-loop still tracks before any past its horizon; in each group those that
-have never failed before any that has, then longest first, then the
-newest — and one list serves the schedule and the backfill: the
-backfill's switch only widens the age.
+Due videos are read in one order — a shelved video after everything
+else; with the backfill on, those the poll loop still tracks before any
+past its horizon; in each group those that have never failed before any
+that has, then longest first, then the newest — and one list serves the
+schedule and the backfill: the backfill's switch only widens the age. A
+video the pass has twice failed to say which track is the video's own is
+shelved: due again only at the second age from its last attempt.
 
 Nothing here asks YouTube. The engine lives in ``yt/subtitles.py`` and
 the pass that drives it in ``yt/subtitles_pass.py``.
@@ -114,6 +116,14 @@ _SECONDS = _units("H") * 3600 + _units("M") * 60 + _units("S")
 # Whether a video has ever failed for a reason that is not YouTube's answer.
 _FAILED = func.coalesce(YtSubtitleRead.failures, 0) > 0
 
+# Verdict failures that shelve a video. The operator's decision, a number
+# like the channels that halt the pass, and not a setting.
+SHELVED_AT = 2
+
+# Whether a video is shelved: the pass has failed to say which of its
+# tracks is the video's own as many times as this.
+_SHELVED = func.coalesce(YtSubtitleRead.verdict_failures, 0) >= SHELVED_AT
+
 
 @dataclass(frozen=True, slots=True)
 class DueVideo:
@@ -181,6 +191,9 @@ def _due(now: datetime) -> Any:
                 _REFERENCE <= _second_age(now),
             ),
         ),
+        # A shelved video waits the second age from its last attempt,
+        # whatever came of it.
+        or_(~_SHELVED, YtSubtitleRead.last_attempt_at <= _second_age(now)),
     ]
     if not settings.youtube_subtitles_backfill_enabled:
         conditions.append(_inside_horizon(now))
@@ -206,11 +219,12 @@ async def due_videos(
 ) -> tuple[int, Sequence[DueVideo]]:
     """How many videos are due, and the first ``limit`` of them.
 
-    With the backfill on, those the poll loop still tracks come before
-    any past its horizon, whatever their lengths: a new video is read at
-    its first age while the backfill runs. In each group, those that have
-    never failed come before any that has, the longest first, and among
-    one length the newest.
+    A shelved video comes after everything else due. With the backfill
+    on, those the poll loop still tracks come before any past its
+    horizon, whatever their lengths: a new video is read at its first
+    age while the backfill runs. In each group, those that have never
+    failed come before any that has, the longest first, and among one
+    length the newest.
     """
     statement = _due(now)
     total = (
@@ -227,6 +241,7 @@ async def due_videos(
     rows = (
         await session.execute(
             statement.order_by(
+                case((_SHELVED, 1), else_=0).asc(),
                 *backfill_first,
                 # Those that have never failed, before any that has: a
                 # row with no failure and no row at all are both "never".
@@ -313,24 +328,41 @@ async def record_reading(
 
 
 async def record_failure(
-    session: AsyncSession, *, video_id: str, at: datetime
-) -> None:
-    """Count a failure that is not YouTube's answer against the video.
+    session: AsyncSession,
+    *,
+    video_id: str,
+    at: datetime,
+    verdict: bool = False,
+) -> bool:
+    """Count a failure that is not YouTube's answer against the video,
+    and say whether the video is now shelved.
 
     Nothing is marked: a video that has failed is only read after those
-    that have not.
+    that have not. A ``verdict`` — the pass could not say which track is
+    the video's own — is counted as one too, and from ``SHELVED_AT`` of
+    those the video is shelved. Whether it is, is read off the row as it
+    is written.
     """
-    await session.execute(
+    shelved = await session.scalar(
         insert(YtSubtitleRead)
-        .values(video_id=video_id, failures=1, last_attempt_at=at)
+        .values(
+            video_id=video_id,
+            failures=1,
+            verdict_failures=int(verdict),
+            last_attempt_at=at,
+        )
         .on_conflict_do_update(
             index_elements=[YtSubtitleRead.video_id],
             set_={
                 "failures": YtSubtitleRead.failures + 1,
+                "verdict_failures": YtSubtitleRead.verdict_failures
+                + int(verdict),
                 "last_attempt_at": at,
             },
         )
+        .returning(_SHELVED)
     )
+    return bool(shelved)
 
 
 async def stored_kinds(

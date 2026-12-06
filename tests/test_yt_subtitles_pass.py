@@ -80,6 +80,7 @@ class FakeEngine:
         self.spent = subtitles.Spent()
         self.closed = False
         self.track_status = 200
+        self.track_body = BODY
 
     def extract_info(
         self, url: str, *, download: bool, process: bool
@@ -201,7 +202,7 @@ def engine(pace_settings: None, monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
 
     def answer(request: httpx.Request) -> httpx.Response:
         fake.asked_tracks.append(str(request.url))
-        return httpx.Response(fake.track_status, content=BODY)
+        return httpx.Response(fake.track_status, content=fake.track_body)
 
     monkeypatch.setattr(
         subtitles,
@@ -811,7 +812,8 @@ async def test_the_third_video_s_bot_check_halts_collection(
     assert await reading(database, videos[2]) is None
     recorded = await runs(database)
     assert recorded[0].outcome is YtSubtitleRunOutcome.HALTED
-    assert recorded[0].error == BOT_CHECK
+    # The error names the video the check came on, for a person to read.
+    assert recorded[0].error == f"{videos[2]}: {BOT_CHECK}"
 
     # While it is not resumed, no run asks for anything.
     engine.asked.clear()
@@ -847,6 +849,32 @@ async def test_a_track_refused_is_a_bot_check(
 
     assert summary.outcome is YtSubtitleRunOutcome.HALTED
     assert await reading(database, video) is None
+    recorded = await runs(database)
+    # The error names the video whose track was refused.
+    assert recorded[0].error == (
+        f"{video}: YouTube answered {status} for the track"
+    )
+
+
+async def test_a_track_that_cannot_be_read_fails_the_run_naming_the_video(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = generated(video)
+    engine.track_body = b"<html>a page where a track should be</html>"
+
+    summary = await _run(database, pace)
+
+    assert summary.outcome is YtSubtitleRunOutcome.FAILED
+    assert (
+        summary.error
+        == f"{video}: the track's answer is not a track but <html>"
+    )
+    row = await reading(database, video)
+    assert row is not None
+    # Counted, and nothing marked: the video is still due.
+    assert (row.failures, row.first_read_at) == (1, None)
+    assert await _due(database) == [video]
 
 
 # --- failures and refusals ---------------------------------------------------
@@ -859,8 +887,10 @@ async def test_a_failure_ends_the_run_and_marks_nothing(
     engine.answers[videos[0]] = route_down()
 
     first = await _run(database, pace)
-    # The run ends at the failure: the second video is not asked for.
+    # The run ends at the failure, naming the video: the second video is
+    # not asked for.
     assert first.outcome is YtSubtitleRunOutcome.FAILED
+    assert first.error == f"{videos[0]}: unable to download webpage"
     assert engine.asked == videos[:1]
 
     # The one that failed now goes after the one that never has.
@@ -869,6 +899,8 @@ async def test_a_failure_ends_the_run_and_marks_nothing(
     assert engine.asked[-2:] == [videos[1], videos[0]]
     assert await _outcome(database, videos[1]) is YtSubtitleReading.NONE
 
+    # However many times it fails by the route, the run ends on it and
+    # nothing is shelved.
     for _ in range(10):
         assert (
             await _run(database, pace)
@@ -878,6 +910,7 @@ async def test_a_failure_ends_the_run_and_marks_nothing(
     assert row is not None
     # One failure in each of the twelve runs so far, and nothing marked.
     assert (row.failures, row.first_read_at) == (12, None)
+    assert row.verdict_failures == 0
     assert (await _due(database))[0] == videos[0]
 
     engine.answers[videos[0]] = generated(videos[0])
@@ -1023,7 +1056,7 @@ async def test_where_nothing_names_the_video_s_own_the_channel_s_language_decide
     assert stored is not None and stored.language == "en"
 
 
-async def test_a_channel_in_another_language_fails_the_run_naming_the_languages(
+async def test_a_channel_in_another_language_fails_the_run_naming_the_video(
     database: Database, engine: FakeEngine, pace: Pace
 ) -> None:
     await seed_channel(database, number=2, lang=YtLang.OTHER)
@@ -1034,12 +1067,127 @@ async def test_a_channel_in_another_language_fails_the_run_naming_the_languages(
 
     assert summary.outcome is YtSubtitleRunOutcome.FAILED
     assert summary.error is not None
+    assert summary.error.startswith(f"{video}: ")
     assert "ar, de" in summary.error and "other" in summary.error
     row = await reading(database, video)
     assert row is not None
     # A failure like any other: counted, and nothing marked.
     assert (row.failures, row.first_read_at) == (1, None)
     assert await _due(database) == [video]
+
+
+async def test_from_the_second_verdict_the_video_is_shelved_and_the_run_reads_on(
+    database: Database,
+    engine: FakeEngine,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backfill on, a video inside the horizon the pass cannot choose a
+    track for ends one run. The next meets it again, shelves it and reads
+    on to the backfill's; it is asked for again only at the second age."""
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+    await seed_channel(database, lang=YtLang.RU)
+    new = await seed_video(database, 1, published=NOW - 10 * DAY, minutes=10)
+    old = await seed_video(database, 2, published=NOW - 60 * DAY, minutes=50)
+    engine.answers[new] = dubbed(new, "en", "es")
+    engine.answers[old] = generated(old)
+
+    # The first time: the run ends on it, naming the video.
+    first = await _run(database, pace)
+    assert first.outcome is YtSubtitleRunOutcome.FAILED
+    assert first.error == (
+        f"{new}: generated tracks in en, es and nothing names the video's "
+        "own; no track is in the channel's language, ru"
+    )
+    assert engine.asked == [new]
+
+    # The second time: the video is met first, as one that has failed
+    # once is, the verdict shelves it, and the run reads on to the
+    # backfill's video and its end.
+    engine.asked.clear()
+    second = await _run(database, pace)
+    assert (second.outcome, second.read, second.found) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        1,
+    )
+    assert engine.asked == [new, old]
+    assert second.line().endswith(f"complete; shelved {new}")
+    row = await reading(database, new)
+    assert row is not None
+    assert (row.failures, row.verdict_failures, row.first_read_at) == (
+        2,
+        2,
+        None,
+    )
+    recorded = await runs(database)
+    assert recorded[0].outcome is YtSubtitleRunOutcome.FAILED
+    assert recorded[1].outcome is YtSubtitleRunOutcome.COMPLETE
+
+    # Not before the second age from the last attempt: a day short of it,
+    # nothing is asked for.
+    pace.now = NOW + 27 * DAY
+    engine.asked.clear()
+    idle = await _run(database, pace)
+    assert (idle.outcome, idle.read, engine.asked) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        0,
+        [],
+    )
+
+    # A month later it is asked for again, YouTube names a track of the
+    # channel's language at last, and the video is read like any other.
+    pace.now = NOW + 29 * DAY
+    engine.answers[new] = dubbed(new, "ru", "en")
+    read = await _run(database, pace)
+    assert (read.outcome, read.found, read.shelved, engine.asked) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        [],
+        [new],
+    )
+    assert await _outcome(database, new) is YtSubtitleReading.FOUND
+    # The video's own Russian track beside the English dub's captions.
+    russian = await track(database, new, RU)
+    assert russian is not None and russian.language == "ru"
+    english = await track(database, new, EN)
+    assert english is not None and english.language == "en"
+
+
+async def test_a_shelved_video_failing_by_the_route_at_its_second_age_ends_the_run(
+    database: Database,
+    engine: FakeEngine,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the second age a shelved video is asked for again. A failure of
+    the route's there ends the run as on any video, and the video waits
+    another second age from that attempt."""
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+    await seed_channel(database, lang=YtLang.RU)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+    engine.answers[video] = dubbed(video, "en", "es")
+    assert (await _run(database, pace)).outcome is YtSubtitleRunOutcome.FAILED
+    assert (await _run(database, pace)).shelved == [video]
+
+    pace.now = NOW + 29 * DAY
+    engine.answers[video] = route_down()
+    failed = await _run(database, pace)
+    assert failed.outcome is YtSubtitleRunOutcome.FAILED
+    assert failed.error == f"{video}: unable to download webpage"
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.failures, row.verdict_failures) == (3, 2)
+
+    # That attempt counts: a day short of another second age, nothing.
+    pace.now = NOW + 56 * DAY
+    engine.asked.clear()
+    idle = await _run(database, pace)
+    assert (idle.outcome, idle.read, engine.asked) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        0,
+        [],
+    )
 
 
 # --- the record --------------------------------------------------------------

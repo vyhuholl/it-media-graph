@@ -12,6 +12,12 @@ things stop it before the list is done, each saying why:
   YouTube would not serve, each of another channel — halted, and no later
   run makes a request until ``itgraph yt subtitles --resume``.
 
+A failure of the pass's own. The first time it cannot say which track
+is the video's own ends the run like any failure; from the second the
+video is shelved — asked again only at the second age, after everything
+else due — the failure is counted, and the run reads on. Whatever ends a
+run on a video, its error names the video.
+
 While a run is halted and not resumed, every run records itself as
 halted having made no request, and ends well: the schedule raises
 nothing, and the monitoring says it.
@@ -22,7 +28,7 @@ Logs carry ids and counts, never the proxy's password and never a title.
 import asyncio
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -59,6 +65,7 @@ from itgraph.yt.subtitles import (
     RefusedChannels,
     Spent,
     SubtitlesError,
+    Verdict,
 )
 
 __all__ = ["SubtitlesSummary", "run_subtitles"]
@@ -80,13 +87,19 @@ def _now() -> datetime:
 
 @dataclass(slots=True)
 class SubtitlesSummary:
-    """What one run did, how it ended, and what else there is to say."""
+    """What one run did, how it ended, and what else there is to say.
+
+    ``shelved`` names the videos the run shelved: ones it has now failed
+    twice or more to say which track is the video's own — counted, and
+    read past.
+    """
 
     due: int = 0
     read: int = 0
     found: int = 0
     none: int = 0
     unreadable: int = 0
+    shelved: list[str] = field(default_factory=list)
     spent: Spent | None = None
     outcome: YtSubtitleRunOutcome = YtSubtitleRunOutcome.COMPLETE
     error: str | None = None
@@ -107,6 +120,8 @@ class SubtitlesSummary:
             f"requests {self.requests}, bytes {self.bytes}, "
             f"{self.outcome.value}"
         )
+        if self.shelved:
+            line += f"; shelved {', '.join(self.shelved)}"
         if self.note:
             line += f"; {self.note}"
         return line
@@ -169,26 +184,32 @@ async def _read_video(
     nothing stored.
 
     A refusal is recorded and returned. Everything else the engine or
-    the track's request ended with is raised for the run to answer.
+    the track's request ended with is raised for the run to answer, of
+    the class it came as and naming the video: a person reading the
+    run's error has the id to skip it by.
     """
-    listing = await asyncio.to_thread(
-        subtitles.extract, engine, video.video_id
-    )
-    kept = subtitles.keep(listing, channel_language=video.channel_language)
-    async with database.session() as session:
-        stored = await stored_kinds(session, video.video_id)
-    wanted = [
-        track
-        for track in kept
-        if track.lang not in stored or better(track.kind, stored[track.lang])
-    ]
-    read: list[tuple[subtitles.Kept, list[Line]]] = []
-    for track in wanted:
-        # The gap before each track, as before every other request.
-        await sleep(settings.youtube_subtitles_gap_seconds)
-        lines = await subtitles.fetch_track(client, track, spent)
-        if lines:
-            read.append((track, lines))
+    try:
+        listing = await asyncio.to_thread(
+            subtitles.extract, engine, video.video_id
+        )
+        kept = subtitles.keep(listing, channel_language=video.channel_language)
+        async with database.session() as session:
+            stored = await stored_kinds(session, video.video_id)
+        wanted = [
+            track
+            for track in kept
+            if track.lang not in stored
+            or better(track.kind, stored[track.lang])
+        ]
+        read: list[tuple[subtitles.Kept, list[Line]]] = []
+        for track in wanted:
+            # The gap before each track, as before every other request.
+            await sleep(settings.youtube_subtitles_gap_seconds)
+            lines = await subtitles.fetch_track(client, track, spent)
+            if lines:
+                read.append((track, lines))
+    except (Failure, Halt) as error:
+        raise type(error)(f"{video.video_id}: {error}") from error
     at = clock()
     async with database.session() as session:
         for track, lines in read:
@@ -267,6 +288,7 @@ async def _one_run(
             if summary.read:
                 # The gap before the next video, as between its requests.
                 await sleep(settings.youtube_subtitles_gap_seconds)
+            shelved = False
             try:
                 outcome = await _read_video(
                     database,
@@ -287,12 +309,26 @@ async def _one_run(
                         reason=refusal.reason,
                     )
                 outcome = YtSubtitleReading.UNREADABLE
-            except Failure:
+            except Failure as error:
+                verdict = isinstance(error, Verdict)
                 async with database.session() as session:
-                    await record_failure(
-                        session, video_id=video.video_id, at=clock()
+                    shelved = await record_failure(
+                        session,
+                        video_id=video.video_id,
+                        at=clock(),
+                        verdict=verdict,
                     )
-                raise
+                # From the second verdict the video is shelved, and the
+                # run reads past it. Any other failure ends the run, on a
+                # shelved video as on any other.
+                if not (verdict and shelved):
+                    raise
+                summary.shelved.append(video.video_id)
+            if shelved:
+                # Its page was served, as any read video's: the row of
+                # refusals is broken, and the run reads on.
+                refusals.clear()
+                continue
             summary.read += 1
             _count(summary, outcome)
             if outcome is not YtSubtitleReading.UNREADABLE:

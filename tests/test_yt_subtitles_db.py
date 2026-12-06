@@ -269,6 +269,41 @@ async def test_inside_the_horizon_one_that_failed_still_comes_first(
     assert await _due(database) == [failed, old]
 
 
+async def test_a_shelved_video_is_due_again_at_its_second_age_and_comes_last(
+    database: Database, schedule: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shelved video waits the second age from its last attempt, and
+    then comes after everything else due: after one that failed once,
+    though that be shorter, and after the backfill's."""
+    await seed_channel(database)
+    shelved = await seed_video(
+        database, 1, published=NOW - 10 * DAY, minutes=50
+    )
+    failed = await seed_video(database, 2, published=NOW - 10 * DAY, minutes=5)
+    await seed_video(database, 3, published=NOW - 400 * DAY)
+    async with database.session() as session:
+        for _ in range(2):
+            await record_failure(
+                session,
+                video_id=shelved,
+                at=NOW - 27 * DAY,
+                verdict=True,
+            )
+        await record_failure(session, video_id=failed, at=NOW - HOUR)
+        await session.commit()
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+
+    # 27 days after its last attempt: not due.
+    assert await _due(database) == [video_id(2), video_id(3)]
+
+    # 29 days after: due again, after everything else.
+    assert await _due(database, now=NOW + 2 * DAY) == [
+        video_id(2),
+        video_id(3),
+        video_id(1),
+    ]
+
+
 async def test_a_due_video_carries_its_channel_and_its_language(
     database: Database, schedule: None
 ) -> None:
@@ -493,6 +528,35 @@ async def test_a_failure_counts_and_leaves_the_video_due(
     assert row.first_read_at is None
     assert row.last_attempt_at == NOW - HOUR
     assert await _due(database) == [video]
+
+
+async def test_a_verdict_failure_is_counted_as_one_and_shelves_at_the_second(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+    async with database.session() as session:
+        # A failure of the route's, then one verdict: nothing is shelved.
+        assert not await record_failure(
+            session, video_id=video, at=NOW - 4 * HOUR
+        )
+        assert not await record_failure(
+            session, video_id=video, at=NOW - 3 * HOUR, verdict=True
+        )
+        # The second verdict shelves the video.
+        assert await record_failure(
+            session, video_id=video, at=NOW - 2 * HOUR, verdict=True
+        )
+        await session.commit()
+
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.failures, row.verdict_failures) == (3, 2)
+    # Nothing is marked by it, and it is not asked for before the second
+    # age from its last attempt.
+    assert row.first_read_at is None
+    assert await _due(database) == []
+    assert await _due(database, now=NOW + 27 * DAY) == []
 
 
 async def test_a_video_is_skipped_by_hand(

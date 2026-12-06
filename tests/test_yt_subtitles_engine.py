@@ -759,7 +759,7 @@ def test_where_nothing_names_the_video_s_and_the_channel_cannot(
     channel: YtLang | None,
     said: str,
 ) -> None:
-    with pytest.raises(subtitles.Failure) as failed:
+    with pytest.raises(subtitles.Verdict) as failed:
         subtitles.keep(_listing(*tracks), channel_language=channel)
     # The languages found are named, for the operator to read.
     assert said in str(failed.value)

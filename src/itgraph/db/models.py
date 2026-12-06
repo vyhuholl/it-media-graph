@@ -2481,10 +2481,13 @@ class YtSubtitleRead(Base):
     age fills both. ``failures`` counts the times YouTube was asked and
     the pass failed for a reason that is not YouTube's answer — nothing
     is ever marked by one; a video that has failed is only read after
-    those that have not. ``last_attempt_at`` is the last time YouTube
-    was asked for the video, whatever came of it: what the daily ceiling
-    counts. ``reason`` is YouTube's for a video it will not serve, or
-    the operator's for one skipped by hand.
+    those that have not. ``verdict_failures`` counts those of them in
+    which the pass could not say which track is the video's own: from
+    the second the video is shelved, asked again only at the second age
+    and after everything else due. ``last_attempt_at`` is the last time
+    YouTube was asked for the video, whatever came of it: what the daily
+    ceiling counts. ``reason`` is YouTube's for a video it will not
+    serve, or the operator's for one skipped by hand.
     """
 
     __tablename__ = "yt_subtitle_reads"
@@ -2509,6 +2512,9 @@ class YtSubtitleRead(Base):
         _pg_enum(YtSubtitleReading, "yt_subtitle_reading")
     )
     failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    verdict_failures: Mapped[int] = mapped_column(
+        Integer, server_default=text("0")
+    )
     last_attempt_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
