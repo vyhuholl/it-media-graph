@@ -386,7 +386,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 - **WHEN** the bot's pod is rendered
 - **THEN** it holds its own database role's URL, the bot's token, the alert chat's id and the ids of its three topics — Telegram's, English and Russian
-- **AND** no superuser URL, Telegram API credential, proxy password, B2 key or YouTube key
+- **AND** no superuser URL, Telegram API credential, proxy password, B2 key, YouTube key or summaries key
 
 #### Scenario: The analysis jobs
 
@@ -397,13 +397,19 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 - **WHEN** the collector's pod is rendered
 - **THEN** it holds the database's URL, the Telegram API credentials and the proxy's settings
-- **AND** no bot token, B2 key, YouTube key or alert chat id
+- **AND** no bot token, B2 key, YouTube key, summaries key or alert chat id
 
 #### Scenario: The subtitles job
 
 - **WHEN** the subtitles job's pod is rendered
 - **THEN** it holds the database's URL and the second proxy's settings
-- **AND** no Telegram API credential, no YouTube key, no bot token, no alert chat id and no password of the collector's proxy
+- **AND** no Telegram API credential, no YouTube key, no summaries key, no bot token, no alert chat id and no password of the collector's proxy
+
+#### Scenario: The summaries job
+
+- **WHEN** the summaries job's pod is rendered
+- **THEN** it holds the database's URL, the summaries' key and the provider's settings
+- **AND** no Telegram API credential, no password of either proxy, no YouTube key, no bot token and no alert chat id
 
 #### Scenario: A new bot token
 
@@ -424,6 +430,11 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 - **WHEN** the second proxy's outbound or password changes and the role runs
 - **THEN** the second proxy restarts, and neither the collector nor its proxy does
+
+#### Scenario: A new key for the summaries
+
+- **WHEN** the summaries' key or the provider's settings change and the role runs
+- **THEN** no long-running workload restarts
 
 #### Scenario: The reader's password
 
@@ -449,7 +460,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 ### Requirement: Egress Is Denied Unless Named
 
-Every pod's outbound traffic SHALL be denied except what its workload needs. Passes making no external request — including scoring, baselines, and YouTube's rising selection without a key — SHALL reach DNS and the database alone. The collector and the subtitles job SHALL reach only DNS, the database, and their own proxy.
+Every pod's outbound traffic SHALL be denied except what its workload needs. Passes making no external request — including scoring, baselines, and YouTube's rising selection without a key — SHALL reach DNS and the database alone. The collector and the subtitles job SHALL reach only DNS, the database, and their own proxy. The summaries job SHALL reach DNS, the database and the internet, and neither proxy.
 
 #### Scenario: The collector going direct
 
@@ -473,6 +484,16 @@ Every pod's outbound traffic SHALL be denied except what its workload needs. Pas
 - **WHEN** a pod with the subtitles job's labels connects to the collector's proxy
 - **THEN** the connection does not leave the namespace
 
+#### Scenario: The summaries job going direct
+
+- **WHEN** a pod with the summaries job's labels opens a connection to an address on the internet
+- **THEN** the connection is accepted
+
+#### Scenario: The summaries job at either proxy
+
+- **WHEN** a pod with the summaries job's labels connects to either proxy
+- **THEN** the connection does not leave the namespace
+
 #### Scenario: An analysis job
 
 - **WHEN** a detection or baseline pod, or a YouTube scoring or baseline pod, opens a connection to an address on the internet
@@ -485,11 +506,11 @@ Every pod's outbound traffic SHALL be denied except what its workload needs. Pas
 
 ### Requirement: Only Named Workloads Reach The Internet
 
-Only the proxies, the bot, the YouTube collection jobs, the backup, and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet, along with short-lived operator pods that need external access.
+Only the proxies, the bot, the YouTube collection jobs, the backup, the summaries job where a summaries key is configured, and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet, along with short-lived operator pods that need external access.
 
 #### Scenario: External workloads
 
-- **WHEN** either proxy, the bot, a YouTube collection job, the backup, or YouTube's rising selection with a key opens a connection to the internet
+- **WHEN** either proxy, the bot, a YouTube collection job, the backup, YouTube's rising selection with a key or the summaries job with a key opens a connection to the internet
 - **THEN** the connection is accepted
 
 #### Scenario: Short-lived pods that may leave
@@ -520,7 +541,7 @@ The database SHALL also be served at a fixed ClusterIP, given as an input, where
 
 ### Requirement: An Environment Says Whether It Collects
 
-Whether an environment runs the collector SHALL be an input with no default. Where it does not, the collector SHALL stay at zero replicas, the proxy's only outbound SHALL close every connection, and the role SHALL refuse any other outbound for either proxy, a YouTube key and an off-site store. Where it does, the role SHALL refuse a closing outbound for either proxy. No task of the role SHALL write a session.
+Whether an environment runs the collector SHALL be an input with no default. Where it does not, the collector SHALL stay at zero replicas, the proxy's only outbound SHALL close every connection, and the role SHALL refuse any other outbound for either proxy, a YouTube key, a summaries key and an off-site store. Where it does, the role SHALL refuse a closing outbound for either proxy. No task of the role SHALL write a session.
 
 #### Scenario: A test environment
 
@@ -541,7 +562,7 @@ Whether an environment runs the collector SHALL be an input with no default. Whe
 
 #### Scenario: A key or a store where collection is off
 
-- **WHEN** the role is given a YouTube key or an off-site store where collection is off
+- **WHEN** the role is given a YouTube key, a summaries key or an off-site store where collection is off
 - **THEN** it fails before changing anything, naming the inputs and printing neither value
 
 #### Scenario: The collector's spec is tried without an account
@@ -994,4 +1015,38 @@ Where a YouTube key is configured, the role SHALL schedule `itgraph yt subtitles
 
 - **GIVEN** the console's subtitles variant, which holds none
 - **WHEN** `itgraph yt subtitles` starts in it
+- **THEN** its settings load
+
+### Requirement: Summaries Run Hourly Where A Key Is Configured
+
+Where a summaries key is configured, the role SHALL schedule `itgraph yt summarize` hourly, with no retry and a deadline that ends a stuck run. Where none is, it SHALL schedule nothing of the kind, and no pod SHALL hold the key.
+
+#### Scenario: A host with a key
+
+- **GIVEN** an environment with a summaries key
+- **WHEN** the role has run
+- **THEN** the summaries job is scheduled hourly
+- **AND** a run missed while the host was off starts when it is back
+
+#### Scenario: A host without a key
+
+- **GIVEN** an environment without a summaries key
+- **WHEN** the role has run
+- **THEN** no summaries job exists, and no pod holds the key
+
+### Requirement: A Console Variant Holds The Summaries' Key
+
+`scripts/on-host.sh --summaries` SHALL run a command in a Job that reaches the database and the internet, holding the summaries' key and the provider's settings and no Telegram credential. The variant SHALL exist only where a summaries key is configured.
+
+#### Scenario: The first run by hand
+
+- **GIVEN** an environment with a summaries key
+- **WHEN** `scripts/on-host.sh --summaries yt summarize --limit 3` is run
+- **THEN** the command runs in a pod that can reach the database and the internet
+- **AND** the pod holds neither a Telegram API credential nor the password of either proxy
+
+#### Scenario: A command that needs no Telegram credentials
+
+- **GIVEN** the console's summaries variant, which holds none
+- **WHEN** `itgraph yt summarize` starts in it
 - **THEN** its settings load

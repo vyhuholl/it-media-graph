@@ -1,0 +1,463 @@
+# youtube-summaries Specification
+
+## Purpose
+A summary of every video that has a stored subtitle track — a few sentences in the track's language, written by a model reached over an API — so that a search finds a video by what it is about as a whole, and the rules that keep that asking slow, small and stoppable.
+
+## Requirements
+
+### Requirement: A Video Is Summarized From One Track
+
+The system SHALL summarize a video from its English track where one is stored, otherwise from its Russian one. A video with no stored track SHALL NOT be summarized.
+
+#### Scenario: A video with both tracks
+
+- **GIVEN** a video with an English track and a Russian one stored
+- **WHEN** its subtitles are summarized
+- **THEN** the summary is made from the English track alone
+
+#### Scenario: A video with Russian alone
+
+- **GIVEN** a video with a Russian track and no English one
+- **WHEN** its subtitles are summarized
+- **THEN** the summary is made from the Russian track
+
+#### Scenario: A video with no track
+
+- **GIVEN** a video with a title and a description and no stored track
+- **WHEN** a run finds videos due
+- **THEN** the video is not among them
+
+### Requirement: A Summary Is Prose In The Track's Language
+
+A stored summary SHALL be the model's answer as it was given, trimmed of the whitespace around it: connected prose of a few sentences, in the language of the track it was made from, of no more than `youtube_summaries_max_words` words, 120 by default. The request SHALL name that language and that limit, and ask for no list, no heading and no preamble. An answer that is empty, cut off by its length, or longer than three times the limit SHALL NOT be stored.
+
+#### Scenario: What the request asks
+
+- **WHEN** a video's English track is sent
+- **THEN** the request asks for a summary in English of at most 120 words, in connected sentences
+
+#### Scenario: A Russian track
+
+- **WHEN** a video's Russian track is sent
+- **THEN** the request asks for the summary in Russian
+
+#### Scenario: An answer far past the limit
+
+- **GIVEN** an answer of 400 words
+- **WHEN** it arrives
+- **THEN** it is not stored, and the video is refused with the answer's length as the reason
+
+#### Scenario: An answer cut off
+
+- **GIVEN** an answer the model stopped writing at its limit of tokens
+- **WHEN** it arrives
+- **THEN** it is not stored, and the video is refused
+
+### Requirement: What Is Sent Of A Video
+
+The request SHALL carry the video's title, its description and its track's lines joined in order without their timings, and nothing else of the database: no note, no review and nothing of the operator's.
+
+#### Scenario: What a request holds
+
+- **GIVEN** a video with a title, a description and a track of 600 lines
+- **WHEN** the track is summarized
+- **THEN** the request holds the title, the description and the 600 lines' texts in order, and no start and no duration
+
+#### Scenario: Nothing of the operator's
+
+- **WHEN** a track is summarized
+- **THEN** nothing a person wrote into the database is sent: no review, no note and no reason
+
+### Requirement: The Provider Is Configuration
+
+The pass SHALL ask the model `youtube_summaries_model` at `youtube_summaries_base_url` with the key `youtube_summaries_api_key`, through an OpenAI-compatible chat completion. Whatever `youtube_summaries_request_extra` holds SHALL be added to the request's body, for a provider's own switches.
+
+#### Scenario: Another provider
+
+- **GIVEN** another provider's address, key and model set as inputs
+- **WHEN** a run asks for a summary
+- **THEN** the request goes to that address with that key and that model, and no code changes
+
+#### Scenario: A provider's own switch
+
+- **GIVEN** `youtube_summaries_request_extra` holding a switch of the provider
+- **WHEN** a request is made
+- **THEN** the switch is in its body beside the model and the messages
+
+### Requirement: The Pass Refuses Without Its Key
+
+With no key configured, the command SHALL exit non-zero naming what is missing, before any request and before any run is recorded.
+
+#### Scenario: A run by hand without a key
+
+- **GIVEN** no summaries key configured
+- **WHEN** `itgraph yt summarize` is run
+- **THEN** it exits non-zero, naming the missing key
+- **AND** no request is made and no run is recorded
+
+### Requirement: No Log Or Record Holds The Key
+
+The key SHALL appear in no run's error and in no log line. A provider's message that echoes it SHALL be recorded with it replaced.
+
+#### Scenario: A message that echoes the key
+
+- **GIVEN** a provider answering an error whose message holds the key it was given
+- **WHEN** the run records the error
+- **THEN** the stored error holds a mark where the key was
+
+### Requirement: A Video Is Summarized Once, Again When Its Track Changes
+
+A video's summary SHALL name the track it was made from — its language and the time it was read — and the model that wrote it. A track replaced by a better one, the arrival of the video's English track, or another configured model SHALL summarize the video again, whole. While its track and the model stay, a video MUST NOT be summarized again. A track removed SHALL take the summary made from it.
+
+#### Scenario: A better track replaces the stored one
+
+- **GIVEN** a video summarized from a generated track, and a reading that stores a track written by hand in its place
+- **WHEN** the pass runs
+- **THEN** the video is summarized again from the track written by hand
+
+#### Scenario: The English track arrives
+
+- **GIVEN** a video summarized from its Russian track, and a later reading that stores its English track
+- **WHEN** the pass runs
+- **THEN** it is summarized again from the English track
+
+#### Scenario: An unchanged track is left alone
+
+- **GIVEN** a video whose track was not replaced by its second reading
+- **WHEN** the pass runs
+- **THEN** the video is not summarized again
+
+#### Scenario: Another model is configured
+
+- **GIVEN** summaries written by one model, and inputs naming another
+- **WHEN** the pass runs
+- **THEN** the videos are summarized again under the new model's name
+
+#### Scenario: The track a summary was made from is removed
+
+- **GIVEN** a video whose summarized track is removed, its other track still stored
+- **WHEN** the pass runs
+- **THEN** the old summary is gone, and the video is summarized from the track that remains
+
+### Requirement: The Stock Is Off Until Switched On
+
+While the backfill is off, a video SHALL be summarized only while the poll loop still tracks it. Switched on, a video of any age with a stored track SHALL be. The switch SHALL be an input of the role, off by default.
+
+#### Scenario: Off
+
+- **GIVEN** the backfill off, and a video 60 days old with a stored track that was never summarized
+- **WHEN** a run finds videos due
+- **THEN** the video is not asked for
+
+#### Scenario: Off, and a video the loop still tracks
+
+- **GIVEN** the backfill off, and a video 10 days old with a stored track that was never summarized
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are summarized
+
+#### Scenario: On
+
+- **GIVEN** the backfill on, and a video 60 days old with a stored track that was never summarized
+- **WHEN** a run finds videos due
+- **THEN** its subtitles are summarized
+
+### Requirement: Videos Inside The Horizon Are Summarized Before The Stock's
+
+While the backfill is on, a video the poll loop still tracks SHALL be summarized before any video past its horizon, whatever their lengths. Within each group the order SHALL be as the other requirements say.
+
+#### Scenario: A new video and an old long one
+
+- **GIVEN** the backfill on, a ten-minute video ten days old that was never summarized and a five-hour video two years old that was never summarized
+- **WHEN** a run summarizes
+- **THEN** the ten-minute video is summarized first
+
+### Requirement: Due Videos Are Summarized Longest First
+
+The videos due SHALL be summarized with those that have never failed on the route before any that has, longest first in each group, and among those of one length the newest first.
+
+#### Scenario: Three lengths
+
+- **GIVEN** three videos due, of 50, 5 and 20 minutes
+- **WHEN** a run summarizes them
+- **THEN** they are summarized in the order 50, 20, 5 minutes
+
+#### Scenario: One length
+
+- **GIVEN** two videos due of one length, one a day old and the other a week
+- **WHEN** a run summarizes them
+- **THEN** the day-old one is first
+
+#### Scenario: One that failed
+
+- **GIVEN** three videos due, of 50, 5 and 20 minutes, the one of 50 having failed once
+- **WHEN** a run summarizes them
+- **THEN** they are summarized in the order 20, 5, 50 minutes
+
+### Requirement: Nothing Paces The Pass But Itself
+
+The pass SHALL ask for one video at a time, never two requests at once, and SHALL wait `youtube_summaries_gap_seconds`, 1 by default, between the end of one request and the start of the next. Of a video it SHALL make one request.
+
+#### Scenario: Two videos due
+
+- **GIVEN** two videos due
+- **WHEN** a run summarizes them
+- **THEN** the second request begins no earlier than the gap that follows the end of the first
+
+#### Scenario: What a video costs
+
+- **WHEN** a video is summarized
+- **THEN** one request is made, and the tokens the answer names are counted
+
+### Requirement: A Daily Ceiling Of Videos
+
+A run SHALL summarize at most `youtube_summaries_run_videos` videos, 150 by default — an input of the role, as the daily ceiling is. Once the videos asked in the last 24 hours reach `youtube_summaries_daily_videos` — an input of the role, 0 by default — the pass SHALL ask for none. A video counts as asked when a request was made for it, whatever came of it, and once. What a ceiling leaves SHALL stay due.
+
+#### Scenario: The default
+
+- **GIVEN** the daily ceiling at 0 and videos due
+- **WHEN** a run finds them
+- **THEN** no request is made
+- **AND** the run is recorded as complete
+
+#### Scenario: The ceiling reached
+
+- **GIVEN** the daily ceiling at 1,000 and 1,000 videos asked for in the last 24 hours
+- **WHEN** a run finds 200 more due
+- **THEN** it asks for none
+- **AND** once enough of those are more than 24 hours old, they are summarized
+
+#### Scenario: A run's own bound
+
+- **GIVEN** 700 videos due, the daily ceiling above that and the run's bound at 150
+- **WHEN** a run summarizes
+- **THEN** it asks for 150
+- **AND** the next run asks for the next 150
+
+#### Scenario: What the day has left
+
+- **GIVEN** the daily ceiling at 5, one video asked for in the last 24 hours and ten videos due
+- **WHEN** a run summarizes
+- **THEN** it asks for four
+- **AND** the next run asks for none, saying the day's ceiling is spent
+
+### Requirement: A Monthly Budget Of Tokens
+
+The pass SHALL count the input and the output tokens every answer names, and SHALL ask for no video once the tokens of the last 30 days reach `youtube_summaries_monthly_tokens` — an input of the role, 0 by default.
+
+#### Scenario: The default
+
+- **GIVEN** the monthly budget at 0 and a video due
+- **WHEN** a run finds it
+- **THEN** no request is made, and the run is recorded as complete
+
+#### Scenario: The budget reached
+
+- **GIVEN** the tokens of the last 30 days at the budget
+- **WHEN** a run finds videos due
+- **THEN** it asks for none
+- **AND** once enough of those tokens are more than 30 days old, it asks again
+
+### Requirement: A 429 Ends The Run And Is Waited Out
+
+The first answer that is a 429 and carries none of the halting codes SHALL end the run at once. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. Nothing SHALL be retried in that run, and no other key, model or address tried in its place.
+
+#### Scenario: The third video of a run
+
+- **GIVEN** two videos summarized in a run
+- **AND** a third whose request is answered 429
+- **WHEN** the answer arrives
+- **THEN** the run ends, and is recorded as rate-limited
+- **AND** the first two keep their summaries, and the third is still due
+
+#### Scenario: A later run while the wait lasts
+
+- **GIVEN** a run rate-limited a quarter of an hour ago
+- **WHEN** the schedule starts another
+- **THEN** it makes no request, and is recorded as rate-limited, waiting until the same moment
+
+#### Scenario: A Retry-After longer than the wait
+
+- **GIVEN** a 429 whose answer carries a `Retry-After` of two hours
+- **WHEN** the run ends
+- **THEN** no run makes a request for two hours
+
+#### Scenario: After the wait
+
+- **GIVEN** a run rate-limited 31 minutes ago, and a video due
+- **WHEN** a run starts
+- **THEN** it asks for the video
+
+### Requirement: A Refused Key Or A Flagged Account Halts Until Resumed
+
+A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_codes` SHALL end the run at once. It SHALL be recorded, and no later run SHALL make any request until `itgraph yt summarize --resume` is run. Nothing SHALL be retried, and no other key, model or address tried in its place.
+
+#### Scenario: The key is refused
+
+- **GIVEN** a key the provider no longer accepts
+- **WHEN** a request is answered 401
+- **THEN** the run ends, and is recorded as halted
+
+#### Scenario: The account is flagged
+
+- **GIVEN** `youtube_summaries_halting_codes` holding `1313`
+- **WHEN** a request is answered 429 with the error code `1313`
+- **THEN** the run ends, and is recorded as halted
+
+#### Scenario: A later run while halted
+
+- **GIVEN** a run halted and not resumed
+- **WHEN** the schedule starts another
+- **THEN** it makes no request, and is recorded as halted
+
+#### Scenario: Resumed
+
+- **GIVEN** a run halted
+- **WHEN** `itgraph yt summarize --resume` is run
+- **THEN** the resume is recorded
+- **AND** the next run asks
+
+### Requirement: A Failure Ends The Run And Leaves The Video Due
+
+A failure of the route — a timeout, a connection that fails, an answer of 5xx — SHALL end the run as failed, leave the video due and count the failure against it. Nothing SHALL be marked by it beyond that count. Whatever ends a run on a video, its error SHALL name the video.
+
+#### Scenario: A timeout
+
+- **GIVEN** two videos summarized in a run
+- **AND** a third whose request times out
+- **WHEN** the run ends
+- **THEN** the first two keep their summaries, the third is still due with one failure, and the error names the third
+
+#### Scenario: A provider's 500
+
+- **GIVEN** a request answered 500
+- **WHEN** the answer arrives
+- **THEN** the run ends as failed, and the video is due still
+
+### Requirement: From The Second Failure The Run Reads On
+
+The second time the route fails on one video, under one track and one model, the video SHALL be refused — recorded with the reason, asked for no more while that track and that model stay — and the run SHALL read on.
+
+#### Scenario: The first failure
+
+- **GIVEN** a video the route has never failed on
+- **WHEN** its request fails
+- **THEN** the run ends as failed
+
+#### Scenario: The second
+
+- **GIVEN** the same video, failed once and never summarized since
+- **WHEN** its request fails again
+- **THEN** the video is recorded as refused, and the run reads on to the next video
+
+#### Scenario: A success clears the count
+
+- **GIVEN** a video that failed once and was then summarized
+- **WHEN** its track changes and the route fails on the new track
+- **THEN** it is a first failure, and the run ends as failed
+
+### Requirement: A Video That Is Refused Is Recorded, Not Retried
+
+A request the provider answers 400, an answer that cannot be stored, and a track longer than `youtube_summaries_max_chars`, which is never asked for, SHALL be recorded as refused, with the reason, and the video SHALL NOT be asked for again while its track and its model stay. The run SHALL carry on. Refusals in a row SHALL end the run as failed once there are three: what is refused whatever the video is a request or an answer the pass has wrong.
+
+#### Scenario: A track too long
+
+- **GIVEN** a video whose track is longer than `youtube_summaries_max_chars`
+- **WHEN** a run reaches it
+- **THEN** no request is made for it, it is recorded as refused with that reason, and the run reads on
+
+#### Scenario: A request the provider will not take
+
+- **GIVEN** a video whose request is answered 400
+- **WHEN** the answer arrives
+- **THEN** the video is recorded as refused with the provider's message, and the run reads on
+
+#### Scenario: Two, then a good one
+
+- **GIVEN** a run that has refused two videos in a row
+- **WHEN** a third is summarized
+- **THEN** the run carries on
+
+#### Scenario: Three in a row
+
+- **GIVEN** a run that has refused two videos in a row
+- **WHEN** a third is refused
+- **THEN** the run ends as failed, naming the three
+
+### Requirement: A Track With Nothing To Say Is Refused
+
+A stored track with no line that carries text SHALL be recorded as refused, with that reason, and asked for no more while it stays as it is.
+
+#### Scenario: Only sound tags
+
+- **GIVEN** a video whose track holds lines and none with a text
+- **WHEN** a run reaches it
+- **THEN** no request is made for it, it is recorded as refused with that reason, and the run reads on
+
+### Requirement: A Refused Video Is Asked Again By Hand
+
+`itgraph yt summarize --retry <video>` SHALL clear the video's refusal and its failures, so that it is due again. For a video that is not stored it SHALL change nothing and exit non-zero.
+
+#### Scenario: Retried
+
+- **GIVEN** a video recorded as refused
+- **WHEN** `itgraph yt summarize --retry` is run with its link or id
+- **THEN** the refusal is gone, and the next run finds the video due
+
+#### Scenario: No such video
+
+- **WHEN** `itgraph yt summarize --retry` is run for a video that is not stored
+- **THEN** the command exits non-zero and changes nothing
+
+### Requirement: Each Run Is Recorded
+
+Every run SHALL be recorded once, at its end: when it started and ended, how it ended — complete, rate-limited, halted or failed — how many videos were due, summarized and refused, the requests it made, the tokens it spent, its error, the moment it waits until and when it was resumed. A process killed part way SHALL leave no row.
+
+#### Scenario: A completed run
+
+- **WHEN** a run summarizes twelve videos and ends with nothing due
+- **THEN** one row says so: complete, twelve summarized, the requests it made and the tokens it spent
+
+#### Scenario: A run that is killed
+
+- **GIVEN** a run killed before its end
+- **WHEN** its rows are read
+- **THEN** there is none of it, and the videos it summarized keep their summaries
+
+### Requirement: A Run By Hand Is Bounded And Reports
+
+`itgraph yt summarize --limit N` SHALL ask for at most N videos whatever the day's ceiling and the month's budget; what it asks for SHALL count towards both. The command SHALL print one line of what the run did and say how it ended.
+
+#### Scenario: Under both ceilings at zero
+
+- **GIVEN** the daily ceiling and the monthly budget at 0, videos due and `--limit 3`
+- **WHEN** the command is run
+- **THEN** at most three videos are asked for
+- **AND** the line says how many were summarized and how the run ended
+
+#### Scenario: A run by hand that halts
+
+- **GIVEN** a run by hand that ends halted
+- **WHEN** the command ends
+- **THEN** it says that nothing more is asked until `--resume`
+
+### Requirement: A Video's Summary Is Read Back By Link
+
+Given a YouTube link or a video id, `itgraph yt summarize` SHALL print what is stored of that video — its summary, the track it was made from and when that was read, the model that wrote it, its tokens and when — or say that none is stored, or that the video was refused and why. It SHALL reach nothing beyond the database.
+
+#### Scenario: A summarized video
+
+- **GIVEN** a video with a stored summary
+- **WHEN** `itgraph yt summarize <id>` is run
+- **THEN** the summary is printed with its track, the model and the moment
+
+#### Scenario: One refused
+
+- **GIVEN** a video recorded as refused
+- **WHEN** `itgraph yt summarize <id>` is run
+- **THEN** it says the video was refused, and the reason
+
+#### Scenario: Never summarized
+
+- **GIVEN** a video with a stored track that was never summarized
+- **WHEN** `itgraph yt summarize <id>` is run
+- **THEN** it says that no summary is stored

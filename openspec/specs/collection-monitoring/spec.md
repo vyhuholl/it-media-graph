@@ -79,6 +79,8 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 | `itgraph_youtube_rising_lookups_timestamp_seconds` | gauge | when the newest scheduled lookup pass ended, 0 when none |
 | `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | gauge | when the newest subtitles run that ended with that outcome — `complete`, `halted` or `failed` — ended, 0 when none |
 | `itgraph_youtube_subtitles_halted` | gauge | 1 while the newest ended subtitles run stopped — on a bot check, or on refusals from three channels in a row — and has not been resumed, else 0 |
+| `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome}` | gauge | when the newest summaries run that ended with that outcome — `complete`, `rate_limited`, `halted` or `failed` — ended, 0 when none |
+| `itgraph_youtube_summaries_halted` | gauge | 1 while the newest ended summaries run stopped — on a refused key, or on a code that names the account — and has not been resumed, else 0 |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | gauge | the oldest alert of that platform's queue not delivered, held ones included, 0 when none |
 | `itgraph_alerts_failing{platform}` | gauge | undelivered alerts of that platform's queue past the failure-report attempts |
 | `itgraph_baselines_completed_timestamp_seconds{platform}` | gauge | that platform's newest completed baseline run, 0 when none |
@@ -202,6 +204,32 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 - **WHEN** a client scrapes
 - **THEN** `itgraph_youtube_subtitles_last_run_timestamp_seconds` is 0 for each outcome, and `itgraph_youtube_subtitles_halted` is 0
 
+#### Scenario: Summaries runs by outcome
+
+- **GIVEN** a summaries run that completed this morning, one that a 429 ended at noon, and none that halted
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome="complete"}` is this morning's and `{outcome="rate_limited"}` noon's
+- **AND** `{outcome="halted"}` is 0 and `itgraph_youtube_summaries_halted` is 0
+
+#### Scenario: Summaries halted
+
+- **GIVEN** a summaries run that stopped on a refused key an hour ago and was not resumed, the newest to have ended
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome="halted"}` is an hour ago
+- **AND** `itgraph_youtube_summaries_halted` is 1
+
+#### Scenario: Summaries resumed
+
+- **GIVEN** a summaries run that stopped on a refused key, since resumed, and no run after it
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_summaries_halted` is 0
+
+#### Scenario: No summaries run
+
+- **GIVEN** no summaries run recorded
+- **WHEN** a client scrapes
+- **THEN** `itgraph_youtube_summaries_last_run_timestamp_seconds` is 0 for each outcome, and `itgraph_youtube_summaries_halted` is 0
+
 #### Scenario: Seeds awaiting their walk
 
 - **GIVEN** two seeds marked three hours and one hour ago, neither walked, and a seed whose walk is complete
@@ -287,7 +315,7 @@ Enforced by its database role, the exporter SHALL read only moments and delivery
 
 ### Requirement: The Exporter Reads Only Timing And Outcomes Of Runs
 
-Enforced by its database role, the exporter SHALL read only when a refresh ended and how; when a resolution was made and by which command; the moments of a scheduled lookup run; and when a subtitles run started, ended, how it ended and when it was resumed.
+Enforced by its database role, the exporter SHALL read only when a refresh ended and how; when a resolution was made and by which command; the moments of a scheduled lookup run; and when a subtitles run or a summaries run started, ended, how it ended and when it was resumed.
 
 #### Scenario: The role cannot read a refresh's counts
 
@@ -299,6 +327,12 @@ Enforced by its database role, the exporter SHALL read only when a refresh ended
 
 - **GIVEN** the exporter's database role
 - **WHEN** it selects how many videos a subtitles run found due or read, or its requests, its bytes or its error
+- **THEN** the database refuses with a permission error
+
+#### Scenario: The role cannot read a summaries run's counts
+
+- **GIVEN** the exporter's database role
+- **WHEN** it selects how many videos a summaries run found due, summarized or refused, or its requests, its tokens, its error or the moment it waits until
 - **THEN** the database refuses with a permission error
 
 #### Scenario: The role cannot read what a resolution found

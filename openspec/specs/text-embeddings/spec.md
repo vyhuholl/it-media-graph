@@ -7,7 +7,7 @@ Semantic vectors over the texts the project already collects — Telegram post t
 
 ### Requirement: What Is Embedded
 
-The system SHALL embed the text of every Telegram message the raw layer holds, the title and description of every YouTube video the raw layer holds, title and description joined into one text, and the subtitles of every video that has a track, as chunks. A message without text SHALL NOT be embedded. A video without a description SHALL still be embedded from its title alone.
+The system SHALL embed the text of every Telegram message the raw layer holds, the title and description of every YouTube video the raw layer holds, title and description joined into one text, the summary of every video that has one, and the subtitles of every video that has a track, as chunks. A message without text SHALL NOT be embedded. A video without a description SHALL still be embedded from its title alone.
 
 #### Scenario: A post with text
 
@@ -17,7 +17,7 @@ The system SHALL embed the text of every Telegram message the raw layer holds, t
 
 #### Scenario: A media-only message
 
-- **GIVEN** a Telegram message whose payload carries no text
+- **GIVEN** a Telegram message whose stored payload carries no text
 - **WHEN** the embedding job runs
 - **THEN** no embedding is made for it
 
@@ -33,6 +33,12 @@ The system SHALL embed the text of every Telegram message the raw layer holds, t
 - **WHEN** the embedding job runs
 - **THEN** the video keeps one embedding made from its title and description
 - **AND** its track gets one embedding a chunk
+
+#### Scenario: A video with a summary
+
+- **GIVEN** a video with a stored summary
+- **WHEN** the embedding job runs
+- **THEN** the summary is embedded as one vector, beside the video's title and description and its chunks
 
 ### Requirement: Embed Once, Re-embed On Change
 
@@ -90,7 +96,7 @@ Each embedding SHALL name the model that produced it. A row whose model is not t
 
 ### Requirement: The Embedding Job
 
-`itgraph embed` SHALL embed texts and subtitle chunks whose embedding is missing or stale, and nothing else, in batches; an interrupted run SHALL be continued by the next, without re-embedding what is already done. The job SHALL reach nothing beyond the database: the model travels in the image, and nothing is downloaded at runtime.
+`itgraph embed` SHALL embed texts, video summaries and subtitle chunks whose embedding is missing or stale, and nothing else, in batches; an interrupted run SHALL be continued by the next, without re-embedding what is already done. The job SHALL reach nothing beyond the database: the model travels in the image, and nothing is downloaded at runtime.
 
 #### Scenario: The nightly increment
 
@@ -128,6 +134,18 @@ Each embedding SHALL name the model that produced it. A row whose model is not t
 - **THEN** no chunk of that video is stored
 - **AND** the next run chunks the video from its first line
 
+#### Scenario: Summaries written since the last run
+
+- **GIVEN** summaries written since the embedding job last ran
+- **WHEN** the job runs
+- **THEN** each is embedded whole, and the summaries embedded before are not touched
+
+#### Scenario: A summary replaced
+
+- **GIVEN** a video summarized again, its new summary stored in place of the old
+- **WHEN** the embedding job runs
+- **THEN** the new summary is embedded and no vector of the old one remains
+
 ### Requirement: Semantic Search
 
 `itgraph search` SHALL embed the query with the configured model, rank Telegram and YouTube texts together by cosine similarity to it, and print the top results with each text's channel, date and a link to the post or video. It SHALL take the sources to search — Telegram, YouTube or both — and search both unless it is given them. It SHALL reach nothing beyond the database.
@@ -157,7 +175,7 @@ Each embedding SHALL name the model that produced it. A row whose model is not t
 #### Scenario: YouTube alone
 
 - **WHEN** a query is searched with YouTube as its source
-- **THEN** every result is a video, found by its title and description or by a chunk of its subtitles
+- **THEN** every result is a video, found by its title and description, by its summary or by a chunk of its subtitles
 
 ### Requirement: A Video's Subtitles Are Embedded As Chunks
 
@@ -241,7 +259,7 @@ A video's subtitle embedding SHALL name the track its chunks were made from — 
 
 ### Requirement: A Video Is Listed Once
 
-`itgraph search` SHALL list a video at most once, by its best vector: the one made from its title and description, or the best of its chunks. A result found by a chunk SHALL carry the chunk's time in the video, and its link SHALL open the video at that time.
+`itgraph search` SHALL list a video at most once, by its best vector: the one made from its title and description, the one made from its summary, or the best of its chunks. A result found by a chunk SHALL carry the chunk's time in the video, and its link SHALL open the video at that time.
 
 #### Scenario: Found in its subtitles
 
@@ -249,11 +267,23 @@ A video's subtitle embedding SHALL name the track its chunks were made from — 
 - **WHEN** YouTube is searched
 - **THEN** the video is listed once, with the chunk's time and a link that opens the video at it
 
+#### Scenario: Found by its summary
+
+- **GIVEN** a video whose title, description and every chunk rank below the last place printed, and whose summary ranks above it
+- **WHEN** YouTube is searched
+- **THEN** the video is listed once, with its title, a link to the video and no time
+
 #### Scenario: Found twice
 
 - **GIVEN** a video whose title and description and one of its chunks both rank
 - **WHEN** YouTube is searched
 - **THEN** it is listed once, by whichever ranks higher
+
+#### Scenario: Found three times
+
+- **GIVEN** a video whose title and description, its summary and one of its chunks all rank
+- **WHEN** YouTube is searched
+- **THEN** it is listed once, by whichever of the three ranks highest
 
 #### Scenario: Found by its title alone
 

@@ -182,7 +182,7 @@ After loading, the restore SHALL compare every table's row count with the rows t
 
 ### Requirement: A Restored Copy Acts On Nobody
 
-After a restore, the copy SHALL cause no message outside the environment's own chat and no request to Telegram, YouTube or B2. Before the bot starts, every undelivered alert, weekly list, second wind entry and rising offer of either platform, and every open day summary marker, SHALL be marked delivered, and the read-back SHALL fail if one remains.
+After a restore, the copy SHALL cause no message outside the environment's own chat and no request to Telegram, YouTube, the summaries' provider or B2. Before the bot starts, every undelivered alert, weekly list, second wind entry and rising offer of either platform, and every open day summary marker, SHALL be marked delivered, and the read-back SHALL fail if one remains.
 
 #### Scenario: An undelivered alert in the dump
 
@@ -240,6 +240,11 @@ After a restore, the copy SHALL cause no message outside the environment's own c
 
 - **WHEN** the restore finishes
 - **THEN** the collector is at zero replicas, no YouTube job exists, and the backup makes no upload
+
+#### Scenario: No summaries request
+
+- **WHEN** the restore finishes
+- **THEN** no summaries job exists, and nothing reaches the summaries' provider
 
 #### Scenario: A second restore
 

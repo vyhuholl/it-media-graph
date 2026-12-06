@@ -54,11 +54,11 @@
 ## 10. Operator steps
 
 - [x] 10.1 **(operator)** Before the release: the off-site tiers against the store's budget — about 100 MB more in a full dump at the stock's end (design.md, Risks).
-- [ ] 10.2 **(operator)** The infrastructure repository: the Standard API Key and the provider's settings in the vault; the production inventory with both ceilings at 0 and the backfill off; the pin at the tag; a panel and an alert for the two series; `README.ru.md`.
-- [ ] 10.3 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
-- [ ] 10.4 **(operator)** The pilot: `scripts/on-host.sh --summaries yt summarize --limit 3`, then what was stored, by `scripts/on-host.sh yt summarize <id>`; then about 200 across the lengths, with `--detach`. Read through the tunnel: lengths and languages of the summaries, refusals and their reasons, the tokens a video. Where the pilot says so: the instruction corrected in a release, and the refused videos brought back with `--retry`.
-- [ ] 10.5 **(operator)** The day's ceiling raised, as the runbook suggests; and, after some days of clean runs, the backfill switched on.
-- [ ] 10.6 **(operator)** Some weeks in: a dozen queries with `--source yt`, and a word on whether 120 words is the right length and whether a summary outscores what it should not (design.md, Open Questions).
+- [x] 10.2 **(operator)** The infrastructure repository: the Standard API Key and the provider's settings in the vault; the production inventory with both ceilings at 0 and the backfill off; the pin at the tag; a panel and an alert for the two series; `README.ru.md`.
+- [x] 10.3 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
+- [x] 10.4 **(operator)** The pilot: `scripts/on-host.sh --summaries yt summarize --limit 3`, then what was stored, by `scripts/on-host.sh yt summarize <id>`; then about 200 across the lengths, with `--detach`. Read through the tunnel: lengths and languages of the summaries, refusals and their reasons, the tokens a video. Where the pilot says so: the instruction corrected in a release, and the refused videos brought back with `--retry`.
+- [x] 10.5 **(operator)** The day's ceiling raised, as the runbook suggests; and, after some days of clean runs, the backfill switched on.
+- [x] 10.6 **(operator)** Some weeks in: a dozen queries with `--source yt`, and a word on whether 120 words is the right length and whether a summary outscores what it should not (design.md, Open Questions).
 
 ## Workflow follow-up
 
