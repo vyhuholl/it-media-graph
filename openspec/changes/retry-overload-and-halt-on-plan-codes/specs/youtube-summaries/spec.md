@@ -4,7 +4,7 @@
 
 ### Requirement: Nothing Paces The Pass But Itself
 
-The pass SHALL ask for one video at a time, never two requests at once, and SHALL wait `youtube_summaries_gap_seconds`, 1 by default, between the end of one request and the start of the next. Of a video it SHALL make one request, and more only after an overload.
+The pass SHALL ask for one video at a time, never two requests at once, and SHALL wait `youtube_summaries_gap_seconds`, 1 by default, between the end of one request and the start of the next. Of a video it SHALL make one request, and more only after an overload or an answer of 5xx.
 
 #### Scenario: Two videos due
 
@@ -24,9 +24,16 @@ The pass SHALL ask for one video at a time, never two requests at once, and SHAL
 - **THEN** the video is summarized, and the run reads on
 - **AND** two requests were made for it, twenty seconds apart
 
+#### Scenario: A video asked again after a 5xx
+
+- **GIVEN** a video whose first request is answered 500, and whose second is answered 200
+- **WHEN** the second answer arrives
+- **THEN** the video is summarized, and the run reads on
+- **AND** two requests were made for it, twenty seconds apart
+
 ### Requirement: A 429 Ends The Run And Is Waited Out
 
-A 429 that carries none of the halting codes SHALL end the run: at once, or once an overload is outlasted. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. Nothing else SHALL be retried in that run, and no other key, model or address tried in its place.
+A 429 that carries none of the halting codes SHALL end the run: at once, or once an overload is outlasted. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. No other 429 SHALL be retried in that run, and no other key, model or address tried in its place.
 
 #### Scenario: The third video of a run
 

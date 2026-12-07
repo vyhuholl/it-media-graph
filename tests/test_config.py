@@ -1036,6 +1036,8 @@ def test_the_summaries_settings_and_their_defaults(
     assert settings.summaries_overload_codes == frozenset({"1305"})
     assert settings.youtube_summaries_overload_retries == 9
     assert settings.youtube_summaries_overload_seconds == 20.0
+    # An answer of 5xx is asked again twice, at the same pause.
+    assert settings.youtube_summaries_failure_retries == 2
     assert settings.summaries_halting_codes == frozenset(
         {"1113", "1309", "1311", "1313", "1314", "1315"}
     )
@@ -1128,6 +1130,7 @@ def test_the_summaries_overload_codes_are_read_from_a_list(
         ("YOUTUBE_SUMMARIES_RETRY_MINUTES", "0"),
         ("YOUTUBE_SUMMARIES_OVERLOAD_RETRIES", "-1"),
         ("YOUTUBE_SUMMARIES_OVERLOAD_SECONDS", "0.5"),
+        ("YOUTUBE_SUMMARIES_FAILURE_RETRIES", "-1"),
     ],
 )
 def test_a_summaries_setting_out_of_its_bound_is_refused(

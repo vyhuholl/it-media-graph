@@ -626,10 +626,85 @@ async def test_what_the_provider_said_is_cut_to_what_is_kept(
 async def test_a_provider_s_own_failure_fails_the_route(
     provider: Provider, spent: Spent, status: int
 ) -> None:
+    """A 5xx is asked again first; a 408 is not."""
     provider.answers.append(refused(status))
 
     with pytest.raises(Failure, match=f"the provider answered {status}"):
         await _ask(video(), spent)
+
+    assert len(provider.requests) == (3 if status >= 500 else 1)
+
+
+async def test_a_5xx_that_clears_gives_the_answer_after_a_pause(
+    provider: Provider,
+    spent: Spent,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The provider's own failure is a moment too: the same request again
+    twenty seconds later, each try a request, the try logged by its status
+    alone."""
+    provider.answers += [refused(500), answered()]
+    pace = Pace()
+
+    with caplog.at_level(logging.INFO, logger="itgraph.yt.summaries"):
+        answer = await _ask(video(), spent, pace)
+
+    assert answer == Answer(
+        text="An invented summary.", input_tokens=400, output_tokens=60
+    )
+    assert len(provider.requests) == spent.requests == 2
+    assert pace.slept == [20.0]
+    assert provider.sent()[1] == provider.sent()[0]
+    line = [record.getMessage() for record in caplog.records]
+    assert len(line) == 1
+    assert "answered 500; asking again in 20 seconds" in line[0]
+    assert "would not take" not in line[0]
+
+
+@pytest.mark.parametrize("retries", [0, 1, 2])
+async def test_a_5xx_that_stays_fails_the_route_after_its_tries(
+    provider: Provider,
+    spent: Spent,
+    monkeypatch: pytest.MonkeyPatch,
+    retries: int,
+) -> None:
+    monkeypatch.setattr(settings, "youtube_summaries_failure_retries", retries)
+    provider.answers.append(refused(500))
+    pace = Pace()
+
+    with pytest.raises(Failure, match="the provider answered 500"):
+        await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == spent.requests == retries + 1
+    assert pace.slept == [20.0] * retries
+
+
+async def test_a_5xx_and_an_overload_are_each_asked_again(
+    provider: Provider, spent: Spent
+) -> None:
+    """Two counts of their own: one does not spend the other's tries."""
+    provider.answers += [refused(500), refused(429, "1305"), answered()]
+    pace = Pace()
+
+    await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == 3
+    assert pace.slept == [20.0, 20.0]
+
+
+async def test_a_5xx_past_its_own_tries_fails_the_route(
+    provider: Provider, spent: Spent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The overload's tries left carry no 5xx."""
+    monkeypatch.setattr(settings, "youtube_summaries_failure_retries", 1)
+    provider.answers += [refused(500), refused(429, "1305"), refused(500)]
+    pace = Pace()
+
+    with pytest.raises(Failure, match="the provider answered 500"):
+        await _ask(video(), spent, pace)
+
+    assert len(provider.requests) == 3
+    assert pace.slept == [20.0, 20.0]
 
 
 @pytest.mark.parametrize(
@@ -642,21 +717,24 @@ async def test_a_provider_s_own_failure_fails_the_route(
 async def test_a_timeout_and_a_connection_that_fails_fail_the_route(
     provider: Provider, spent: Spent, error: Exception
 ) -> None:
+    """Not asked again: the request may have been answered and paid for."""
     provider.answers.append(error)
 
     with pytest.raises(Failure, match="the request failed"):
         await _ask(video(), spent)
 
+    assert len(provider.requests) == 1
+
 
 async def test_every_answer_is_one_request_and_nothing_more(
     provider: Provider, spent: Spent
 ) -> None:
-    """Of a video one request is made for every answer but an overload,
-    whatever comes back."""
-    for answer in (refused(429), refused(401), refused(400), refused(500)):
+    """Of a video one request is made for every answer but an overload and
+    a 5xx, whatever comes back."""
+    for answer in (refused(429), refused(401), refused(400)):
         provider.answers = [answer]
         with pytest.raises(SummariesError):
             await _ask(video(), spent)
 
-    assert len(provider.requests) == 4
-    assert spent.requests == 4
+    assert len(provider.requests) == 3
+    assert spent.requests == 3

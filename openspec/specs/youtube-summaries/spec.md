@@ -29,7 +29,7 @@ The system SHALL summarize a video from its English track where one is stored, o
 
 ### Requirement: A Summary Is Prose In The Track's Language
 
-A stored summary SHALL be the model's answer as it was given, trimmed of the whitespace around it: connected prose of a few sentences, in the language of the track it was made from, of no more than `youtube_summaries_max_words` words, 120 by default. The request SHALL name that language and that limit, and ask for no list, no heading and no preamble. An answer that is empty, cut off by its length, or longer than three times the limit SHALL NOT be stored.
+A stored summary SHALL be the model's answer as it was given, trimmed of the whitespace around it: connected prose of a few sentences, in the language of the track it was made from. The request SHALL name that language and ask for at most `youtube_summaries_max_words` words, 120 by default, and for no list, no heading and no preamble. The model may run past it and is stored as it came; an answer that is empty, cut off by its length, or longer than three times the limit SHALL NOT be stored.
 
 #### Scenario: What the request asks
 

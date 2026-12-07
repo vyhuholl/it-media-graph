@@ -18,11 +18,12 @@ its code names an overload, a moment that a short wait mends, and then
 the same request is made again a few times first. A 401, a 403 or a
 code that names the account, its plan or its key is what waiting cannot
 mend: the pass halts until a person resumes it. A request the provider
-will not take, and an answer that cannot be stored, refuse the video. A
-timeout, a connection that fails and an answer of 5xx are the route's,
-and are counted against the video. The key is replaced in every message
-that leaves here, so that it reaches a run's error and a log line as a
-mark.
+will not take, and an answer that cannot be stored, refuse the video. An
+answer of 5xx is the provider's own failure: the same request is made
+again twice more first. A timeout, a connection that fails and a 5xx
+that stays are the route's, and are counted against the video. The key
+is replaced in every message that leaves here, so that it reaches a
+run's error and a log line as a mark.
 """
 
 import logging
@@ -157,9 +158,10 @@ class Refusal(SummariesError):
 class Failure(SummariesError):
     """Not the provider's answer, and not the pass's own.
 
-    A connection that cannot be made, a timeout, or an answer of 5xx. The
-    first on a video ends the run failed and leaves the video due; from
-    the second the video is refused and the run reads on.
+    A connection that cannot be made, a timeout, or an answer of 5xx that
+    stayed after its asking-again. The first on a video ends the run
+    failed and leaves the video due; from the second the video is refused
+    and the run reads on.
     """
 
 
@@ -369,6 +371,16 @@ def _retry_after(response: httpx.Response, now: datetime) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+async def _again(what: str, wait: float, sleep: Sleep) -> None:
+    """Log a try and wait it out: the answer's status, never its body."""
+    logger.info(
+        "summaries: the provider answered %s; asking again in %g seconds",
+        what,
+        wait,
+    )
+    await sleep(wait)
+
+
 async def ask(
     client: httpx.AsyncClient,
     video: Video,
@@ -378,14 +390,16 @@ async def ask(
     clock: Clock,
     sleep: Sleep,
 ) -> Answer:
-    """A video's request, asked again after an overload, and what came of it.
+    """A video's request, asked again after an overload or a 5xx, and what
+    came of it.
 
     The requests are the run's, and so are the tokens where the answer
     names them. One request is made, and another only after an overload
-    — a 429 whose code is among ``summaries_overload_codes`` — while a
-    try remains; each is a request of the run's. The halting codes are
-    read first, so a code in both lists halts. Raises ``RateLimited``,
-    ``Halt``, ``Refusal`` or ``Failure`` for what the answer was.
+    — a 429 whose code is among ``summaries_overload_codes`` — or after
+    an answer of 5xx, while a try of that answer's own remains; each is a
+    request of the run's. The halting codes are read first, so a code in
+    both lists halts. Raises ``RateLimited``, ``Halt``, ``Refusal`` or
+    ``Failure`` for what the answer was.
     """
     key = _key(config)
     content = body(video, config)
@@ -394,6 +408,9 @@ async def ask(
     # `Retry-After` past it is a cap's by another name.
     again = config.youtube_summaries_overload_retries
     span = pause * again
+    # The askings-again left after a 5xx: the provider's own failure. A
+    # count of its own, not the overload's.
+    again_5xx = config.youtube_summaries_failure_retries
     halting = config.summaries_halting_codes
     overload = config.summaries_overload_codes
     while True:
@@ -425,20 +442,21 @@ async def ask(
             # than the pauses together.
             if code in overload and again > 0 and asked <= span:
                 again -= 1
-                wait = max(pause, asked)
-                logger.info(
-                    "summaries: the provider answered 429 (code %s); asking "
-                    "again in %g seconds",
-                    code,
-                    wait,
+                await _again(
+                    f"429 (code {_kept(code, key)})", max(pause, asked), sleep
                 )
-                await sleep(wait)
                 continue
             raise RateLimited(said, retry_after=moment)
         if status in (401, 403):
             raise Halt(said)
         if status >= 500 or status == 408:
             # The route's: a server that failed, or one that gave up waiting.
+            # A server that failed is asked again while a try of its own
+            # remains.
+            if status >= 500 and again_5xx > 0:
+                again_5xx -= 1
+                await _again(str(status), pause, sleep)
+                continue
             raise Failure(said)
         # Any other answer is a request this provider will not take, as a
         # 400 is: a body it rejects, an address or a model it does not have.

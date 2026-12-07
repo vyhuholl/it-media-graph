@@ -11,8 +11,9 @@ list is done, each saying why:
 - a halt — a key the provider refuses, a forbidden one, or a code that
   names what waiting cannot mend: the account, its plan or its key — and
   no later run makes a request until ``itgraph yt summarize --resume``;
-- a failure — the route's, on a video that has never failed on it; or
-  three refusals in a row, which are the pass's own fault.
+- a failure — the route's, on a video that has never failed on it,
+  once a 5xx is outlasted; or three refusals in a row, which are the
+  pass's own fault.
 
 A video refused — by the provider, by an answer that cannot be stored,
 by a track too long or with nothing to say — is recorded and not asked

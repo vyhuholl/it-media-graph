@@ -868,7 +868,8 @@ class Settings(BaseSettings):
     youtube_summaries_request_extra: dict[str, Any] = Field(
         default_factory=dict
     )
-    # What a stored summary may be: the words the request asks for, and the
+    # What a stored summary may be: the words the request asks for — an
+    # answer is stored as it came up to three times that — and the
     # characters a track may have to be sent at all. The model's 200K
     # tokens at three characters a token, the densest measured for Russian;
     # 13 of 6,576 tracks were past it on 2026-12-06.
@@ -898,10 +899,18 @@ class Settings(BaseSettings):
     # came on 12 of 20 requests on the pilot's night: at three retries it
     # outlasts one video in eight, at nine one in 165.
     youtube_summaries_overload_retries: int = Field(default=9, ge=0)
-    # The pause before each asking-again. A `Retry-After` that is later, and
-    # no later than all the pauses together, is waited instead; a longer one
-    # ends the run at once. Under a second is no pause.
+    # The pause before each asking-again, after an overload or a 5xx. For an
+    # overload a `Retry-After` that is later, and no later than all the
+    # pauses together, is waited instead; a longer one ends the run at once.
+    # Under a second is no pause.
     youtube_summaries_overload_seconds: float = Field(default=20.0, ge=1.0)
+    # How many times a video is asked again after an answer of 5xx — the
+    # provider's own failure, which it asks to have tried again. Two and no
+    # more: a 500 took about three minutes to arrive on the pilot's day,
+    # where an overload takes a second. A timeout and a connection that
+    # fails are not asked again: the request may have been answered and
+    # paid for.
+    youtube_summaries_failure_retries: int = Field(default=2, ge=0)
     # The provider's error codes, comma-separated, that mean waiting will
     # not mend it: 1113 no balance, 1309 a coding plan expired, 1311 a plan
     # without the model, 1313 an account flagged, 1314 an enterprise package

@@ -24,14 +24,18 @@ KEY = "fake-summaries-key"
 MODEL = "fake-summarizer"
 
 USAGE = {"prompt_tokens": 400, "completion_tokens": 60}
+# No test means to ask this often: past it, a try that never runs out
+# fails the test instead of hanging it.
+ASKINGS = 50
 
 
 class Provider:
     """Stands where ``client`` finds the provider.
 
     ``answers`` are given to the requests in order, one each; a request
-    past the last gets the last again. ``requests`` holds what arrived,
-    and ``built`` what ``client`` asked ``httpx.AsyncClient`` for.
+    past the last gets the last again, until ``ASKINGS``. ``requests``
+    holds what arrived, and ``built`` what ``client`` asked
+    ``httpx.AsyncClient`` for.
     """
 
     def __init__(self) -> None:
@@ -41,6 +45,10 @@ class Provider:
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if len(self.requests) > ASKINGS:
+            raise AssertionError(
+                f"asked {len(self.requests)} times: a try that never runs out"
+            )
         answer = self.answers[min(len(self.requests), len(self.answers)) - 1]
         if isinstance(answer, BaseException):
             raise answer
@@ -101,6 +109,7 @@ def configure(monkeypatch: pytest.MonkeyPatch) -> Settings:
         ("youtube_summaries_overload_codes", "1305"),
         ("youtube_summaries_overload_retries", 9),
         ("youtube_summaries_overload_seconds", 20.0),
+        ("youtube_summaries_failure_retries", 2),
         ("youtube_summaries_halting_codes", "1113,1309,1311,1313,1314,1315"),
         ("youtube_summaries_backfill_enabled", False),
         ("youtube_watch_horizon_days", 29.0),

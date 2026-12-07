@@ -717,6 +717,29 @@ async def test_a_timeout_on_the_third_video_fails_the_run_and_leaves_it_due(
     assert (later.outcome, read.failures) == (COMPLETE, 1)
 
 
+async def test_a_5xx_that_clears_is_summarized_with_no_failure_counted(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    videos = await _videos(database, 1, 2)
+    provider.answers = [
+        refused(500),
+        answered("Summary 1."),
+        answered("Summary 2."),
+    ]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.summarized) == (COMPLETE, 2)
+    assert (summary_.requests, summary_.tokens) == (3, 2 * TOKENS)
+    # The pause before the asking-again, and the gap before the next video.
+    assert pace.slept == [20.0, 1.0]
+    first = await summary(database, videos[0])
+    assert first is not None and first.text == "Summary 1."
+    read = await record(database, videos[0])
+    assert read is not None
+    assert (read.failures, read.refused_at) == (0, None)
+
+
 async def test_a_provider_s_500_fails_the_run_and_the_video_stays_due(
     database: Database, provider: Provider, ceilings: None, pace: Pace
 ) -> None:
@@ -726,6 +749,8 @@ async def test_a_provider_s_500_fails_the_run_and_the_video_stays_due(
     summary_ = await _run(database, pace)
 
     assert summary_.outcome is FAILED
+    # Asked twice more first, each try one of the run's requests.
+    assert (summary_.requests, pace.slept) == (3, [20.0, 20.0])
     read = await record(database, videos[0])
     assert read is not None
     assert (read.failures, read.refused_at) == (1, None)
@@ -739,19 +764,30 @@ async def test_from_the_second_failure_on_one_video_it_is_refused_and_the_run_re
 ) -> None:
     videos = await _videos(database, 1, 2, 3)
 
-    # The first failure ends the run.
+    # The first failure ends the run: asked twice more before it counts.
     provider.answers = [refused(500)]
     first = await _run(database, pace)
 
     assert first.outcome is FAILED
 
     # The second: after those that have never failed, the video is
-    # refused, and the run reads on.
-    provider.answers = [refused(500), answered(), answered(), refused(500)]
+    # refused — once its tries are spent — and the run reads on. The
+    # provider answers by the count of requests so far, so the first
+    # three here stand for the first run's.
+    provider.answers = [
+        refused(500),
+        refused(500),
+        refused(500),
+        answered(),
+        answered(),
+        refused(500),
+    ]
     pace.now = NOW + MINUTE
     second = await _run(database, pace)
 
-    assert _asked(provider) == [videos[0], videos[1], videos[2], videos[0]]
+    assert _asked(provider) == (
+        [videos[0]] * 3 + [videos[1], videos[2]] + [videos[0]] * 3
+    )
     assert (second.outcome, second.summarized, second.refused) == (
         COMPLETE,
         2,
@@ -766,7 +802,7 @@ async def test_from_the_second_failure_on_one_video_it_is_refused_and_the_run_re
     pace.now = NOW + 2 * MINUTE
     third = await _run(database, pace)
 
-    assert len(provider.requests) == 4
+    assert len(provider.requests) == 8
     assert (third.outcome, third.due, third.summarized) == (COMPLETE, 0, 0)
 
 
