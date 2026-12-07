@@ -1169,6 +1169,8 @@ Without a key, Telegram commands and the bot continue working as before. Network
 
 Every request reserves its units in the shared database ledger first and hits the wire second. Two commands running concurrently therefore cannot together overspend quota. Units are never refunded even if the request fails: YouTube bills errors too.
 
+A request answered with a server error or a rate limit, and one that gets no answer — a timeout, a broken connection — is asked again, twice at most, waiting 2 and then 4 seconds; every attempt reserves its units first, as any request does. An attempt that got no answer stays in the ledger's journal (`yt_requests`) with its outcome unknown, since YouTube may have charged it. When the attempts are used up the command stops, keeping what it completed.
+
 | slice | size | who spends it |
 |---|---|---|
 | safety buffer | 10% | nobody: cushion against drift between our ledger and Google Console |

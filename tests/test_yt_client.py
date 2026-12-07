@@ -290,26 +290,35 @@ async def test_a_client_error_is_not_retried(database: Database) -> None:
     assert "invalidCriteria" in str(caught.value)
 
 
-async def test_no_answer_leaves_the_outcome_unknown(
+async def test_a_request_that_gets_no_answer_is_asked_again(
     database: Database,
 ) -> None:
-    """A broken connection may or may not have been charged; the units
-    stay booked and the journal says it does not know."""
+    """The attempt without an answer may or may not have been charged: its
+    units stay booked and the journal says it does not know. The next
+    attempt is booked on its own and gets an outcome of its own."""
+    fake = FakeYouTube(channel_resource(1))
+    fake.queued = [httpx.ReadTimeout("timed out")]
 
-    def broken(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("connection reset", request=request)
+    body = await _get(database, fake)
 
-    async with youtube(
-        database,
-        YtCommand.ADD,
-        transport=httpx.MockTransport(broken),
-        sleep=no_sleep,
-    ) as client:
-        with pytest.raises(ApiError, match="could not reach YouTube"):
-            await client.get("channels.list", PARAMS)
+    assert body is not None
+    assert len(fake.requests) == 2
+    assert await _spent(database) == 2
+    assert await _outcomes(database) == [None, YtRequestOutcome.OK]
 
-    assert await _spent(database) == 1
-    assert await _outcomes(database) == [None]
+
+async def test_a_request_that_is_never_answered_stops_the_command(
+    database: Database,
+) -> None:
+    fake = FakeYouTube(channel_resource(1))
+    fake.queued = [httpx.ReadTimeout("timed out") for _ in range(5)]
+
+    with pytest.raises(ApiError, match="could not reach YouTube: ReadTimeout"):
+        await _get(database, fake)
+
+    assert len(fake.requests) == 3
+    assert await _spent(database) == 3
+    assert await _outcomes(database) == [None, None, None]
 
 
 async def test_a_missing_key_fails_before_any_request(

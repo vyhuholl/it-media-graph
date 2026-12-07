@@ -217,7 +217,9 @@ class FakeYouTube:
     ``id``, ``forHandle`` and ``forUsername``; holds uploads listings by
     playlist id and video resources by id for ``playlistItems.list`` and
     ``videos.list``. Records every request it saw. ``queued`` answers
-    come first, in order — that is how a test makes YouTube fail.
+    come first, in order — that is how a test makes YouTube fail — and an
+    exception queued in an answer's place is raised: a request that gets
+    no answer.
 
     ``withheld`` names the videos whose threads it will not give to
     ``commentThreads.list``: answered ``forbidden``, as a members-only
@@ -255,7 +257,7 @@ class FakeYouTube:
         self.batch_404 = batch_404
         self.uploads = dict(uploads or {})
         self.videos = {video["id"]: video for video in videos or []}
-        self.queued: list[httpx.Response] = []
+        self.queued: list[httpx.Response | Exception] = []
         self.requests: list[httpx.Request] = []
 
     def method(self, request: httpx.Request) -> str:
@@ -273,7 +275,10 @@ class FakeYouTube:
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.queued:
-            return self.queued.pop(0)
+            answer = self.queued.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
         params = request.url.params
         if self.method(request) == "search":

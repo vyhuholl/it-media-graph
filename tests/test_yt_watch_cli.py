@@ -1,8 +1,8 @@
 """`itgraph yt watch` end to end: how a pass ends, and what it says.
 
 A spent pool, an exhausted day and a pass already running are expected
-states, and end with status 0 and a sentence; a failed request is a
-failure. In every case what was done is kept.
+states, and end with status 0 and a sentence; a request that fails after
+every attempt is a failure. In every case what was done is kept.
 """
 
 import asyncio
@@ -243,6 +243,23 @@ def test_a_failed_request_is_a_failure(
     assert result.exit_code == 1
     assert "invalidFields" in result.stderr
     assert asyncio.run(_last_outcome(database_url)) is YtPassOutcome.FAILED
+
+
+def test_a_request_that_gets_no_answer_is_a_pass(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    """The pass's first request hangs for the whole read timeout. The next
+    attempt is answered, and the pass is a pass — not a failed Job."""
+    asyncio.run(_arrange(database_url))
+    fake = FakeYouTube(channel_resource(1))
+    fake.queued = [httpx.ReadTimeout("timed out")]
+    _use(monkeypatch, database_url, fake)
+
+    result = runner.invoke(app, ["yt", "watch"])
+
+    assert result.exit_code == 0, result.output
+    assert "complete: 1 channels" in result.output
+    assert asyncio.run(_last_outcome(database_url)) is YtPassOutcome.COMPLETE
 
 
 def test_without_a_key_the_setting_is_named(

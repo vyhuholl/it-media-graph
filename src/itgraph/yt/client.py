@@ -20,9 +20,10 @@ What an answer means:
 - Anything else stops the command with what YouTube said. So does a 403
   whose body cannot be read: failing closed must not mean marking a day
   spent that is not.
-- A request that never got an answer — a timeout, a broken connection —
-  stops the command and leaves its outcome unknown in the journal, which
-  is what it is: YouTube may have charged it.
+- A request that gets no answer — a timeout, a broken connection — is
+  retried too. The attempt without an answer stays in the journal, its
+  units counted and its outcome unknown: YouTube may have charged it.
+  When every attempt gets none, the command stops.
 """
 
 import asyncio
@@ -98,7 +99,9 @@ def bucket_of_method(method: str) -> YtQuotaBucket:
 # Attempts at one request, and the wait before each attempt after the
 # first. Three, because a 5xx from Google is nearly always one bad
 # backend and the next attempt lands elsewhere; a fourth would be paying
-# for the same answer again.
+# for the same answer again. A request that got no answer is asked again
+# on the same count: the connection is closed after one that timed out,
+# so the next attempt is a new connection's.
 ATTEMPTS = 3
 BACKOFF_SECONDS = (2.0, 4.0)
 
@@ -199,6 +202,15 @@ class YouTube:
                 response = await self._http.get(path, params=params)
             except httpx.HTTPError as exc:
                 # No answer, so no outcome: the journal keeps it unknown.
+                if attempt + 1 < ATTEMPTS:
+                    logger.warning(
+                        "%s got no answer (%s); attempt %d of %d",
+                        method,
+                        type(exc).__name__,
+                        attempt + 1,
+                        ATTEMPTS,
+                    )
+                    continue
                 raise ApiError(None, None, type(exc).__name__) from exc
 
             status = response.status_code
