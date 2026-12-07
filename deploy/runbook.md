@@ -46,6 +46,15 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 
 A published release is immutable, so a bad release costs a version number.
 
+A push or a tag that never got its run — an Actions outage takes both at once — is started by hand on the same ref. Both workflows take a manual run, and the ref is all they need:
+
+```bash
+gh workflow run image.yml --ref master   # or --ref vX.Y.Z, for the commit it points at
+gh workflow run release.yml --ref vX.Y.Z
+```
+
+The image comes first: the release gives up on a tagged commit without one, after about ten minutes. A manual run takes the workflow file from that ref, so a tag made before the trigger existed cannot be started by hand.
+
 Before tagging, run `make test-e2e`: the role on a throwaway k3d cluster with full restore verification and legacy-path migration. Requires Docker and k3d, takes about forty minutes, and sits outside `make validate`.
 
 ## Deploying

@@ -5,12 +5,15 @@
 #
 # The one place CI gates anything, because a tag means something: what it publishes
 # is what an operator will run. A push to master still only builds the image.
+# A tag that never got its run is started by hand on the tag itself, the image
+# first: `gh workflow run release.yml --ref <tag>`.
 
 name: release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 # A release in progress is never cancelled: half of one is worse than a queued one.
 concurrency:

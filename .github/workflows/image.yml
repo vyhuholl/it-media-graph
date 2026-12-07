@@ -1,12 +1,15 @@
 # On a push to master, CI is a builder of the image and nothing else. It gates
 # nothing, and pre-commit remains the gate for a push, so a red run here means the
 # image is stale, not that master is broken. A version tag is gated: see release.yml.
+# A push that never got its run is started by hand on the same ref, or on a tag:
+# the image is named by the commit the ref points at, as after a push.
 
 name: image
 
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read

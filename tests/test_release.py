@@ -291,12 +291,14 @@ def test_every_action_is_pinned_by_commit(name: str) -> None:
         assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), action
 
 
-def test_a_release_runs_on_a_version_tag_alone_and_only_after_the_tests() -> (
-    None
-):
-    # `on` is a boolean to YAML.
+def test_a_release_runs_on_a_version_tag_and_only_after_the_tests() -> None:
+    # `on` is a boolean to YAML. By hand too, on the tag itself: a run that never
+    # happened. No inputs — the ref is all a manual run needs.
     workflow = yaml.safe_load((WORKFLOWS / "release.yml").read_text())
-    assert workflow[True] == {"push": {"tags": ["v*"]}}
+    assert workflow[True] == {
+        "push": {"tags": ["v*"]},
+        "workflow_dispatch": None,
+    }
     assert workflow["jobs"]["release"]["needs"] == "test"
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["jobs"]["release"]["permissions"] == {
@@ -309,6 +311,9 @@ def test_a_release_runs_on_a_version_tag_alone_and_only_after_the_tests() -> (
 
 def test_a_push_to_master_only_builds_the_image() -> None:
     workflow = yaml.safe_load((WORKFLOWS / "image.yml").read_text())
-    assert workflow[True] == {"push": {"branches": ["master"]}}
+    assert workflow[True] == {
+        "push": {"branches": ["master"]},
+        "workflow_dispatch": None,
+    }
     steps = workflow["jobs"]["build"]["steps"]
     assert not any("make test" in step.get("run", "") for step in steps)
