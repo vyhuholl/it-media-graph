@@ -505,7 +505,10 @@ async def test_youtube_entries_go_per_route_with_the_video_named(
     database: Database,
 ) -> None:
     """YouTube's own queue, its own route and its own summary shape:
-    the signal, then the video and its channel with the clock time."""
+    the signal, then the video and its channel with the clock time —
+    and none of the video's stored summary, where one is stored."""
+    from yt_summaries_seed import store_track, written
+
     from itgraph.bot.queues import YoutubeQueue
     from itgraph.db.models import YtAlertRoute, YtLang
 
@@ -577,6 +580,10 @@ async def test_youtube_entries_go_per_route_with_the_video_named(
             {"at": datetime(2026, 11, 18, 7, 10, tzinfo=UTC)},
         )
 
+    # The video has a summary by the time its day is closed.
+    await store_track(database, "fakeVid0001")
+    await written(database, "fakeVid0001")
+
     stats = BotStats()
     yt_destination = Destination(
         key="youtube_en",
@@ -602,8 +609,10 @@ async def test_youtube_entries_go_per_route_with_the_video_named(
 
     (text_, dest) = sender.messages[0]
     assert dest.topic_id == 11
-    assert "<b>Сводка за 18.11.2026:</b>" in text_
-    assert "👁 Просмотры — намного выше обычного (z 4.2)" in text_
-    assert "A fake video — Fake Channel · 05:33" in text_
-    assert "https://www.youtube.com/watch?v=fakeVid0001" in text_
+    assert text_ == (
+        "<b>Сводка за 18.11.2026:</b>\n\n"
+        "👁 Просмотры — намного выше обычного (z 4.2)\n"
+        "A fake video — Fake Channel · 05:33\n"
+        "https://www.youtube.com/watch?v=fakeVid0001"
+    )
     assert stats.summaries == 1

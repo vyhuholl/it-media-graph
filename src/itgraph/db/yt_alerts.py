@@ -11,7 +11,7 @@ excluded rather than sent.
 Raising is the scoring pass's: a head and its folds written in one
 transaction, each naming the reading its score came from. Nothing here
 copies what YouTube said onto an alert: the evidence is read from where it
-is stored, at the moment of sending.
+is stored, at the moment of sending, and so is the video's summary.
 """
 
 from collections.abc import Iterable, Sequence
@@ -36,6 +36,7 @@ from itgraph.db.models import (
     YtRawVideo,
     YtRawVideoStat,
     YtVideoFormat,
+    YtVideoSummary,
 )
 from itgraph.db.tg_alerts import OutstandingAlerts
 from itgraph.derive.yt_videos import Counters, facts_of, format_of
@@ -61,6 +62,7 @@ __all__ = [
     "raised_yt_spikes",
     "route_counts",
     "settle_folds",
+    "summary_text",
     "video_evidence",
     "yt_alert_evidence",
 ]
@@ -529,6 +531,20 @@ async def video_evidence(
             else None
         ),
     )
+
+
+async def summary_text(session: AsyncSession, *, video_id: str) -> str | None:
+    """The summary stored of a video, for an alert to quote; ``None``
+    where none is stored.
+
+    The text alone, by the video's id — the two columns of the table the
+    bot's role reads. One row a video, so the row that is there is the
+    row quoted, of whatever track or model.
+    """
+    text = await session.scalar(
+        select(YtVideoSummary.text).where(YtVideoSummary.video_id == video_id)
+    )
+    return text if isinstance(text, str) else None
 
 
 def _kind(spike: Spike[str, str]) -> YtAlertKind:

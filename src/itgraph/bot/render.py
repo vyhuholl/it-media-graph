@@ -13,9 +13,10 @@ this went, not how far it had gone when a scheduled job noticed. Do not
 a derived measure into an observation table, which is the trade ``Edge``
 already refuses.
 
-**Everything taken from a post, a channel or a video is escaped.** The
-messages are HTML, and a title with ``<`` or ``&`` in it would otherwise
-be refused by Telegram — on every retry, for as long as the alert lived.
+**Everything taken from a post, a channel, a video or a stored summary
+is escaped.** The messages are HTML, and a title with ``<`` or ``&`` in
+it would otherwise be refused by Telegram — on every retry, for as long
+as the alert lived.
 
 **Every message fits in one Telegram message,** and a digest that does
 not is sent in parts (``digest_parts``): Telegram takes "1-4096
@@ -120,8 +121,10 @@ def _fit(text: str, limit: int = ENTRY_LIMIT) -> str:
     """The text, cut at a line boundary if it would not fit.
 
     Lines are dropped from the end, where the excerpt and the list of
-    carriers are; the markup is all in the first lines, so a cut never
-    leaves a tag open.
+    carriers are — and on a YouTube alert the note on folded videos, and
+    then the link, which ``SUMMARY_CHARS`` keeps a summary from ever
+    making it reach. The markup never spans a line, so a cut never leaves
+    a tag open.
     """
     if units(text) <= limit:
         return text
@@ -361,83 +364,100 @@ def _count(value: int) -> str:
     return f"{value:,}".replace(",", " ")
 
 
+# How much of a stored summary an alert quotes, as Telegram counts it. A
+# message that does not fit is given up from its end (`_fit`), and a
+# YouTube alert's end is its link; with the rest of the message at about
+# 1,100 at most, this bound keeps the link out of a cut's reach whatever
+# the model wrote. Most summaries are a few hundred characters, and the
+# pass stores none past three times its limit of 120 words.
+SUMMARY_CHARS = 1500
+
+
+def _summary(text: str) -> str:
+    """A stored summary as an alert quotes it: «📝» and the text in
+    italics, as one paragraph — its line breaks collapsed, so the italics
+    never span a line.
+
+    Whole where its escaped form fits ``SUMMARY_CHARS``; past it, the
+    longest beginning that does, ending with «…».
+    """
+    collapsed = " ".join(text.split())
+    escaped = _escape(collapsed)
+    if units(escaped) > SUMMARY_CHARS:
+        low, high = 0, len(collapsed)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if units(_escape(collapsed[:middle])) + 1 <= SUMMARY_CHARS:
+                low = middle
+            else:
+                high = middle - 1
+        escaped = _escape(collapsed[:low].rstrip()) + "…"
+    return f"📝 <i>{escaped}</i>"
+
+
 def render_youtube(
     *,
     kind: YtAlertKind,
-    route: YtAlertRoute,
     video_id: str,
     title: str | None,
     channel_title: str | None,
     started_at: datetime | None,
-    counters: Counters,
-    counted_at: datetime | None,
     z: float,
-    scored_at: datetime,
     now: datetime,
-    zone: str,
+    summary: str | None = None,
     observed: int | None = None,
     expected: float | None = None,
     folded: int = 0,
 ) -> str:
     """One video doing unusually well, as one message or digest entry.
 
-    What the site promises an alert holds:
+    As a Telegram alert reads: the signal and how far past the usual it
+    went, then the video by its title and channel with its age, and the
+    link. Three things are a YouTube alert's own:
 
-    * **YouTube named as the source on this very message**, not once for
-      a whole digest, by its name and a link to the video on YouTube.
-      Telegram's preview of that link shows YouTube's own card.
-    * **YouTube's counts with the moment they were read.** The newest
-      stored, and dated, because a message stays in the chat. A counter
-      YouTube did not report is left out, never written as zero.
-    * **itgraph's score, said to be itgraph's,** with its own moment.
+    * **The link is to the video on YouTube,** on every message and on
+      every entry of a digest. No line names the source; Telegram's
+      preview of the link shows YouTube's own card.
+    * **The video's summary where one is stored,** quoted before the
+      link: what a reader deciding whether to watch needs most. Most
+      young videos have none — a track is first read 48 hours after
+      publication — and the message is complete without it.
+    * **The video's title is bold,** where a post's channel is not.
 
-    The channel's title is left out when its data is not stored; the rest
-    of the message stands without it.
+    A comment alert states its count; no other count is shown, and no
+    time of a reading or of a score — the weekly list's entries show
+    those. The channel's title is left out when its data is not stored;
+    the rest of the message stands without it.
     """
-    lines = [f"▶️ YouTube · {route.value.upper()}"]
-
-    about = f"<b>{_escape(title or 'видео без названия')}</b>"
-    if channel_title:
-        about += f" — {_escape(channel_title)}"
-    if started_at is not None:
-        about += f" · опубликовано {age_phrase(now - started_at)}"
-    lines.append(about)
-    lines.append(f"https://www.youtube.com/watch?v={video_id}")
-
-    counts = [
-        f"{name} {_count(value)}"
-        for name, value in (
-            ("просмотры", counters.views),
-            ("лайки", counters.likes),
-            ("комментарии", counters.comments),
-        )
-        if value is not None
-    ]
-    if counts and counted_at is not None:
-        lines.append(
-            f"Данные YouTube на {_clock(counted_at, now=now, zone=zone)}: "
-            + " · ".join(counts)
-        )
-
     label = YT_LABEL[kind]
     if (
         kind is YtAlertKind.COMMENT_SPIKE
         and observed is not None
         and expected is not None
     ):
-        what = f"{label} — {observed}, {_usual(expected)}"
+        headline = f"{label} — {observed}, {_usual(expected)} (z {z:.1f})"
     else:
-        what = f"{label} — {_magnitude(z)} для канала"
-    lines.append(
-        f"📈 Оценка itgraph на {_clock(scored_at, now=now, zone=zone)} "
-        f"(рассчитана itgraph, не метрика YouTube): {what} (z {z:.1f})"
-    )
+        headline = f"{label} — {_magnitude(z)} (z {z:.1f})"
+
+    about = f"<b>{_escape(title or 'видео без названия')}</b>"
+    if channel_title:
+        about += f" — {_escape(channel_title)}"
+    if started_at is not None:
+        about += f" · опубликовано {age_phrase(now - started_at)}"
+
+    lines = [headline, about]
+    if summary:
+        lines += ["", _summary(summary)]
+    lines += ["", f"https://www.youtube.com/watch?v={video_id}"]
 
     if folded:
-        lines.append(
-            f"📶 Вместе с ним выше нормы ещё {folded} видео канала — "
-            "похоже, вырос охват всего канала, а не интерес к этому видео."
-        )
+        lines += [
+            "",
+            (
+                f"📶 Вместе с ним выше нормы ещё {folded} видео канала — "
+                "похоже, вырос охват всего канала, а не интерес к этому видео."
+            ),
+        ]
 
     return _fit("\n".join(lines))
 
@@ -603,9 +623,9 @@ def render_yt_summary_entry(
     """One directly delivered YouTube alert, as a summary entry: three
     lines and nothing else.
 
-    The alert's own headline without the «для канала» suffix — the
-    summary's reader has learned the scale by now — and the second line
-    names the video and its channel with the video's clock time.
+    The alert's own headline, and the second line names the video and
+    its channel with the video's clock time. No summary, where the alert
+    quotes one: an entry is the day's record.
     """
     label = YT_LABEL[kind]
     if (
@@ -770,12 +790,12 @@ def weekly_gone(header: str) -> str:
 def render_weekly_entry(
     number: int, view: WeeklyEntryView, *, now: datetime, zone: str
 ) -> str:
-    """One channel of a weekly list: its best video, as an alert shows one.
+    """One channel of a weekly list: its best video, with what an alert
+    leaves out.
 
-    What the site promises an alert holds, the entry holds on its own:
-    YouTube named and the video linked, the counts with the time they were
-    read — a counter YouTube did not report left out — and the score said
-    to be itgraph's.
+    YouTube named and the video linked, the counts with the time they
+    were read — a counter YouTube did not report left out — and the
+    score said to be itgraph's: what the site says of a weekly list.
     """
     about = f"{number}. <b>{_escape(view.title or 'видео без названия')}</b>"
     if view.channel_title:

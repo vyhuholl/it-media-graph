@@ -175,7 +175,7 @@ The same bot, a separate chat per platform. YouTube gets its own queue table, `y
 - **One forum chat for YouTube, a topic per language,** English and Russian; the readers of both are the same people. Topics are made by hand and named to the role; the bot is no administrator.
 - **The topic is the channel's language at the moment of sending,** so a relabelled channel's alert follows the label, and one whose channel stopped being a seed is still delivered.
 - **Channels labelled `other` get no alerts.** An alert whose channel turned `other` while it waited is closed as excluded, counted and not sent. For change 7: `other` channels are not scored at all. Collection, the history walk and the mention graph keep reading them.
-- **A YouTube alert lives as long as the reading it was scored on,** and so with its video's data. It copies nothing YouTube said. Its message names YouTube with a link to the video, dates YouTube's counts and itgraph's score separately, and states that the score is itgraph's.
+- **A YouTube alert lives as long as the reading it was scored on,** and so with its video's data. It copies nothing YouTube said. Its message links to the video on YouTube, reads as a Telegram alert's, and quotes the video's stored summary where one is.
 - **A sent message stays as sent.** Nothing is deleted or edited later. The Bot API could not do the first anyway: a bot deletes a message only within 48 hours of sending it.
 - **Each destination keeps its own account** — cap, quiet hours, digest — with YouTube's two topics set alike, cap 10 a day.
 - **No feedback buttons.** In three months one verdict was given, a test on the first day. Thresholds were argued from alerts read offline.

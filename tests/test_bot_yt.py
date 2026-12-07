@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import text
 from test_bot_tg import Recorder
 from yt_alert_seed import delivery_of, fake_video, seed_alert, seed_channel
+from yt_summaries_seed import store_track, written
 
 from itgraph.bot.app import BotStats, deliver_once
 from itgraph.bot.destinations import (
@@ -19,17 +20,22 @@ from itgraph.bot.destinations import (
     Platform,
 )
 from itgraph.bot.queues import TelegramQueue, YoutubeQueue
-from itgraph.bot.render import MESSAGE_LIMIT, render_youtube, units
+from itgraph.bot.render import (
+    MESSAGE_LIMIT,
+    SUMMARY_CHARS,
+    render_youtube,
+    units,
+)
 from itgraph.config import settings
 from itgraph.db import yt_alerts
 from itgraph.db.models import (
     YtAlertKind,
     YtAlertRoute,
     YtLang,
+    YtSubtitleLang,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_videos import remove_videos
-from itgraph.derive.yt_videos import Counters
 
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
 CHAT = -100000000000017
@@ -285,7 +291,7 @@ async def test_each_topic_gets_a_summary_of_its_own(
     by_topic = {d.topic_id: text for text, d in sender.messages}
     assert sorted(by_topic) == [TOPIC_EN, TOPIC_RU]
     assert "2 оповещение" in by_topic[TOPIC_EN]
-    assert by_topic[TOPIC_EN].count("▶️ YouTube") == 2
+    assert by_topic[TOPIC_EN].count("https://www.youtube.com/watch?v=") == 2
     assert fake_video(3) in by_topic[TOPIC_RU]
     assert fake_video(3) not in by_topic[TOPIC_EN]
 
@@ -422,7 +428,14 @@ async def test_the_head_is_told_and_its_folds_settled(
     await deliver(database, sender)
 
     ((message, _),) = sender.messages
-    assert "ещё 2 видео канала" in message
+    assert message == (
+        "👁 Просмотры — намного выше обычного (z 4.2)\n"
+        "<b>A fake video's title</b> — A fake channel 1 · опубликовано "
+        "5 ч 00 мин назад\n\n"
+        "https://www.youtube.com/watch?v=fakeVid0001\n\n"
+        "📶 Вместе с ним выше нормы ещё 2 видео канала — похоже, вырос "
+        "охват всего канала, а не интерес к этому видео."
+    )
     async with database.session() as session:
         assert set((await delivery_of(session)).values()) == {
             ("direct", "ru"),
@@ -450,89 +463,108 @@ async def test_routes_are_claimed_apart(database: Database) -> None:
 def youtube(**overrides: object) -> str:
     kwargs: dict[str, object] = {
         "kind": YtAlertKind.VIEWS_SPIKE,
-        "route": YtAlertRoute.EN,
         "video_id": "fakeVid0001",
         "title": "A fake video's title",
         "channel_title": "A fake channel",
         "started_at": NOW - timedelta(hours=5),
-        "counters": Counters(views=12400, likes=830, comments=95),
-        "counted_at": NOW - timedelta(minutes=15),
         "z": 4.2,
-        "scored_at": NOW - timedelta(hours=2),
         "now": NOW,
-        "zone": "Europe/Moscow",
     }
     kwargs.update(overrides)
     return render_youtube(**kwargs)  # type: ignore[arg-type]
 
 
-def test_a_youtube_alert_names_its_source_and_links_to_the_video() -> None:
-    text = youtube()
-
-    assert text.splitlines()[0] == "▶️ YouTube · EN"
-    assert "https://www.youtube.com/watch?v=fakeVid0001" in text
-    assert "<b>A fake video's title</b> — A fake channel" in text
-
-
-def test_the_counts_are_dated_and_the_score_is_itgraphs() -> None:
-    text = youtube()
-
-    assert (
-        "Данные YouTube на 14:45 MSK: просмотры 12 400 · лайки 830 · "
-        "комментарии 95"
-    ) in text
-    assert "Оценка itgraph на 13:00 MSK" in text
-    assert "рассчитана itgraph, не метрика YouTube" in text
-    assert "z 4.2" in text
+HEADLINE = "👁 Просмотры — намного выше обычного (z 4.2)"
+ABOUT = (
+    "<b>A fake video's title</b> — A fake channel · опубликовано "
+    "5 ч 00 мин назад"
+)
+LINK = "https://www.youtube.com/watch?v=fakeVid0001"
 
 
-def test_an_older_moment_carries_its_date() -> None:
-    text = youtube(counted_at=NOW - timedelta(days=2))
-    assert "Данные YouTube на 09.11 15:00 MSK" in text
+def test_a_views_alert_is_the_signal_the_video_and_the_link() -> None:
+    assert youtube() == f"{HEADLINE}\n{ABOUT}\n\n{LINK}"
 
 
-def test_a_counter_youtube_did_not_report_is_left_out() -> None:
-    text = youtube(counters=Counters(views=12400, likes=None, comments=95))
-
-    assert "лайки" not in text
-    assert "просмотры 12 400 · комментарии 95" in text
-
-
-def test_no_reading_shows_no_counts_and_still_the_score() -> None:
-    text = youtube(counters=Counters(), counted_at=None)
-
-    assert "Данные YouTube" not in text
-    assert "Оценка itgraph" in text
-
-
-def test_a_comment_alert_states_the_count() -> None:
-    text = youtube(kind=YtAlertKind.COMMENT_SPIKE, observed=117, expected=0.5)
-    assert "💬 Комментарии — 117, обычно меньше одного" in text
-
-
-def test_a_like_alert_says_likes() -> None:
-    assert "👍 Лайки — намного выше обычного для канала" in youtube(
-        kind=YtAlertKind.LIKE_SPIKE
+def test_a_likes_alert_opens_with_likes() -> None:
+    assert youtube(kind=YtAlertKind.LIKE_SPIKE, z=7.1) == (
+        f"👍 Лайки — исключительно много (z 7.1)\n{ABOUT}\n\n{LINK}"
     )
 
 
-def test_a_title_is_escaped() -> None:
-    text = youtube(title="Tips & <tricks>", channel_title="R&D")
-    assert "Tips &amp; &lt;tricks&gt;" in text
-    assert "R&amp;D" in text
-
-
-def test_the_longest_youtube_alert_fits() -> None:
-    text = youtube(
-        title="T" * 100, channel_title="C" * 100, folded=999, z=40.0
+def test_a_comment_alert_states_its_count() -> None:
+    assert youtube(
+        kind=YtAlertKind.COMMENT_SPIKE, observed=117, expected=0.5
+    ) == (
+        "💬 Комментарии — 117, обычно меньше одного (z 4.2)\n"
+        f"{ABOUT}\n\n{LINK}"
     )
-    assert units(text) <= MESSAGE_LIMIT
+
+
+def test_a_stored_summary_is_quoted_before_the_link() -> None:
+    assert youtube(summary="A fake summary of the video.") == (
+        f"{HEADLINE}\n{ABOUT}\n\n📝 <i>A fake summary of the video.</i>\n\n"
+        f"{LINK}"
+    )
 
 
 def test_a_broadcasts_age_counts_from_its_start() -> None:
     """The evidence hands over the actual start where there is one."""
-    assert "опубликовано 2 ч 00 мин назад" in youtube(
-        started_at=NOW - timedelta(hours=2)
+    assert youtube(started_at=NOW - timedelta(hours=2)) == (
+        f"{HEADLINE}\n"
+        "<b>A fake video's title</b> — A fake channel · опубликовано "
+        "2 ч 00 мин назад\n\n"
+        f"{LINK}"
+    )
+
+
+def test_a_title_a_channel_and_a_summary_are_escaped() -> None:
+    """Each inside its own tag: a message Telegram refuses is refused on
+    every retry, for as long as the alert lives."""
+    assert youtube(
+        title="Tips & <tricks>",
+        channel_title="R&D",
+        summary="A <fake> & short one.",
+    ) == (
+        f"{HEADLINE}\n"
+        "<b>Tips &amp; &lt;tricks&gt;</b> — R&amp;D · опубликовано "
+        "5 ч 00 мин назад\n\n"
+        "📝 <i>A &lt;fake&gt; &amp; short one.</i>\n\n"
+        f"{LINK}"
+    )
+
+
+def test_the_longest_alert_is_sent_whole() -> None:
+    """The longest title and channel, a summary at its bound and a fold
+    note: all of it. A message that does not fit is given up from its
+    end, and the end is the link."""
+    text = youtube(
+        title="T" * 100,
+        channel_title="C" * 50,
+        folded=999,
+        z=40.0,
+        summary="S" * SUMMARY_CHARS,
+    )
+
+    assert units(text) <= MESSAGE_LIMIT
+    assert text.endswith(
+        f"{LINK}\n\n📶 Вместе с ним выше нормы ещё 999 видео канала — "
+        "похоже, вырос охват всего канала, а не интерес к этому видео."
+    )
+
+
+def test_a_summary_past_its_bound_is_cut_and_the_link_kept() -> None:
+    assert youtube(summary="S" * (SUMMARY_CHARS + 1)) == (
+        f"{HEADLINE}\n{ABOUT}\n\n📝 <i>{'S' * (SUMMARY_CHARS - 1)}…</i>\n\n"
+        f"{LINK}"
+    )
+
+
+def test_a_summary_of_two_paragraphs_reads_as_one() -> None:
+    assert youtube(summary="First paragraph.\n\nSecond   paragraph.") == (
+        f"{HEADLINE}\n{ABOUT}\n\n"
+        "📝 <i>First paragraph. Second paragraph.</i>\n\n"
+        f"{LINK}"
     )
 
 
@@ -568,10 +600,94 @@ def test_the_queues_know_their_platforms() -> None:
     assert YoutubeQueue.platform is Platform.YOUTUBE
 
 
-async def test_a_youtube_digest_names_youtube_on_every_entry(
+# --- the summary ----------------------------------------------------
+
+
+SUMMARY = "A fake summary of the video."
+
+# The alert the seeders make, as it goes to its topic: alone, and with
+# the summary of its video quoted.
+VIDEO_LINE = (
+    "<b>A fake video's title</b> — A fake channel 1 · опубликовано "
+    "5 ч 00 мин назад"
+)
+ALONE = f"{HEADLINE}\n{VIDEO_LINE}\n\n{LINK}"
+WITH_SUMMARY = f"{HEADLINE}\n{VIDEO_LINE}\n\n📝 <i>{SUMMARY}</i>\n\n{LINK}"
+
+
+async def test_an_alert_carries_the_summary_stored_while_it_waited(
+    database: Database,
+) -> None:
+    """Raised while its video had no summary, and one stored before the
+    bot ran: read when the message is rendered, the alert carries it."""
+    async with database.session() as session:
+        channel = await seed_channel(
+            session, 1, lang=YtLang.EN, fetched_at=NOW
+        )
+        await seed_alert(session, channel_id=channel, video=1, now=NOW)
+    await store_track(database, fake_video(1))
+    await written(
+        database, fake_video(1), text=SUMMARY, at=NOW - timedelta(minutes=30)
+    )
+    sender = Recorder()
+
+    await deliver(database, sender)
+
+    ((message, _),) = sender.messages
+    assert message == WITH_SUMMARY
+
+
+async def test_no_summary_gives_the_alert_alone_and_nothing_follows(
+    database: Database,
+) -> None:
+    """A video with no summary gives the alert alone — and one stored
+    after the alert was sent is answered by nothing."""
+    async with database.session() as session:
+        channel = await seed_channel(
+            session, 1, lang=YtLang.EN, fetched_at=NOW
+        )
+        await seed_alert(session, channel_id=channel, video=1, now=NOW)
+    sender = Recorder()
+
+    await deliver(database, sender)
+
+    assert [message for message, _ in sender.messages] == [ALONE]
+
+    await store_track(database, fake_video(1))
+    await written(database, fake_video(1), text=SUMMARY)
+
+    await deliver(database, sender)
+
+    assert len(sender.messages) == 1
+
+
+async def test_an_english_summary_reaches_the_russian_topic(
+    database: Database,
+) -> None:
+    """A Russian channel's video, summarized from the English track it
+    has: the alert goes by the channel's label and carries the summary as
+    it is stored."""
+    async with database.session() as session:
+        channel = await seed_channel(
+            session, 1, lang=YtLang.RU, fetched_at=NOW
+        )
+        await seed_alert(session, channel_id=channel, video=1, now=NOW)
+    await store_track(database, fake_video(1), lang=YtSubtitleLang.EN)
+    await written(database, fake_video(1), text=SUMMARY)
+    sender = Recorder()
+
+    await deliver(database, sender)
+
+    ((message, destination),) = sender.messages
+    assert destination.topic_id == TOPIC_RU
+    assert message == WITH_SUMMARY
+
+
+async def test_each_entry_of_a_digest_is_an_alert_of_its_own(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No one attribution for a whole list of results."""
+    """No one line for a whole digest: each entry links its own video and
+    quotes the summary of that video, where it has one."""
     monkeypatch.setattr(settings, "youtube_alert_digest_hour", 9)
     async with database.session() as session:
         channel = await seed_channel(
@@ -585,14 +701,30 @@ async def test_a_youtube_digest_names_youtube_on_every_entry(
                 text("UPDATE yt_alerts SET held_at = :at WHERE id = :id"),
                 {"at": NOW, "id": alert},
             )
+    for video in (1, 3):
+        await store_track(database, fake_video(video))
+        await written(database, fake_video(video), text=SUMMARY)
     sender = Recorder()
 
     await deliver(database, sender, now=NOW.replace(hour=9, minute=5))
 
+    def entry(number: int, summary: str | None = None) -> str:
+        quoted = f"📝 <i>{summary}</i>\n\n" if summary else ""
+        return (
+            f"{HEADLINE}\n<b>A fake video's title</b> — A fake channel 1 · "
+            f"опубликовано 2 ч 05 мин назад\n\n{quoted}"
+            f"https://www.youtube.com/watch?v={fake_video(number)}"
+        )
+
     ((message, destination),) = sender.messages
     assert destination == replace(destination, topic_id=TOPIC_EN)
-    assert message.count("▶️ YouTube · EN") == 3
-    assert message.count("https://www.youtube.com/watch?v=") == 3
+    assert message == "\n\n———\n\n".join(
+        [
+            "📋 За прошедший период — 3 оповещение(й)\n\n" + entry(1, SUMMARY),
+            entry(2),
+            entry(3, SUMMARY),
+        ]
+    )
 
 
 async def test_an_alert_keeps_the_id_of_the_message_that_carried_it(
@@ -664,34 +796,6 @@ async def test_every_alert_of_a_digest_part_keeps_that_parts_id(
         assert f"watch?v={video}" in sender.messages[message_id - 1][0]
 
 
-async def test_the_counts_shown_are_the_newest_stored(
-    database: Database,
-) -> None:
-    """Scored at one reading, sent after another: the later one is shown,
-    with its moment, and the score keeps its own."""
-    async with database.session() as session:
-        channel = await seed_channel(
-            session, 1, lang=YtLang.EN, fetched_at=NOW
-        )
-        await seed_alert(
-            session,
-            channel_id=channel,
-            video=1,
-            now=NOW,
-            readings=(
-                (timedelta(hours=2), 100, 10, 1),
-                (timedelta(minutes=15), 900, 90, 9),
-            ),
-        )
-    sender = Recorder()
-
-    await deliver(database, sender)
-
-    ((message, _),) = sender.messages
-    assert "Данные YouTube на 11:45 UTC: просмотры 900" in message
-    assert "Оценка itgraph на 10:00 UTC" in message
-
-
 async def test_an_alert_row_holds_nothing_youtube_said(
     database: Database,
 ) -> None:
@@ -753,5 +857,7 @@ async def test_a_comment_alert_counts_from_the_reading_it_was_scored_on(
     await deliver(database, sender)
 
     ((message, _),) = sender.messages
-    assert "💬 Комментарии — 17, обычно меньше одного" in message
-    assert "комментарии 40" in message
+    assert message == (
+        "💬 Комментарии — 17, обычно меньше одного (z 4.2)\n"
+        f"{VIDEO_LINE}\n\n{LINK}"
+    )

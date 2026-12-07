@@ -601,9 +601,12 @@ async def test_the_pass_changes_nothing_but_the_queue(
     assert len(await alerts(database)) == 1
 
 
-async def test_a_raised_alert_renders_as_change_6_s_message(
+async def test_a_raised_alert_renders_as_the_signal_the_video_and_the_link(
     database: Database,
 ) -> None:
+    """An alert the scoring raised renders as the bot sends it: its
+    signal, the video with its age, the link to it on YouTube."""
+
     from itgraph.bot.queues import YoutubeQueue
 
     await world(database)
@@ -631,10 +634,17 @@ async def test_a_raised_alert_renders_as_change_6_s_message(
     )
 
     assert rendered is not None
-    assert "YouTube" in rendered
-    assert video_id(900) in rendered
-    assert "рассчитана itgraph" in rendered
-    assert pending.kind in (YtAlertKind.VIEWS_SPIKE, YtAlertKind.LIKE_SPIKE)
+    headline, video, *rest = rendered.splitlines()
+    label = (
+        "👁 Просмотры"
+        if pending.kind is YtAlertKind.VIEWS_SPIKE
+        else "👍 Лайки"
+    )
+    assert headline.startswith(f"{label} — ") and headline.endswith(")")
+    assert video.startswith("<b>") and video.endswith(
+        " · опубликовано 1 дн назад"
+    )
+    assert rest == ["", f"https://www.youtube.com/watch?v={video_id(900)}"]
 
 
 # --- replay ----------------------------------------------------------

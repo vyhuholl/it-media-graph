@@ -509,24 +509,24 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         *,
         now: datetime,
     ) -> str | None:
+        """The video's evidence and its stored summary, read in one
+        session: the message describes a single moment, the summary of
+        the video included — where one is stored when it is rendered."""
         async with database.session() as session:
             evidence = await yt.yt_alert_evidence(session, alert)
             folded = await yt.folded_videos(session, head=alert)
+            summary = await yt.summary_text(session, video_id=alert.video_id)
         if evidence is None:
             return None
         return render_youtube(
             kind=alert.kind,
-            route=_route(destination),
             video_id=alert.video_id,
             title=evidence.title,
             channel_title=evidence.channel_title,
             started_at=evidence.started_at,
-            counters=evidence.counters,
-            counted_at=evidence.counted_at,
             z=alert.value,
-            scored_at=alert.scored_at,
             now=now,
-            zone=destination.zone,
+            summary=summary,
             observed=(
                 evidence.scored.comments
                 if alert.kind is YtAlertKind.COMMENT_SPIKE
