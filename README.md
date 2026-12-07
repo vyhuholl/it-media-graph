@@ -146,7 +146,7 @@ make lint          # ruff check --fix + ruff format
 make typecheck     # mypy src/
 make test          # pytest
 make ansible-lint  # ansible-lint over deploy/
-make test-e2e      # the role on a throwaway k3d cluster, ~15 min, outside validate
+make test-e2e      # the role on a throwaway k3d cluster, ~40 min, outside validate
 ```
 
 - Python environment is managed by **uv**: `uv run <cmd>`, dependencies via `uv add`. Never bare `python` or `pip`.

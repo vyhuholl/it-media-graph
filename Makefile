@@ -30,7 +30,7 @@ WORKERS ?= 8
 test:
 	$(RUN_CMD) pytest -q -n $(WORKERS) --dist worksteal --cov=src
 
-# The role on a throwaway k3d cluster, a quarter of an hour of it. Outside
+# The role on a throwaway k3d cluster, about forty minutes of it. Outside
 # `validate`: it needs Docker and k3d, and reaches no one's cluster but its own.
 test-e2e:
 	deploy/ansible/e2e.sh
