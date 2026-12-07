@@ -23,8 +23,8 @@
 
 ## 5. Operator steps
 
-- [ ] 5.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
-- [ ] 5.2 **(operator)** The first days in `yt_summary_runs`: the share of `rate_limited`, the codes in the errors, and whether nine retries twenty seconds apart suffice — the three settings follow what they say.
+- [x] 5.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
+- [x] 5.2 **(operator)** The first days in `yt_summary_runs`: the share of `rate_limited`, the codes in the errors, and whether nine retries twenty seconds apart suffice — the three settings follow what they say.
 
 ## 6. The count after the pilot
 

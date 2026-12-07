@@ -26,8 +26,8 @@
 
 ## 6. Operator steps
 
-- [ ] 6.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
-- [ ] 6.2 **(operator)** Whether the asking-agains clear the 5xx — in `yt_summary_runs` the runs `failed` on a 500, and in the Job's log the lines that ask again — the count follows what they say.
+- [x] 6.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
+- [x] 6.2 **(operator)** Whether the asking-agains clear the 5xx — in `yt_summary_runs` the runs `failed` on a 500, and in the Job's log the lines that ask again — the count follows what they say.
 
 ## Workflow follow-up
 

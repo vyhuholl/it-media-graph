@@ -80,7 +80,7 @@ Every series SHALL be worked out at scrape time from durable state in the databa
 | `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | gauge | when the newest subtitles run that ended with that outcome — `complete`, `halted` or `failed` — ended, 0 when none |
 | `itgraph_youtube_subtitles_halted` | gauge | 1 while the newest ended subtitles run stopped — on a bot check, or on refusals from three channels in a row — and has not been resumed, else 0 |
 | `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome}` | gauge | when the newest summaries run that ended with that outcome — `complete`, `rate_limited`, `halted` or `failed` — ended, 0 when none |
-| `itgraph_youtube_summaries_halted` | gauge | 1 while the newest ended summaries run stopped — on a refused key, or on a code that names the account — and has not been resumed, else 0 |
+| `itgraph_youtube_summaries_halted` | gauge | 1 while the newest ended summaries run stopped — on a refused key, or on a code that names the account, its plan or its key — and has not been resumed, else 0 |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | gauge | the oldest alert of that platform's queue not delivered, held ones included, 0 when none |
 | `itgraph_alerts_failing{platform}` | gauge | undelivered alerts of that platform's queue past the failure-report attempts |
 | `itgraph_baselines_completed_timestamp_seconds{platform}` | gauge | that platform's newest completed baseline run, 0 when none |

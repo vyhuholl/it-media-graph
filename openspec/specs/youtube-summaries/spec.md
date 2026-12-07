@@ -195,7 +195,7 @@ The videos due SHALL be summarized with those that have never failed on the rout
 
 ### Requirement: Nothing Paces The Pass But Itself
 
-The pass SHALL ask for one video at a time, never two requests at once, and SHALL wait `youtube_summaries_gap_seconds`, 1 by default, between the end of one request and the start of the next. Of a video it SHALL make one request.
+The pass SHALL ask for one video at a time, never two requests at once, and SHALL wait `youtube_summaries_gap_seconds`, 1 by default, between the end of one request and the start of the next. Of a video it SHALL make one request, and more only after an overload or an answer of 5xx.
 
 #### Scenario: Two videos due
 
@@ -207,6 +207,20 @@ The pass SHALL ask for one video at a time, never two requests at once, and SHAL
 
 - **WHEN** a video is summarized
 - **THEN** one request is made, and the tokens the answer names are counted
+
+#### Scenario: A video asked again
+
+- **GIVEN** a video whose first request is answered 429 with the code `1305`, and whose second is answered 200
+- **WHEN** the second answer arrives
+- **THEN** the video is summarized, and the run reads on
+- **AND** two requests were made for it, twenty seconds apart
+
+#### Scenario: A video asked again after a 5xx
+
+- **GIVEN** a video whose first request is answered 500, and whose second is answered 200
+- **WHEN** the second answer arrives
+- **THEN** the video is summarized, and the run reads on
+- **AND** two requests were made for it, twenty seconds apart
 
 ### Requirement: A Daily Ceiling Of Videos
 
@@ -259,12 +273,12 @@ The pass SHALL count the input and the output tokens every answer names, and SHA
 
 ### Requirement: A 429 Ends The Run And Is Waited Out
 
-The first answer that is a 429 and carries none of the halting codes SHALL end the run at once. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. Nothing SHALL be retried in that run, and no other key, model or address tried in its place.
+A 429 that carries none of the halting codes SHALL end the run: at once, or once an overload is outlasted. It SHALL be recorded as rate-limited, with the moment until which no run makes a request: `youtube_summaries_retry_minutes`, 30 by default, after the run ended, or the moment a `Retry-After` names where it is later. No video SHALL be marked by it beyond the count of the day's ceiling. No other 429 SHALL be retried in that run, and no other key, model or address tried in its place.
 
 #### Scenario: The third video of a run
 
 - **GIVEN** two videos summarized in a run
-- **AND** a third whose request is answered 429
+- **AND** a third whose request is answered 429 with a code that names a limit
 - **WHEN** the answer arrives
 - **THEN** the run ends, and is recorded as rate-limited
 - **AND** the first two keep their summaries, and the third is still due
@@ -289,7 +303,7 @@ The first answer that is a 429 and carries none of the halting codes SHALL end t
 
 ### Requirement: A Refused Key Or A Flagged Account Halts Until Resumed
 
-A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_codes` SHALL end the run at once. It SHALL be recorded, and no later run SHALL make any request until `itgraph yt summarize --resume` is run. Nothing SHALL be retried, and no other key, model or address tried in its place.
+A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_codes` SHALL end the run at once. It SHALL be recorded, and no later run SHALL make any request until `itgraph yt summarize --resume` is run. Nothing SHALL be retried, and no other key, model or address tried in its place. By default the codes are `1113`, `1309`, `1311`, `1313`, `1314` and `1315`: no balance, a plan or a package expired, a plan without the model, an account flagged, a key for enterprise coding alone.
 
 #### Scenario: The key is refused
 
@@ -301,6 +315,12 @@ A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_code
 
 - **GIVEN** `youtube_summaries_halting_codes` holding `1313`
 - **WHEN** a request is answered 429 with the error code `1313`
+- **THEN** the run ends, and is recorded as halted
+
+#### Scenario: A plan without the model
+
+- **GIVEN** the default `youtube_summaries_halting_codes`
+- **WHEN** a request is answered 429 with the error code `1311`
 - **THEN** the run ends, and is recorded as halted
 
 #### Scenario: A later run while halted
@@ -318,7 +338,7 @@ A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_code
 
 ### Requirement: A Failure Ends The Run And Leaves The Video Due
 
-A failure of the route — a timeout, a connection that fails, an answer of 5xx — SHALL end the run as failed, leave the video due and count the failure against it. Nothing SHALL be marked by it beyond that count. Whatever ends a run on a video, its error SHALL name the video.
+An answer of 5xx SHALL first be asked again, up to `youtube_summaries_failure_retries` times, 2 by default, `youtube_summaries_overload_seconds` apart. A timeout, a connection that fails, and a 5xx once its asking-again is spent SHALL end the run as failed, leave the video due and count the failure against it. Nothing SHALL be marked by it beyond that count. Whatever ends a run on a video, its error SHALL name the video.
 
 #### Scenario: A timeout
 
@@ -326,12 +346,21 @@ A failure of the route — a timeout, a connection that fails, an answer of 5xx 
 - **AND** a third whose request times out
 - **WHEN** the run ends
 - **THEN** the first two keep their summaries, the third is still due with one failure, and the error names the third
+- **AND** the third was asked for once
 
 #### Scenario: A provider's 500
 
-- **GIVEN** a request answered 500
-- **WHEN** the answer arrives
+- **GIVEN** a request answered 500 at every asking
+- **WHEN** the asking-again is spent
 - **THEN** the run ends as failed, and the video is due still
+- **AND** its record counts three requests
+
+#### Scenario: A 500 that clears
+
+- **GIVEN** a video whose request is answered 500, and its second, twenty seconds later, 200
+- **WHEN** the second answer arrives
+- **THEN** the video is summarized, and the run reads on
+- **AND** no failure is counted against it
 
 ### Requirement: From The Second Failure The Run Reads On
 
@@ -461,3 +490,34 @@ Given a YouTube link or a video id, `itgraph yt summarize` SHALL print what is s
 - **GIVEN** a video with a stored track that was never summarized
 - **WHEN** `itgraph yt summarize <id>` is run
 - **THEN** it says that no summary is stored
+
+### Requirement: An Overload Is Asked Again Inside The Run
+
+A 429 whose error code is in `youtube_summaries_overload_codes`, `1305` by default, is an overload: a moment, which waiting mends, where a cap is not. The pass SHALL wait `youtube_summaries_overload_seconds`, 20 by default, and ask again, up to `youtube_summaries_overload_retries` times, 9 by default. Each request SHALL count in the run's record, the video once against the day's ceiling, and the run's error SHALL name the code.
+
+#### Scenario: An overload that clears
+
+- **GIVEN** a video whose first request is answered 429 with the code `1305`
+- **AND** its second, twenty seconds later, answered 200
+- **WHEN** the second answer arrives
+- **THEN** the video is summarized, and the run reads on
+
+#### Scenario: An overload that stays
+
+- **GIVEN** a video whose every request is answered 429 with the code `1305`
+- **WHEN** the ninth asking-again is answered so
+- **THEN** the run ends, and is recorded as rate-limited with the half-hour's wait
+- **AND** its error names the code `1305`, and its record counts ten requests
+- **AND** the video is still due, and one against the day's ceiling
+
+#### Scenario: A Retry-After inside the retries
+
+- **GIVEN** an overload whose answer carries a `Retry-After` of forty seconds
+- **WHEN** the pass asks again
+- **THEN** it waits forty seconds, and asks again no more than nine times
+
+#### Scenario: A Retry-After beyond the retries
+
+- **GIVEN** an overload whose answer carries a `Retry-After` of five minutes
+- **WHEN** the answer arrives
+- **THEN** the run ends at once, rate-limited, and no run asks before that moment
