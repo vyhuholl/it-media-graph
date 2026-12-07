@@ -24,7 +24,18 @@
 ## 5. Operator steps
 
 - [ ] 5.1 **(operator)** A release tag; the pin moved and deployed in the test environment first, then in production.
-- [ ] 5.2 **(operator)** The first days in `yt_summary_runs`: the share of `rate_limited`, the codes in the errors, and whether three tries twenty seconds apart suffice — the three settings follow what they say.
+- [ ] 5.2 **(operator)** The first days in `yt_summary_runs`: the share of `rate_limited`, the codes in the errors, and whether nine retries twenty seconds apart suffice — the three settings follow what they say.
+
+## 6. The count after the pilot
+
+Given on 2026-12-07 once the pilot had passed: the free tier refused 12 of 20 requests that night, which three retries do not hold (design.md, Decision 9). Tasks 1.1 to 3.2 above record what was built that night, in three retries and four requests; 6.1 to 6.3 raised both to nine and ten.
+
+- [x] 6.1 `config.py`: `youtube_summaries_overload_retries` is 9 by default, its comment saying what nine cost and what measured them. Verify: `tests/test_config.py` — the default; `tests/yt_summaries_fakes.py` — `configure()` follows it.
+- [x] 6.2 `tests/test_yt_summaries_client.py`, `tests/test_yt_summaries_pass.py`: an overload that stays is ten requests and nine pauses; a `Retry-After` is waited in its place up to the pauses together, 180 seconds at nine (design.md, Decisions 3 and 9).
+- [x] 6.3 `src/itgraph/README.md`, `deploy/runbook.md` and the help of `yt summarize` name nine. Verify: a read of each.
+- [x] 6.4 The delta, `proposal.md` and `design.md` say nine, and the proposal's line on time no longer says the pauses cannot add up over a run — they do, on every video that clears late. Verify: a read.
+- [x] 6.5 `make validate` green on the final code. Verify: its output.
+- [x] 6.6 `openspec validate retry-overload-and-halt-on-plan-codes --strict`. Verify: its output.
 
 ## Workflow follow-up
 

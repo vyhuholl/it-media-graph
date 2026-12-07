@@ -396,7 +396,7 @@ async def test_an_overload_that_clears_gives_the_answer_after_a_pause(
     assert provider.sent()[1] == provider.sent()[0]
 
 
-async def test_an_overload_that_stays_raises_rate_limited_after_three_pauses(
+async def test_an_overload_that_stays_raises_rate_limited_after_nine_pauses(
     provider: Provider, spent: Spent
 ) -> None:
     provider.answers.append(refused(429, "1305"))
@@ -406,15 +406,16 @@ async def test_an_overload_that_stays_raises_rate_limited_after_three_pauses(
         await _ask(video(), spent, pace)
 
     assert caught.value.retry_after is None
-    assert len(provider.requests) == spent.requests == 4
-    assert pace.slept == [20.0, 20.0, 20.0]
+    assert len(provider.requests) == spent.requests == 10
+    assert pace.slept == [20.0] * 9
 
 
-@pytest.mark.parametrize("seconds", [40, 60])
+@pytest.mark.parametrize("seconds", [40, 180])
 async def test_a_retry_after_inside_the_retries_is_waited_in_its_place(
     provider: Provider, spent: Spent, seconds: int
 ) -> None:
-    """Later than the pause, and no later than the pauses together."""
+    """Later than the pause, and no later than the pauses together: 180
+    seconds at the nine retries of the default."""
     provider.answers += [
         refused(429, "1305", **{"Retry-After": str(seconds)}),
         answered(),

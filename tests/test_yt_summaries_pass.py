@@ -575,15 +575,15 @@ async def test_an_overload_that_stays_ends_the_run_rate_limited(
 
     assert (summary_.outcome, summary_.requests, summary_.summarized) == (
         RATE_LIMITED,
-        4,
+        10,
         0,
     )
-    assert pace.slept == [20.0, 20.0, 20.0]
+    assert pace.slept == [20.0] * 9
     run = await _the_run(database)
     assert (run.outcome, run.wait_until, run.requests) == (
         RATE_LIMITED,
         NOW + 30 * MINUTE,
-        4,
+        10,
     )
     assert run.error is not None
     assert videos[0] in run.error and "code 1305" in run.error

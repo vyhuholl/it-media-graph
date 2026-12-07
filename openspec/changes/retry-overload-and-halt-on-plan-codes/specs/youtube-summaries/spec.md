@@ -93,7 +93,7 @@ A 401, a 403, or a 429 whose error code is among `youtube_summaries_halting_code
 
 ### Requirement: An Overload Is Asked Again Inside The Run
 
-A 429 whose error code is in `youtube_summaries_overload_codes`, `1305` by default, is an overload: a moment, which waiting mends, where a cap is not. The pass SHALL wait `youtube_summaries_overload_seconds`, 20 by default, and ask again, up to `youtube_summaries_overload_retries` times, 3 by default. Each request SHALL count in the run's record, the video once against the day's ceiling, and the run's error SHALL name the code.
+A 429 whose error code is in `youtube_summaries_overload_codes`, `1305` by default, is an overload: a moment, which waiting mends, where a cap is not. The pass SHALL wait `youtube_summaries_overload_seconds`, 20 by default, and ask again, up to `youtube_summaries_overload_retries` times, 9 by default. Each request SHALL count in the run's record, the video once against the day's ceiling, and the run's error SHALL name the code.
 
 #### Scenario: An overload that clears
 
@@ -105,16 +105,16 @@ A 429 whose error code is in `youtube_summaries_overload_codes`, `1305` by defau
 #### Scenario: An overload that stays
 
 - **GIVEN** a video whose every request is answered 429 with the code `1305`
-- **WHEN** the third asking-again is answered so
+- **WHEN** the ninth asking-again is answered so
 - **THEN** the run ends, and is recorded as rate-limited with the half-hour's wait
-- **AND** its error names the code `1305`, and its record counts four requests
+- **AND** its error names the code `1305`, and its record counts ten requests
 - **AND** the video is still due, and one against the day's ceiling
 
 #### Scenario: A Retry-After inside the retries
 
 - **GIVEN** an overload whose answer carries a `Retry-After` of forty seconds
 - **WHEN** the pass asks again
-- **THEN** it waits forty seconds, and asks again no more than three times
+- **THEN** it waits forty seconds, and asks again no more than nine times
 
 #### Scenario: A Retry-After beyond the retries
 

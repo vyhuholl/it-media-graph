@@ -2445,7 +2445,7 @@ def yt_summarize(
     day's ceiling and the month's budget, both zero until the operator
     sets them; while the backfill is off, only the videos the poll loop
     still tracks. A 429 ends the run and is waited out, an overload by its
-    code asked again three times first; a refused key, a 403 or a 429
+    code asked again nine times first; a refused key, a 403 or a 429
     whose code names the account, its plan or its key halts the pass
     until --resume; a video the provider refuses, or whose answer cannot
     be stored, is refused and asked for no more until --retry. Each run

@@ -893,9 +893,11 @@ class Settings(BaseSettings):
     # an answer is asked again inside the run, before the run ends as any
     # 429 ends it.
     youtube_summaries_overload_codes: str = "1305"
-    # How many times an overload is asked again: at most a minute with
-    # three pauses of twenty seconds.
-    youtube_summaries_overload_retries: int = Field(default=3, ge=0)
+    # How many times an overload is asked again: at most three and a half
+    # minutes with nine pauses of twenty seconds. The free tier's overload
+    # came on 12 of 20 requests on the pilot's night: at three retries it
+    # outlasts one video in eight, at nine one in 165.
+    youtube_summaries_overload_retries: int = Field(default=9, ge=0)
     # The pause before each asking-again. A `Retry-After` that is later, and
     # no later than all the pauses together, is waited instead; a longer one
     # ends the run at once. Under a second is no pause.

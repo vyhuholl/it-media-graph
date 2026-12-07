@@ -1031,10 +1031,10 @@ def test_the_summaries_settings_and_their_defaults(
     assert settings.youtube_summaries_monthly_tokens == 0
     assert settings.youtube_summaries_gap_seconds == 1.0
     assert settings.youtube_summaries_retry_minutes == 30
-    # An overload is asked again three times, twenty seconds apart.
+    # An overload is asked again nine times, twenty seconds apart.
     assert settings.youtube_summaries_overload_codes == "1305"
     assert settings.summaries_overload_codes == frozenset({"1305"})
-    assert settings.youtube_summaries_overload_retries == 3
+    assert settings.youtube_summaries_overload_retries == 9
     assert settings.youtube_summaries_overload_seconds == 20.0
     assert settings.summaries_halting_codes == frozenset(
         {"1113", "1309", "1311", "1313", "1314", "1315"}
