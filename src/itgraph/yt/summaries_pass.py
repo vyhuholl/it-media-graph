@@ -1,13 +1,18 @@
 """The summaries pass: what the timer runs, and what a run by hand runs.
 
 A run asks for the videos due, one at a time, each written before the
-next, and records itself at its end. Four ways a run ends before the
+next, and records itself at its end. Five ways a run ends before the
 list is done, each saying why:
 
 - a ceiling or the budget is spent — complete, and what is left stays
   due;
-- the provider's 429 — rate-limited, once an overload is outlasted, and
-  no run asks again before the moment it records;
+- the run's minutes are spent — complete, as a ceiling's, and the video
+  in hand finished: a run cut off by its Job's deadline would record
+  nothing. The schedule's run asks for no video past them; a run by
+  hand is not bounded by them;
+- the provider's 429 — rate-limited, and no run asks again before the
+  moment it records. An overload that is outlasted is not that: its
+  video stays due and the run reads on, until three in a row are;
 - a halt — a key the provider refuses, a forbidden one, or a code that
   names what waiting cannot mend: the account, its plan or its key — and
   no later run makes a request until ``itgraph yt summarize --resume``;
@@ -32,6 +37,7 @@ Logs carry ids and counts, never the key and never a title.
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -76,12 +82,28 @@ logger = logging.getLogger(__name__)
 # is a request or an answer the pass has wrong, which a release mends.
 REFUSALS_IN_A_ROW = 3
 
+# Videos in a row whose overload outlasted its tries that end the run:
+# the provider is then refusing whatever the video is. The operator's
+# decision, a number like the channels that halt the pass, and not a
+# setting. On the pass's first day 78 % of one run's requests were so
+# refused, and one video in twelve outlasted nine retries.
+OVERLOADED_IN_A_ROW = 3
+
 # How much of an error is kept with a run.
 ERROR_CHARS = 200
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _outlasted_in_a_row(videos: Sequence[DueVideo], said: RateLimited) -> str:
+    """The error of a run ended by videos in a row that outlasted the
+    overload: how many, their ids, and what the provider last said."""
+    return (
+        f"{len(videos)} videos in a row outlasted the overload "
+        f"({', '.join(one.video_id for one in videos)}): {said}"
+    )
 
 
 @dataclass(slots=True)
@@ -125,6 +147,10 @@ class RunSummary:
 
 def _budget() -> int:
     return settings.youtube_summaries_monthly_tokens
+
+
+def _minutes() -> timedelta:
+    return timedelta(minutes=settings.youtube_summaries_run_minutes)
 
 
 async def _day_left(database: Database, *, now: datetime) -> int:
@@ -253,7 +279,7 @@ async def _one_run(
 
     # A run by hand is bounded by its limit alone, and what it asks for
     # counts towards the ceilings all the same. The schedule's run is
-    # bounded by its own size and by what the day has left.
+    # bounded by its own size, its minutes and what the day has left.
     left = await _day_left(database, now=started)
     async with database.session() as session:
         month_spent = await tokens_in_last_month(session, now=started)
@@ -276,8 +302,15 @@ async def _one_run(
             summary.note = "; ".join(notes)
             return
     refused: list[DueVideo] = []
+    overloaded: list[DueVideo] = []
     for video in due:
         now = clock()
+        # Checked before a video and never in the middle of one: the video
+        # in hand is finished, whatever the clock says by then. The role
+        # ends the Job this run's minutes and fifteen more after it.
+        if not by_hand and now - started >= _minutes():
+            summary.note = "the run's minutes are spent"
+            break
         if not by_hand and await _day_left(database, now=now) <= 0:
             summary.note = "the day's ceiling is spent"
             break
@@ -320,8 +353,20 @@ async def _one_run(
             # The video stays due, and counts as asked.
             async with database.session() as session:
                 await record_attempt(session, video=video, at=clock())
+            if error.outlasted:
+                overloaded.append(video)
+                if len(overloaded) < OVERLOADED_IN_A_ROW:
+                    # One video's bad luck: the next is no more likely to
+                    # be refused. The pause once more, so that no request
+                    # leaves after a 429 sooner than after a pause.
+                    await sleep(settings.youtube_summaries_overload_seconds)
+                    continue
+                summary.error = _outlasted_in_a_row(overloaded, error)[
+                    :ERROR_CHARS
+                ]
+            else:
+                summary.error = f"{video.video_id}: {error}"
             summary.outcome = YtSummaryRunOutcome.RATE_LIMITED
-            summary.error = f"{video.video_id}: {error}"
             ended = clock()
             summary.wait_until = max(
                 ended
@@ -348,6 +393,7 @@ async def _one_run(
         if done:
             summary.summarized += 1
             refused.clear()
+            overloaded.clear()
 
 
 async def run_summaries(
@@ -363,8 +409,9 @@ async def run_summaries(
     nothing is recorded. Then the open halt and the wait — with either,
     the run records itself as halted or rate-limited and asks for
     nothing. Otherwise the videos due are asked for one at a time under
-    the run's bound, the day's ceiling and the month's budget, each
-    checked again before a video is asked for.
+    the run's bound, its minutes, the day's ceiling and the month's
+    budget — a run by hand by its limit alone — each checked again
+    before a video is asked for.
     """
     client = summaries.client()
     started = clock()

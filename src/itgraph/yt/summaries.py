@@ -15,9 +15,10 @@ The instruction's wording lives here, and is what the pilot calibrates.
 What an answer is, is read from its status and its body. A 429 is how a
 provider says a cap is reached: it ends the run, which waits — unless
 its code names an overload, a moment that a short wait mends, and then
-the same request is made again a few times first. A 401, a 403 or a
-code that names the account, its plan or its key is what waiting cannot
-mend: the pass halts until a person resumes it. A request the provider
+the same request is made again a few times first. An overload that
+outlasts them leaves its video due, and the pass reads on. A 401, a 403
+or a code that names the account, its plan or its key is what waiting
+cannot mend: the pass halts until a person resumes it. A request the provider
 will not take, and an answer that cannot be stored, refuse the video. An
 answer of 5xx is the provider's own failure: the same request is made
 again twice more first. A timeout, a connection that fails and a 5xx
@@ -117,14 +118,22 @@ class RateLimited(SummariesError):
     askings-again — either way, waiting mends it.
 
     ``retry_after`` is the moment its ``Retry-After`` names, where the
-    answer carries one.
+    answer carries one. ``outlasted`` says that an overload's
+    askings-again are spent and that no moment was named: the pass then
+    leaves the video due and reads on, where a cap and a named moment end
+    the run.
     """
 
     def __init__(
-        self, message: str, retry_after: datetime | None = None
+        self,
+        message: str,
+        retry_after: datetime | None = None,
+        *,
+        outlasted: bool = False,
     ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.outlasted = outlasted
 
 
 class Halt(SummariesError):
@@ -446,7 +455,14 @@ async def ask(
                     f"429 (code {_kept(code, key)})", max(pause, asked), sleep
                 )
                 continue
-            raise RateLimited(said, retry_after=moment)
+            # An overload whose askings-again are spent, and for which no
+            # moment was named, is one video's bad luck and not a cap: the
+            # pass reads on past it.
+            raise RateLimited(
+                said,
+                retry_after=moment,
+                outlasted=code in overload and moment is None,
+            )
         if status in (401, 403):
             raise Halt(said)
         if status >= 500 or status == 408:

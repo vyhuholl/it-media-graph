@@ -9,7 +9,7 @@ real provider's key looks like it.
 
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -35,13 +35,16 @@ class Provider:
     ``answers`` are given to the requests in order, one each; a request
     past the last gets the last again, until ``ASKINGS``. ``requests``
     holds what arrived, and ``built`` what ``client`` asked
-    ``httpx.AsyncClient`` for.
+    ``httpx.AsyncClient`` for. ``takes`` is called as each answer is
+    given: a test sets it to move the pass's clock by what the answer
+    took.
     """
 
     def __init__(self) -> None:
         self.answers: list[httpx.Response | BaseException] = []
         self.requests: list[httpx.Request] = []
         self.built: list[dict[str, Any]] = []
+        self.takes: Callable[[], None] = lambda: None
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -50,6 +53,7 @@ class Provider:
                 f"asked {len(self.requests)} times: a try that never runs out"
             )
         answer = self.answers[min(len(self.requests), len(self.answers)) - 1]
+        self.takes()
         if isinstance(answer, BaseException):
             raise answer
         return answer
@@ -102,6 +106,7 @@ def configure(monkeypatch: pytest.MonkeyPatch) -> Settings:
         ("youtube_summaries_max_words", 120),
         ("youtube_summaries_max_chars", 600_000),
         ("youtube_summaries_run_videos", 150),
+        ("youtube_summaries_run_minutes", 40),
         ("youtube_summaries_daily_videos", 0),
         ("youtube_summaries_monthly_tokens", 0),
         ("youtube_summaries_gap_seconds", 1.0),
@@ -139,6 +144,10 @@ class Pace:
     def __init__(self, now: datetime = NOW) -> None:
         self.now = now
         self.slept: list[float] = []
+
+    def move(self, seconds: float) -> None:
+        """Move the clock forward by ``seconds``: what an answer took."""
+        self.now += timedelta(seconds=seconds)
 
     def clock(self) -> datetime:
         return self.now

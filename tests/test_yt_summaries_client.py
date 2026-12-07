@@ -332,7 +332,8 @@ async def test_a_429_gives_the_rate_limit(
     with pytest.raises(RateLimited, match="429.*would not take") as caught:
         await _ask(video(), spent)
 
-    assert caught.value.retry_after is None
+    # A cap: the run ends, and nothing is read on past it.
+    assert (caught.value.retry_after, caught.value.outlasted) == (None, False)
 
 
 async def test_a_retry_after_of_seconds_names_the_moment(
@@ -405,8 +406,29 @@ async def test_an_overload_that_stays_raises_rate_limited_after_nine_pauses(
     with pytest.raises(RateLimited, match="429.*code 1305") as caught:
         await _ask(video(), spent, pace)
 
-    assert caught.value.retry_after is None
+    # Outlasted, with no moment named: the pass reads on past the video.
+    assert (caught.value.retry_after, caught.value.outlasted) == (None, True)
     assert len(provider.requests) == spent.requests == 10
+    assert pace.slept == [20.0] * 9
+
+
+async def test_a_retry_after_on_the_last_try_names_the_moment_and_is_no_outlasting(
+    provider: Provider, spent: Spent
+) -> None:
+    """Nine askings-again refused, and the tenth answer naming forty
+    seconds: a moment is named, so the provider asked to be waited, and
+    the video is not left for the run to read on past."""
+    provider.answers += [refused(429, "1305")] * 9 + [
+        refused(429, "1305", **{"Retry-After": "40"})
+    ]
+    pace = Pace()
+
+    with pytest.raises(RateLimited, match="code 1305") as caught:
+        await _ask(video(), spent, pace)
+
+    assert caught.value.retry_after == NOW + timedelta(seconds=40)
+    assert caught.value.outlasted is False
+    assert len(provider.requests) == 10
     assert pace.slept == [20.0] * 9
 
 
@@ -439,6 +461,7 @@ async def test_a_retry_after_beyond_the_retries_ends_the_asking_at_once(
         await _ask(video(), spent, pace)
 
     assert caught.value.retry_after == NOW + timedelta(minutes=5)
+    assert caught.value.outlasted is False
     assert pace.slept == []
     assert len(provider.requests) == 1
 

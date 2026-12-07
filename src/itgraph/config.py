@@ -875,12 +875,18 @@ class Settings(BaseSettings):
     # 13 of 6,576 tracks were past it on 2026-12-06.
     youtube_summaries_max_words: int = Field(default=120, ge=1)
     youtube_summaries_max_chars: int = Field(default=600_000, ge=1)
-    # What one run may ask for, what a day may, and what thirty days may
-    # spend in tokens. One video is about ten seconds at a concurrency of
-    # one, so a run of 150 is about 25 minutes, inside its deadline. The
-    # day's and the month's are the role's to set, and both are zero by
-    # default: nothing is asked until the operator says how much.
+    # What one run may ask for and how long it may run, what a day may, and
+    # what thirty days may spend in tokens. A video took 28 to 164 seconds
+    # at a concurrency of one on the pass's first day, so the minutes are
+    # what end a run and the count is its outer bound. The day's and the
+    # month's are the role's to set, and both are zero by default: nothing
+    # is asked until the operator says how much.
     youtube_summaries_run_videos: int = Field(default=150, ge=0)
+    # How long a run started without a `--limit` asks for videos, from its
+    # start: the video in hand is finished, and the run is recorded
+    # complete. The role sets it and ends its Job fifteen minutes later,
+    # for that video. A run by hand is bounded by its limit alone.
+    youtube_summaries_run_minutes: int = Field(default=40, ge=1)
     youtube_summaries_daily_videos: int = Field(default=0, ge=0)
     youtube_summaries_monthly_tokens: int = Field(default=0, ge=0)
     # The wait between the end of one request and the start of the next.
@@ -891,15 +897,17 @@ class Settings(BaseSettings):
     youtube_summaries_retry_minutes: int = Field(default=30, ge=1)
     # The provider's error codes, comma-separated, that name an overload —
     # a moment, which a short wait mends where a cap is not. Of a video such
-    # an answer is asked again inside the run, before the run ends as any
-    # 429 ends it.
+    # an answer is asked again inside the run; outlasted, it leaves the
+    # video due and the run reads on.
     youtube_summaries_overload_codes: str = "1305"
     # How many times an overload is asked again: at most three and a half
     # minutes with nine pauses of twenty seconds. The free tier's overload
     # came on 12 of 20 requests on the pilot's night: at three retries it
-    # outlasts one video in eight, at nine one in 165.
+    # outlasts one video in eight, at nine one in 165. On its first morning
+    # it came on 78 to 100 of 100: at 78 %, one video in twelve.
     youtube_summaries_overload_retries: int = Field(default=9, ge=0)
-    # The pause before each asking-again, after an overload or a 5xx. For an
+    # The pause before each asking-again, after an overload or a 5xx, and
+    # once more before the run reads on past an outlasted overload. For an
     # overload a `Retry-After` that is later, and no later than all the
     # pauses together, is waited instead; a longer one ends the run at once.
     # Under a second is no pause.

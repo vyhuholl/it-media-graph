@@ -134,6 +134,8 @@ async def test_a_run_asks_for_what_is_due_one_video_at_a_time(
 
     assert summary_.outcome is COMPLETE
     assert (summary_.due, summary_.summarized, summary_.refused) == (3, 3, 0)
+    # A list that ends inside the run's minutes says nothing of them.
+    assert summary_.note is None
     assert _asked(provider) == videos
     # The gap between the end of one request and the start of the next:
     # before each video after the first.
@@ -381,15 +383,20 @@ async def test_the_day_s_ceiling_is_read_again_before_every_video(
 async def test_a_run_by_hand_is_bounded_by_its_limit_alone(
     database: Database, provider: Provider, pace: Pace
 ) -> None:
-    """Under both ceilings at zero: at most three are asked for, and what
-    is asked for counts towards the day's ceiling all the same."""
+    """Under both ceilings at zero and past its minutes: at most three are
+    asked for, and what is asked for counts towards the day's ceiling all
+    the same."""
     await _videos(database, *range(1, 7))
     provider.answers = [answered()]
+    # Each answer takes the clock an hour on: the minutes are spent before
+    # the second video would be asked for.
+    provider.takes = lambda: pace.move(60 * 60)
 
     summary_ = await _run(database, pace, limit=3)
 
     assert len(provider.requests) == 3
     assert summary_.summarized == 3
+    assert summary_.note is None
     assert "summarized 3" in summary_.line()
     assert summary_.line().endswith("complete")
     async with database.session() as session:
@@ -464,6 +471,44 @@ async def test_the_budget_is_read_again_before_every_video(
         3,
         COMPLETE,
         "the month's budget is spent",
+    )
+
+
+# --- the run's minutes ------------------------------------------------------
+
+
+async def test_a_run_asks_for_no_video_once_its_minutes_are_spent(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """The video in hand is finished — asked for before the minutes were
+    spent and answered after — and the next is not asked for: the run
+    records itself complete, saying why."""
+    videos = await _videos(database, 1, 2, 3)
+    provider.answers = [answered()]
+    # The first answer takes the clock to the run's thirty-ninth minute,
+    # and the second two minutes more.
+    taking = iter((39 * 60, 2 * 60))
+    provider.takes = lambda: pace.move(next(taking, 0))
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.requests, summary_.summarized) == (
+        COMPLETE,
+        2,
+        2,
+    )
+    assert _asked(provider) == videos[:2]
+    assert summary_.line().endswith("complete; the run's minutes are spent")
+    assert await summary(database, videos[1]) is not None
+    # The third was not asked for: neither a summary nor a record.
+    assert await summary(database, videos[2]) is None
+    assert await record(database, videos[2]) is None
+    run = await _the_run(database)
+    assert (run.outcome, run.videos_summarized, run.requests, run.error) == (
+        COMPLETE,
+        2,
+        2,
+        None,
     )
 
 
@@ -565,28 +610,26 @@ async def test_an_overload_that_clears_costs_one_pause_and_the_run_reads_on(
     assert first is not None and first.text == "Summary 1."
 
 
-async def test_an_overload_that_stays_ends_the_run_rate_limited(
+async def test_an_overload_that_stays_leaves_the_video_due_and_the_run_reads_on(
     database: Database, provider: Provider, ceilings: None, pace: Pace
 ) -> None:
+    """The overload is random by the request: a video that outlasts the
+    retries is one video's bad luck, and the next is asked for."""
     videos = await _videos(database, 1, 2)
-    provider.answers = [refused(429, "1305")]
+    provider.answers = [refused(429, "1305")] * 10 + [answered("Summary 2.")]
 
     summary_ = await _run(database, pace)
 
     assert (summary_.outcome, summary_.requests, summary_.summarized) == (
-        RATE_LIMITED,
-        10,
-        0,
+        COMPLETE,
+        11,
+        1,
     )
-    assert pace.slept == [20.0] * 9
-    run = await _the_run(database)
-    assert (run.outcome, run.wait_until, run.requests) == (
-        RATE_LIMITED,
-        NOW + 30 * MINUTE,
-        10,
-    )
-    assert run.error is not None
-    assert videos[0] in run.error and "code 1305" in run.error
+    assert _asked(provider) == videos[:1] * 10 + videos[1:]
+    # Nine pauses before the askings-again, then the pause once more and
+    # the gap before the next video: no request leaves after a 429 sooner
+    # than after a pause.
+    assert pace.slept == [20.0] * 10 + [1.0]
     # Still due, as after any 429: no failure and no refusal, and only the
     # moment it was asked for — one video against the day's ceiling,
     # whatever the tries.
@@ -599,7 +642,98 @@ async def test_an_overload_that_stays_ends_the_run_rate_limited(
         NOW,
     )
     async with database.session() as session:
-        assert await asked_in_last_day(session, now=NOW) == 1
+        assert await asked_in_last_day(session, now=NOW) == 2
+
+
+async def test_a_summary_ends_the_row_of_videos_that_outlasted_the_overload(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """Two that outlast, a summary, and one that outlasts again: the row
+    began again at the last, so the run is not ended."""
+    videos = await _videos(database, 1, 2, 3, 4)
+    provider.answers = [refused(429, "1305")] * 20 + [
+        answered("Summary 3."),
+        refused(429, "1305"),
+    ]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.requests, summary_.summarized) == (
+        COMPLETE,
+        31,
+        1,
+    )
+    assert _asked(provider) == (
+        videos[:1] * 10 + videos[1:2] * 10 + videos[2:3] + videos[3:] * 10
+    )
+    assert pace.slept == (
+        [20.0] * 10 + [1.0] + [20.0] * 10 + [1.0, 1.0] + [20.0] * 10
+    )
+    stored = await summary(database, videos[2])
+    assert stored is not None and stored.text == "Summary 3."
+
+
+async def test_three_overloads_in_a_row_end_the_run_rate_limited_naming_the_three(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """Three videos in a row that outlast their tries: the provider is
+    refusing whatever the video is, and the run waits as after a cap."""
+    videos = await _videos(database, 1, 2, 3, 4)
+    provider.answers = [refused(429, "1305")]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.requests, summary_.summarized) == (
+        RATE_LIMITED,
+        30,
+        0,
+    )
+    assert summary_.wait_until == NOW + 30 * MINUTE
+    # The fourth was not reached.
+    assert (
+        _asked(provider)
+        == videos[0:1] * 10 + videos[1:2] * 10 + videos[2:3] * 10
+    )
+    assert pace.slept == [20.0] * 10 + [1.0] + [20.0] * 10 + [1.0] + [20.0] * 9
+    run = await _the_run(database)
+    assert (run.outcome, run.wait_until, run.requests) == (
+        RATE_LIMITED,
+        NOW + 30 * MINUTE,
+        30,
+    )
+    assert run.error is not None
+    assert run.error.startswith("3 videos in a row outlasted the overload (")
+    assert all(video in run.error for video in videos[:3])
+    assert videos[3] not in run.error and "code 1305" in run.error
+    # The three stay due, with nothing marked but the moment each was
+    # asked for: three against the day's ceiling.
+    for video in videos[:3]:
+        assert await summary(database, video) is None
+        read = await record(database, video)
+        assert read is not None
+        assert (read.failures, read.refused_at) == (0, None)
+    async with database.session() as session:
+        assert await asked_in_last_day(session, now=NOW) == 3
+
+
+async def test_a_retry_after_on_the_last_try_ends_the_run_as_any_named_moment(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """The provider named a moment, even on the answer that spent the
+    retries: it asked to be waited, and nothing is read on past it."""
+    videos = await _videos(database, 1, 2)
+    provider.answers = [refused(429, "1305")] * 9 + [
+        refused(429, "1305", **{"Retry-After": "40"})
+    ]
+
+    summary_ = await _run(database, pace)
+
+    assert (summary_.outcome, summary_.requests) == (RATE_LIMITED, 10)
+    assert summary_.wait_until == NOW + 30 * MINUTE
+    assert _asked(provider) == videos[:1] * 10
+    assert pace.slept == [20.0] * 9
+    run = await _the_run(database)
+    assert run.error is not None and run.error.startswith(videos[0])
 
 
 # --- a halt ----------------------------------------------------------------

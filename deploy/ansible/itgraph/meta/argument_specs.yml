@@ -157,6 +157,9 @@ argument_specs:
       itgraph_yt_summaries_run_videos:
         type: int
         description: Videos one run of the summaries pass may ask for, whatever the day has left.
+      itgraph_yt_summaries_run_minutes:
+        type: int
+        description: Minutes a scheduled summaries run may ask for videos from its start; its Job ends fifteen minutes later, for the video in hand.
       itgraph_yt_summaries_monthly_tokens:
         type: int
         description: What the summaries pass may spend in thirty days, in tokens; 0, the default, asks for none.

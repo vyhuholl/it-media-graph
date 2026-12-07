@@ -132,6 +132,7 @@ __itgraph_config: >-
        'YOUTUBE_SUBTITLES_BACKFILL_ENABLED': itgraph_yt_subtitles_backfill_enabled | bool | string | lower,
        'YOUTUBE_SUMMARIES_DAILY_VIDEOS': itgraph_yt_summaries_daily_videos | string,
        'YOUTUBE_SUMMARIES_RUN_VIDEOS': itgraph_yt_summaries_run_videos | string,
+       'YOUTUBE_SUMMARIES_RUN_MINUTES': itgraph_yt_summaries_run_minutes | string,
        'YOUTUBE_SUMMARIES_MONTHLY_TOKENS': itgraph_yt_summaries_monthly_tokens | string,
        'YOUTUBE_SUMMARIES_BACKFILL_ENABLED': itgraph_yt_summaries_backfill_enabled | bool | string | lower,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {}) }}
@@ -149,6 +150,7 @@ __itgraph_yt_subtitles_keys:
 __itgraph_yt_summaries_keys:
   - YOUTUBE_SUMMARIES_DAILY_VIDEOS
   - YOUTUBE_SUMMARIES_RUN_VIDEOS
+  - YOUTUBE_SUMMARIES_RUN_MINUTES
   - YOUTUBE_SUMMARIES_MONTHLY_TOKENS
   - YOUTUBE_SUMMARIES_BACKFILL_ENABLED
 
@@ -631,9 +633,13 @@ __itgraph_yt_summaries_cronjobs:
     schedule: "{{ itgraph_yt_summaries_schedule }}"
     # A run missed while the host was off starts when it is back, the same hour.
     starting_deadline: 1800
-    # Fifty-five minutes: a run of 150 videos at about ten seconds each is
-    # about 25, with room for a slower provider.
-    active_deadline: 3300
+    # The run's minutes and fifteen more, for the video in hand once its
+    # minutes are spent: nine pauses, two answers of 5xx at the three
+    # minutes each took in production, and an answer. A run ends by itself
+    # inside this and records itself; the deadline is for one that hangs.
+    # At the default the whole is fifty-five minutes, under the hour, so
+    # the next slot is free.
+    active_deadline: "{{ (itgraph_yt_summaries_run_minutes | int) * 60 + 900 }}"
     labels: >-
       {{ __itgraph_may_reach_database | combine(__itgraph_may_reach_internet) }}
     containers:

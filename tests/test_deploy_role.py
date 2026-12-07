@@ -297,8 +297,8 @@ SCHEDULES = {
     # about 35 minutes.
     "itgraph-yt-subtitles": ("7 * * * *", 1800, 3300),
     # The summaries pass, hourly at twenty-seven past; a missed run starts
-    # the same hour, and 150 videos at about ten seconds each are about 25
-    # minutes.
+    # the same hour, and the deadline is the run's forty minutes and fifteen
+    # more for the video in hand.
     "itgraph-yt-summaries": ("27 * * * *", 1800, 3300),
 }
 
@@ -1186,6 +1186,12 @@ def test_defaults_are_held_to_the_code() -> None:
         fields["youtube_alert_timezone"].default
         == defaults["itgraph_timezone"]
     )
+    # The summaries Job's deadline is derived from the role's default, so it
+    # is held to the image's.
+    assert (
+        defaults["itgraph_yt_summaries_run_minutes"]
+        == fields["youtube_summaries_run_minutes"].default
+    )
     for name, (schedule, _, _) in SCHEDULES.items():
         key = "itgraph_" + name.removeprefix("itgraph-").replace("-", "_")
         assert defaults[key + "_schedule"] == schedule, key
@@ -1441,21 +1447,22 @@ def test_the_summaries_settings_reach_the_pods_and_restart_nothing(
         return (
             config["YOUTUBE_SUMMARIES_DAILY_VIDEOS"],
             config["YOUTUBE_SUMMARIES_RUN_VIDEOS"],
+            config["YOUTUBE_SUMMARIES_RUN_MINUTES"],
             config["YOUTUBE_SUMMARIES_MONTHLY_TOKENS"],
             config["YOUTUBE_SUMMARIES_BACKFILL_ENABLED"],
         )
 
     # Nothing is asked until the operator says how much a day.
-    assert settings(rendered["a"]) == ("0", "150", "0", "false")
+    assert settings(rendered["a"]) == ("0", "150", "40", "0", "false")
 
     def template(streams: dict[str, Objects], name: str) -> Any:
         return named(everything(streams), "Deployment", name)["spec"][
             "template"
         ]
 
-    # A new key, new settings for the provider, a moved ceiling and the
-    # backfill switched on: a Job reads them each time it starts, and no
-    # long-running workload does.
+    # A new key, new settings for the provider, a moved ceiling, other
+    # minutes and the backfill switched on: a Job reads them each time it
+    # starts, and no long-running workload does.
     moved = render_set(
         "a",
         tmp_path / "summaries-moved",
@@ -1466,11 +1473,21 @@ def test_the_summaries_settings_reach_the_pods_and_restart_nothing(
             "itgraph_yt_summaries_request_extra": {},
             "itgraph_yt_summaries_daily_videos": 500,
             "itgraph_yt_summaries_run_videos": 100,
+            "itgraph_yt_summaries_run_minutes": 30,
             "itgraph_yt_summaries_monthly_tokens": 50_000_000,
             "itgraph_yt_summaries_backfill_enabled": True,
         },
     )
-    assert settings(moved) == ("500", "100", "50000000", "true")
+    assert settings(moved) == ("500", "100", "30", "50000000", "true")
+    # The Job's deadline is the minutes and fifteen more, for the video in
+    # hand; no other Job's moves with them.
+    for job in of(everything(moved), "CronJob"):
+        name = job["metadata"]["name"]
+        deadline = job["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"]
+        expected = (
+            2700 if name == "itgraph-yt-summaries" else SCHEDULES[name][2]
+        )
+        assert deadline == expected, name
     held = named(everything(moved), "Secret", "itgraph-yt-summaries")[
         "stringData"
     ]

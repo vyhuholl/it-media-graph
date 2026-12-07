@@ -1026,6 +1026,8 @@ def test_the_summaries_settings_and_their_defaults(
     assert settings.youtube_summaries_max_words == 120
     assert settings.youtube_summaries_max_chars == 600_000
     assert settings.youtube_summaries_run_videos == 150
+    # Forty minutes, and the role's Job ends fifteen minutes later.
+    assert settings.youtube_summaries_run_minutes == 40
     # Nothing is asked until the operator says how much.
     assert settings.youtube_summaries_daily_videos == 0
     assert settings.youtube_summaries_monthly_tokens == 0

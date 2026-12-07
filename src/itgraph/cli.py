@@ -2409,7 +2409,7 @@ def yt_summarize(
             min=1,
             help=(
                 "By hand: ask for at most this many videos, whatever the "
-                "day's ceiling and the month's budget."
+                "day's ceiling, the month's budget and the run's minutes."
             ),
         ),
     ] = None,
@@ -2443,14 +2443,18 @@ def yt_summarize(
     answer stored as the video's summary: a few connected sentences in
     the track's language, for the search. One video at a time under the
     day's ceiling and the month's budget, both zero until the operator
-    sets them; while the backfill is off, only the videos the poll loop
-    still tracks. A 429 ends the run and is waited out, an overload by its
-    code asked again nine times first; a 5xx is asked again twice before
-    a failure ends the run; a refused key, a 403 or a 429 whose code
-    names the account, its plan or its key halts the pass until
-    --resume; a video the provider refuses, or whose answer cannot
+    sets them, and under the run's minutes, forty by default; while the
+    backfill is off, only the videos the poll loop still tracks. A 429
+    ends the run and is waited out; an overload by its code is asked
+    again nine times first, and one that outlasts them leaves its video
+    due, the run reading on until three in a row end it; a 5xx is asked
+    again twice before a failure ends the run; a refused key, a 403 or a
+    429 whose code names the account, its plan or its key halts the pass
+    until --resume; a video the provider refuses, or whose answer cannot
     be stored, is refused and asked for no more until --retry. Each run
-    is recorded. Runs hourly from a timer on the host.
+    is recorded, a run past its minutes as complete: a run by hand, with
+    --limit, is bounded by its limit alone. Runs hourly from a timer on
+    the host.
 
     Given a link or a video id, prints what is stored of that video — its
     summary with the track it was made from, the model that wrote it and
