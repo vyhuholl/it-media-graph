@@ -146,7 +146,7 @@ make lint          # ruff check --fix + ruff format
 make typecheck     # mypy src/
 make test          # pytest
 make ansible-lint  # ansible-lint по deploy/
-make test-e2e      # роль на одноразовом кластере k3d, около четверти часа, отдельно от validate
+make test-e2e      # роль на одноразовом кластере k3d, около 40 минут, отдельно от validate
 ```
 
 - Python-окружением управляет **uv**: `uv run <cmd>`, зависимости через `uv add`. Ни `python`, ни `pip` напрямую.
