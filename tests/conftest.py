@@ -140,7 +140,7 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
 
     What a role module puts under test is what the revisions grant, and
     the suite's shared schema comes from `create_all`, which grants
-    nothing. Called as ``migrated_database("followups")`` it names the
+    nothing. Called as ``migrated_database("buttons")`` it names the
     database after the module, keeping the worker's own prefix and the
     `_test` ending; a second argument sows rows, as the owner, before the
     first test sees it. ``to`` names the revision to stop at, for a

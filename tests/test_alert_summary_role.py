@@ -144,8 +144,17 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     down = alembic(migrated, "downgrade", BEFORE)
     assert down.returncode == 0, down.stdout + down.stderr
     assert granted() is False
+    # Shown by the statement the code makes, not by the code: at this
+    # revision the queue's own statements cannot run, the model at head
+    # naming a column (`c2c9dd443363`'s rename) that this schema has not.
     with pytest.raises(DBAPIError, match="permission denied"):
-        asyncio.run(_quoted_as_bot(migrated))
+        asyncio.run(
+            run_as(
+                migrated,
+                f"SELECT text FROM yt_video_summaries WHERE video_id = '{VIDEO}'",
+                role=BOT,
+            )
+        )
 
     up = alembic(migrated, "upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr

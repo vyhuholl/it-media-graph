@@ -60,7 +60,7 @@ The second is not "lots of views", it is a z-score: post age and channel size ar
 
 ![First-release bot message: post forwards noticeably above normal for this channel — metric, z-score, post age, link](images/bot_screenshot.png)
 
-There are no buttons under alerts anymore: the 👍/👎 rating was removed in November 2026 — over three months it was used once, and the threshold gets discussed by re-reading the alerts anyway.
+There are no feedback buttons under alerts anymore: the 👍/👎 rating was removed in November 2026 — over three months it was used once, and the threshold gets discussed by re-reading the alerts anyway. The one button under an alert sent on its own is «👄 Топ комментариев», put there once its comments are read.
 
 ```bash
 uv run itgraph tg watch        # collect counter snapshots continuously

@@ -825,10 +825,10 @@ async def test_an_alert_row_holds_nothing_youtube_said(
         "attempts",
         "last_error",
         "folded_into",
-        # The bot's: the message that carried the alert, and when it was
-        # answered with the video's top comments — an id and a moment.
+        # The bot's: the message that carried the alert, and when the
+        # top-comments button was put under it — an id and a moment.
         "message_id",
-        "comments_sent_at",
+        "comments_button_at",
     }
 
 

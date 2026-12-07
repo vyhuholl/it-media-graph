@@ -21,7 +21,7 @@ from itgraph.db.tg_comments import CommentLine, PostTop
 from itgraph.db.yt_comments import ReplyLine, ThreadLine, VideoTop
 
 READ = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
-POST_LINK = "https://t.me/fake_followups/700"
+POST_LINK = "https://t.me/fake_channel/700"
 VIDEO_LINK = "https://www.youtube.com/watch?v=fakeVid0001"
 LEFT_OUT = re.compile(
     r"…из топа не показано ещё (\d+) (комментарий|комментария|комментариев)"
@@ -83,7 +83,7 @@ def video_top(*threads: ThreadLine) -> VideoTop:
 
 
 def telegram(
-    comments: list[CommentLine], *, username: str | None = "fake_followups"
+    comments: list[CommentLine], *, username: str | None = "fake_channel"
 ) -> str:
     return render_tg_top_comments(
         top(*comments),
@@ -197,7 +197,7 @@ def test_a_comment_with_markup_in_its_text() -> None:
     message = render_tg_top_comments(
         top(comment(701, 5, "if a < b && c > d")),
         channel_title="Dev & Ops",
-        channel_username="fake_followups",
+        channel_username="fake_channel",
         msg_id=700,
     )
 

@@ -324,9 +324,10 @@ async def mark_delivered(
 
     ``message_id`` is the message that carried them: an alert's own, or
     the digest's part that held several. Once the post's comments are read
-    the bot answers that message with their top, and the Bot API gives a
-    bot no way to find a message again — so a delivery recorded without
-    the id would lose its follow-up in silence. Required for that reason.
+    the bot puts the top-comments button under an alert's own message, and
+    the Bot API gives a bot no way to find a message again — so a
+    delivery recorded without the id would lose its button in silence.
+    Required for that reason.
 
     The residual failure is a process that dies between the send and this
     write, which delivers one message twice. That is at-least-once, and

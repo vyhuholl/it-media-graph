@@ -1,27 +1,35 @@
-"""Which alerted posts and videos are due an answer with their top
-comments, and the record of one: `db/followups.py` against real Postgres,
-on synthetic rows.
+"""Which alerted posts and videos are due the top-comments button under
+the message that carried their alert, and the record of one:
+`db/alert_buttons.py` against real Postgres, on synthetic rows.
 
-A post or video is due when its first comments reading stored something,
-an alert about it was delivered with its message kept — as the bot
-records it — and none of its alerts has been answered. Ids are small and
-patterned: no real channel, post, comment or video has them.
+An alert is due when it was sent on its own with its message kept — as
+the bot records it — about a post or video whose newest reading stored
+something, and carries no mark. Ids are small and patterned: no real
+channel, post, comment or video has them.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import text
+from test_comments_cli import comment as payload_of
 from yt_alert_seed import fake_channel, fake_video, seed_alert, seed_channel
 
-from itgraph.db.followups import (
+from itgraph.db.alert_buttons import (
     due_posts,
     due_videos,
-    mark_post_answered,
-    mark_video_answered,
+    mark_post_button,
+    mark_video_button,
 )
-from itgraph.db.models import YtAlertRoute, YtCommentRead, YtLang
+from itgraph.db.models import (
+    RawComment,
+    YtAlertRoute,
+    YtCommentRead,
+    YtLang,
+    YtRawCommentThread,
+)
 from itgraph.db.session import Database
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -30,6 +38,8 @@ POST = 700
 # The id of the message that carried an alert, as the bot kept it.
 MESSAGE = 7001
 READ = NOW - timedelta(hours=1)
+# A second reading, a week on.
+AGAIN = READ + timedelta(days=5)
 
 
 async def a_post(
@@ -38,14 +48,16 @@ async def a_post(
     *,
     stored: int | None = 2,
     read_at: datetime = READ,
+    second: tuple[datetime, int] | None = None,
 ) -> None:
     """A seed channel's post — the channel once — and, unless ``stored``
-    is None, a first reading of its comments that stored that many."""
+    is None, a first reading of its comments that stored that many;
+    ``second`` a second one, as (when, how many)."""
     async with database.session() as session:
         await session.execute(
             text(
                 "INSERT INTO tg_channels (tg_id, username, title, "
-                "discovered_via, status) VALUES (:id, 'fake_followups', "
+                "discovered_via, status) VALUES (:id, 'fake_buttons', "
                 "'A Fake Channel', 'manual', 'seed') ON CONFLICT DO NOTHING"
             ),
             {"id": CHANNEL},
@@ -78,6 +90,14 @@ async def a_post(
                     "r": read_at,
                     "s": stored,
                 },
+            )
+        if second is not None:
+            await session.execute(
+                text(
+                    "UPDATE tg_comment_threads SET second_read_at = :r, "
+                    "second_stored = :s WHERE msg_id = :m"
+                ),
+                {"r": second[0], "s": second[1], "m": msg_id},
             )
 
 
@@ -116,8 +136,70 @@ async def an_alert(
         )
 
 
+async def a_read_post(
+    database: Database,
+    msg_id: int = POST,
+    *,
+    read_at: datetime = READ,
+    comments: Sequence[tuple[int, int]] = ((701, 5), (702, 1)),
+) -> None:
+    """A post whose comments were first read at ``read_at``, storing one
+    comment per (number, reactions): the schedule row and the comment rows
+    of one and the same reading."""
+    await a_post(database, msg_id, stored=len(comments), read_at=read_at)
+    async with database.session() as session:
+        for number, reactions in comments:
+            session.add(
+                RawComment(
+                    channel_id=CHANNEL,
+                    msg_id=msg_id,
+                    comment_id=number,
+                    read_at=read_at,
+                    payload=payload_of(
+                        number,
+                        reactions=reactions,
+                        date="2026-11-20T13:00:00+00:00",
+                    ),
+                )
+            )
+
+
+async def read_again(database: Database, msg_id: int = POST) -> None:
+    """A second reading of the post's thread: one new comment, and the
+    schedule row saying so."""
+    async with database.session() as session:
+        session.add(
+            RawComment(
+                channel_id=CHANNEL,
+                msg_id=msg_id,
+                comment_id=703,
+                read_at=AGAIN,
+                payload=payload_of(
+                    703, reactions=9, date="2026-11-28T13:00:00+00:00"
+                ),
+            )
+        )
+        await session.execute(
+            text(
+                "UPDATE tg_comment_threads SET second_read_at = :r, "
+                "second_stored = 1 WHERE msg_id = :m"
+            ),
+            {"r": AGAIN, "m": msg_id},
+        )
+
+
+async def kept(database: Database, alert_id: int) -> datetime | None:
+    """When the alert's message got its top-comments button, or was given
+    up."""
+    async with database.session() as session:
+        return await session.scalar(
+            text("SELECT comments_button_at FROM tg_alerts WHERE id = :id"),
+            {"id": alert_id},
+        )
+
+
 async def posts_due(database: Database, *, limit: int = 10) -> list[int]:
-    """The alerts to be answered, in the order the pass would take them."""
+    """The alerts due the button, in the order the pass would take them."""
     async with database.session() as session:
         return [due.alert_id for due in await due_posts(session, limit=limit)]
 
@@ -130,7 +212,9 @@ async def a_video(
     route: YtAlertRoute,
     delivery: str = "direct",
     message_id: int | None = MESSAGE,
+    delivered_at: datetime | None = NOW - timedelta(minutes=30),
     stored: int | None = 2,
+    second: tuple[datetime, int] | None = None,
 ) -> int:
     """A seed channel's video with an alert about it, delivered to
     ``route`` as said, and a first reading of its comments unless
@@ -149,7 +233,7 @@ async def a_video(
                 "message_id = :message WHERE id = :id"
             ),
             {
-                "at": NOW - timedelta(minutes=30),
+                "at": delivered_at,
                 "delivery": delivery,
                 "route": route.value if route else None,
                 "message": message_id,
@@ -163,6 +247,45 @@ async def a_video(
                     first_read_at=READ,
                     first_stored=stored,
                     first_total=2,
+                    second_read_at=second[0] if second else None,
+                    second_stored=second[1] if second else None,
+                    second_total=2 if second else None,
+                )
+            )
+    return alert
+
+
+async def alerted_video(
+    database: Database,
+    number: int,
+    *,
+    lang: YtLang,
+    route: YtAlertRoute,
+) -> int:
+    """A video alerted about to its topic, its comments read: a thread or
+    two stored. Returns the alert's id."""
+    alert = await a_video(database, number, lang=lang, route=route)
+    async with database.session() as session:
+        for position, (name, likes) in enumerate((("0001", 30), ("0002", 3))):
+            session.add(
+                YtRawCommentThread(
+                    video_id=fake_video(number),
+                    thread_id=f"fakethread{name}",
+                    position=position,
+                    read_at=READ,
+                    payload={
+                        "id": f"fakethread{name}",
+                        "snippet": {
+                            "topLevelComment": {
+                                "snippet": {
+                                    "textDisplay": f"a fake comment {name}",
+                                    "likeCount": likes,
+                                    "by_video_owner": False,
+                                }
+                            },
+                            "totalReplyCount": 0,
+                        },
+                    },
                 )
             )
     return alert
@@ -181,9 +304,7 @@ async def videos_due(
 # --- Telegram --------------------------------------------------------
 
 
-async def test_a_post_with_a_reading_and_an_alert_of_its_own_is_due(
-    database: Database,
-) -> None:
+async def test_an_alert_sent_on_its_own_is_due(database: Database) -> None:
     await a_post(database)
     alert = await an_alert(database)
 
@@ -194,13 +315,13 @@ async def test_a_post_with_a_reading_and_an_alert_of_its_own_is_due(
     assert due.read_at == READ
 
 
-async def test_a_post_whose_alert_came_in_a_digest_is_due(
+async def test_an_alert_carried_by_a_digest_is_not_due(
     database: Database,
 ) -> None:
     await a_post(database)
-    alert = await an_alert(database, delivery="digest")
+    await an_alert(database, delivery="digest")
 
-    assert await posts_due(database) == [alert]
+    assert await posts_due(database) == []
 
 
 @pytest.mark.parametrize(
@@ -211,7 +332,7 @@ async def test_a_post_whose_alert_came_in_a_digest_is_due(
     ],
     ids=["never sent", "sent before messages were kept"],
 )
-async def test_an_alert_without_a_message_is_not_answered(
+async def test_an_alert_without_a_message_gets_no_button(
     database: Database, delivered: dict[str, Any]
 ) -> None:
     await a_post(database)
@@ -220,9 +341,9 @@ async def test_an_alert_without_a_message_is_not_answered(
     assert await posts_due(database) == []
 
 
-async def test_a_fold_is_not_answered(database: Database) -> None:
-    """The head was the message; the fold was told through it and keeps
-    none. The head's own post is answered, the folded post is not."""
+async def test_a_fold_gets_no_button(database: Database) -> None:
+    """The fold was told through its head's message and keeps none. The
+    head's own post is due, the folded one is not."""
     await a_post(database, POST + 1)
     head = await an_alert(database, POST + 1)
     await a_post(database)
@@ -253,37 +374,48 @@ async def test_a_reading_that_stored_nothing_is_not_due(
     assert await posts_due(database) == []
 
 
-async def test_of_two_alerts_of_its_own_the_later_is_answered(
+async def test_a_thread_the_second_reading_found_empty_is_not_due(
     database: Database,
 ) -> None:
-    await a_post(database)
+    """The button promises what a press will show, and the newest reading
+    has nothing to show."""
+    await a_post(database, second=(AGAIN, 0))
     await an_alert(database)
-    later = await an_alert(database, kind="reaction_spike")
 
-    assert await posts_due(database) == [later]
+    assert await posts_due(database) == []
 
 
-async def test_an_alert_of_its_own_is_answered_before_a_digests(
+async def test_a_top_the_first_reading_missed_is_due_on_the_second(
     database: Database,
 ) -> None:
+    await a_post(database, stored=0, second=(AGAIN, 3))
+    alert = await an_alert(database)
+
+    assert await posts_due(database) == [alert]
+    async with database.session() as session:
+        (due,) = await due_posts(session, limit=10)
+    assert due.read_at == AGAIN
+
+
+async def test_every_alert_of_its_own_is_due(database: Database) -> None:
     await a_post(database)
-    own = await an_alert(database)
-    await an_alert(database, kind="reaction_spike", delivery="digest")
+    first = await an_alert(database)
+    second = await an_alert(database, kind="reaction_spike")
 
-    assert await posts_due(database) == [own]
+    assert await posts_due(database) == [first, second]
 
 
-async def test_nothing_of_a_post_is_due_once_any_of_its_alerts_is_answered(
+async def test_a_marked_alert_is_not_due_again_and_the_other_still_is(
     database: Database,
 ) -> None:
     await a_post(database)
     first = await an_alert(database)
-    await an_alert(database, kind="reaction_spike")
+    second = await an_alert(database, kind="reaction_spike")
 
     async with database.session() as session:
-        await mark_post_answered(session, first, at=NOW)
+        await mark_post_button(session, first, at=NOW)
 
-    assert await posts_due(database) == []
+    assert await posts_due(database) == [second]
 
 
 async def test_the_oldest_reading_is_first_and_no_more_than_asked(
@@ -317,33 +449,51 @@ async def test_each_topic_sees_its_own_route(database: Database) -> None:
     assert await videos_due(database, YtAlertRoute.RU) == [ru]
 
 
-async def test_an_excluded_alert_is_not_answered(database: Database) -> None:
+@pytest.mark.parametrize(
+    "delivered",
+    [
+        {"delivery": "digest"},
+        {"delivery": "excluded", "message_id": None},
+        {"delivery": None, "message_id": None, "delivered_at": None},
+        {"message_id": None},
+    ],
+    ids=["digest", "no topic takes it", "never sent", "no message kept"],
+)
+async def test_no_other_alert_of_a_video_is_due(
+    database: Database, delivered: dict[str, Any]
+) -> None:
     await a_video(
-        database,
-        1,
-        lang=YtLang.EN,
-        route=YtAlertRoute.EN,
-        delivery="excluded",
-        message_id=None,
+        database, 1, lang=YtLang.EN, route=YtAlertRoute.EN, **delivered
     )
 
     assert await videos_due(database, YtAlertRoute.EN) == []
 
 
-async def test_a_video_is_answered_once(database: Database) -> None:
-    alert = await a_video(database, 1, lang=YtLang.EN, route=YtAlertRoute.EN)
-    async with database.session() as session:
-        await mark_video_answered(session, alert, at=NOW)
-
-    assert await videos_due(database, YtAlertRoute.EN) == []
-
-
-async def test_a_video_whose_reading_stored_nothing_is_not_due(
+async def test_a_marked_video_alert_is_not_due_again(
     database: Database,
 ) -> None:
-    await a_video(database, 1, lang=YtLang.EN, route=YtAlertRoute.EN, stored=0)
+    alert = await a_video(database, 1, lang=YtLang.EN, route=YtAlertRoute.EN)
+    async with database.session() as session:
+        await mark_video_button(session, alert, at=NOW)
 
     assert await videos_due(database, YtAlertRoute.EN) == []
+
+
+async def test_only_a_reading_that_stored_something_makes_it_due(
+    database: Database,
+) -> None:
+    """Nothing read, a first reading that stored nothing, a second that
+    found the thread empty: none is due. A second reading that stored
+    something after a first that stored nothing is."""
+    due = YtAlertRoute.EN
+    await a_video(database, 1, lang=YtLang.EN, route=due, stored=None)
+    await a_video(database, 2, lang=YtLang.EN, route=due, stored=0)
+    await a_video(database, 3, lang=YtLang.EN, route=due, second=(AGAIN, 0))
+    later = await a_video(
+        database, 4, lang=YtLang.EN, route=due, stored=0, second=(AGAIN, 3)
+    )
+
+    assert await videos_due(database, due) == [later]
 
 
 def test_the_ids_are_the_shape_youtubes_are() -> None:

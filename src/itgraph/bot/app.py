@@ -24,13 +24,14 @@ window begins, one recap of every alert it was sent directly in the day
 that has just ended — silent on a day nothing was, counted nowhere, and
 recorded in the database so a restart does not repeat it.
 
-**And the top comments under an alert** (`alert-comment-followups`): once
-the first reading of an alerted post's or video's comments is in, one
-message with their top, replying to the message that carried the alert —
-its own, or the digest's part. Not an alert, so neither capped nor
-digested nor in the day summary, and sent only outside quiet hours; each
-marked on the alert it answers as it goes, so no post or video is answered
-twice.
+**And the top-comments button under an alert** (`alert-comment-followups`):
+once a reading of an alerted post's or video's comments has stored some,
+the button goes under the message that carried the alert — put there by an
+edit, which sends nothing, and never under a digest's part. Not an alert,
+so neither capped nor digested nor in the day summary, and put whatever
+the hour; a press on it sends the top comments as a reply, writes nothing,
+and leaves the button where it is. Each marked on its alert as it goes,
+so no message is edited twice.
 
 **And the weekly lists** of both platforms — one per YouTube topic and
 week, and Telegram's one a week to the chat's Telegram topic: not
@@ -60,6 +61,7 @@ fails the send and nothing of the offer goes anywhere else.
 """
 
 import asyncio
+import enum
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -104,6 +106,7 @@ from itgraph.bot.tg_review import (
     first_step,
     render_card,
 )
+from itgraph.bot.top_comments import button
 from itgraph.bot.yt_review import (
     ChannelView,
     LinkCardView,
@@ -154,6 +157,7 @@ from itgraph.scoring.weeks import WEEK
 
 __all__ = [
     "BotStats",
+    "Edit",
     "Sender",
     "TelegramLists",
     "WeeklySource",
@@ -174,6 +178,19 @@ BATCH = 10
 type Queues = Sequence[tuple[Queue[Any, Any], Sequence[Destination]]]
 
 
+class Edit(enum.StrEnum):
+    """What Telegram said of an edit that puts a keyboard under a message
+    already sent."""
+
+    PUT = "put"
+    # The keyboard was the one asked for: two bots on one message, or a
+    # bot that died between an edit and its mark.
+    ALREADY = "already"
+    # The chat no longer holds the message, or will not let it be edited:
+    # deleted by hand, most likely.
+    GONE = "gone"
+
+
 class Sender:
     """What the delivery loop needs from Telegram, and nothing more.
 
@@ -190,16 +207,21 @@ class Sender:
         preview: bool = True,
         preview_url: str | None = None,
         keyboard: Keyboard | None = None,
-        reply_to: int | None = None,
     ) -> int:
         """Send ``text`` to the destination, and return the id of the
-        message sent: what an answer to it replies to, and what an
-        alert's row keeps. ``preview=False`` shows no link preview, for a
-        message of many links. ``preview_url`` names the link to preview,
-        and ``keyboard`` the buttons under the message — a rising offer's
-        card alone has either. ``reply_to`` is the message this one
-        answers: an alert's, under which the top comments of its post go.
-        """
+        message sent: what an alert's row keeps, to edit its keyboard by.
+        ``preview=False`` shows no link preview, for a message of many
+        links. ``preview_url`` names the link to preview, and ``keyboard``
+        the buttons under the message — a rising offer's card alone has
+        either."""
+        raise NotImplementedError
+
+    async def edit_keyboard(
+        self, destination: Destination, message_id: int, keyboard: Keyboard
+    ) -> Edit:
+        """Put ``keyboard`` under a message already sent — changing
+        nothing else on it, and sending nothing — and return what Telegram
+        said of it."""
         raise NotImplementedError
 
 
@@ -214,7 +236,10 @@ class BotStats:
     lists: int = 0
     offers: int = 0
     summaries: int = 0
-    followups: int = 0
+    buttons: int = 0
+    # Alerts whose top-comments button could not be put, the chat no
+    # longer holding their message.
+    given_up: int = 0
     # When each destination's digest last went out, by its key. In memory:
     # a bot that restarts sends its next digest at the next hour, not at
     # once, so restarting is not a way to make it repeat itself.
@@ -230,8 +255,10 @@ class BotStats:
             line += f", {self.offers} rising offer(s)"
         if self.summaries:
             line += f", {self.summaries} day summary(s)"
-        if self.followups:
-            line += f", {self.followups} top-comment follow-up(s)"
+        if self.buttons:
+            line += f", {self.buttons} top-comments button(s)"
+        if self.given_up:
+            line += f", {self.given_up} given up"
         if self.failed:
             line += f", {self.failed} failed"
         return line
@@ -289,10 +316,11 @@ async def deliver_once(
             await _maybe_digest(
                 database, queue, destination, sender, stats, now=moment
             )
-            # After the digest, so an alert it has just carried is
-            # answered in the same pass as every other.
-            await _deliver_top_comments(
-                database, queue, destination, sender, stats, now=moment
+            # After the direct sends of this pass, so that an alert sent
+            # while its top comments were already stored gets its button
+            # in the pass that sent it.
+            await _put_top_comments_buttons(
+                database, queue, destination, sender, stats
             )
             await maybe_summary(
                 database, queue, destination, sender, stats, now=moment
@@ -495,59 +523,60 @@ async def _maybe_digest(
         stats.last_digest_at[destination.key] = now
 
 
-async def _deliver_top_comments(
+async def _put_top_comments_buttons(
     database: Database,
     queue: Queue[Any, Any],
     destination: Destination,
     sender: Sender,
     stats: BotStats,
-    *,
-    now: datetime,
 ) -> None:
-    """Answer with the top comments of its post or video every alert of
+    """Put the top-comments button under the message of every alert of
     this destination that is due one.
 
-    Not an alert: sent only outside quiet hours, as the weekly lists are,
-    and counted nowhere but the bot's own line. At most ``BATCH`` a pass,
-    the reading that has waited longest first. Each is marked on the alert
-    it answers once sent, so a restart answers nothing twice.
+    An edit, and not a message: nothing arrives in the chat, so this
+    waits for no quiet hour and is counted nowhere but the bot's own
+    line. At most ``BATCH`` a pass, the reading that has waited longest
+    first. Each is marked on its alert once the edit is answered, so a
+    restart edits nothing twice.
 
-    A send that fails is logged and counted, and the pass goes on to the
-    next: the order of these carries no meaning, unlike a list's, so one
-    post's failure must not hold another's. It stays due and is tried on
-    the next pass. What renders to no comment — a thread emptied by a
-    later reading before the bot came — is marked and sends nothing.
+    An edit that fails is logged and counted, and the pass goes on to the
+    next: one alert's failure must not hold another's, and it stays due
+    for the next pass. A message the chat no longer holds — deleted by
+    hand — is given up: marked as well, so that it is not asked for on
+    every pass for ever.
     """
-    if destination.is_quiet(now):
-        return
     async with database.session() as session:
-        due = await queue.followups(session, destination, limit=BATCH)
-    for item in due:
-        text = await queue.top_comments(database, item)
+        due = await queue.buttons(session, destination, limit=BATCH)
+    for alert in due:
         try:
-            if text is not None:
-                await sender.send(
-                    text,
-                    destination=destination,
-                    preview=False,
-                    reply_to=item.message_id,
-                )
+            outcome = await sender.edit_keyboard(
+                destination,
+                alert.message_id,
+                button(queue.platform, alert.alert_id),
+            )
         except Exception:
-            # Everything, as for an alert: a message that cannot be sent
+            # Everything, as for an alert: an edit that cannot be made
             # waits, and the bot goes on.
             logger.warning(
-                "could not answer %s alert %d with the top comments of "
-                "its post or video",
+                "could not put the top-comments button under %s alert %d",
                 queue.platform.value,
-                item.alert_id,
+                alert.alert_id,
                 exc_info=True,
             )
             stats.failed += 1
             continue
+        if outcome is Edit.GONE:
+            logger.info(
+                "the message of %s alert %d is gone; its top-comments "
+                "button is given up",
+                queue.platform.value,
+                alert.alert_id,
+            )
+            stats.given_up += 1
+        else:
+            stats.buttons += 1
         async with database.session() as session:
-            await queue.answered(session, item, at=datetime.now(UTC))
-        if text is not None:
-            stats.followups += 1
+            await queue.buttoned(session, alert, at=datetime.now(UTC))
 
 
 class WeeklyPending(Protocol):

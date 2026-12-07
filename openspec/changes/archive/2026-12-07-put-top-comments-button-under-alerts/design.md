@@ -88,6 +88,8 @@ No quiet hours, no cap, no digest, no day summary: a press is the operator's own
 
 *The grants.* The column-level `UPDATE` on `yt_alerts` names the column, and Postgres keeps a column's privileges through a rename; the role test asserts that it still takes the two and no other.
 
+*Found while applying: a test that ran the code on the older schema.* `tests/test_alert_summary_role.py` stops its database at the revision before the summaries' and there quoted a video through production code. At head the model names `comments_button_at`, which that schema does not have, so the queue's own statements can no longer run there. The refusal the test pins — the bot may not read a summary — is now shown by a raw statement on the same table, as the queues' role test shows its own.
+
 ### Decision 7: What stays
 
 - The renderers of the message and their packing, `render_tg_top_comments` and `render_yt_top_comments`, and their tests: a press sends what the follow-up sent.
@@ -124,7 +126,8 @@ Chosen in this design, not by the operator:
 - A press answered with `Message.reply`; an inaccessible message and a failed send are the notice, and neither is retried (Decision 5).
 - The name `comments_button_at`; the values stay and no alert already answered gets a button (Decision 6).
 - At most ten edits a pass per destination, the oldest reading first — as the follow-up's.
-- The notice's wording.
+- The notice's wording. A top that fails to load is answered as one that is not there, and logged; only a send that fails has a notice of its own.
+- The bot's line's words for the two counts: `, N top-comments button(s)` and `, N given up`.
 - The names in code: "follow-up" leaves with what it named; `db/followups.py` becomes `db/alert_buttons.py` and its tests are renamed after it.
 
 ## Open Questions

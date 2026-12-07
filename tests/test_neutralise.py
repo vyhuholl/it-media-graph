@@ -193,12 +193,12 @@ async def seed(connection: Any) -> None:
         """,
         NOW - timedelta(hours=1),
     )
-    # An alert the bot answered with its post's top comments: the message
-    # that carried it is production's chat's, and a copy's chat is another.
+    # An alert whose message got its top-comments button: the message that
+    # carried it is production's chat's, and a copy's chat is another.
     await connection.execute(
         """
         INSERT INTO tg_alerts (kind, channel_id, msg_id, band, value, raised_at,
-                              delivered_at, delivery, message_id, comments_sent_at)
+                              delivered_at, delivery, message_id, comments_button_at)
         VALUES ('reaction_spike', 4, 10, 1, 5.0, $1, $1, 'direct', 7001, $1)
         """,
         NOW - timedelta(minutes=30),
@@ -477,7 +477,7 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
             == 0
         )
         # The messages that carried alerts were production's chat's: their
-        # ids go, and the moment the bot answered one stays.
+        # ids go, and the moment the bot put a button under one stays.
         for table in ("tg_alerts", "yt_alerts"):
             assert (
                 await connection.fetchval(
@@ -486,8 +486,8 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
                 == 0
             ), table
         assert await connection.fetchval(
-            "SELECT comments_sent_at FROM tg_alerts "
-            "WHERE comments_sent_at IS NOT NULL"
+            "SELECT comments_button_at FROM tg_alerts "
+            "WHERE comments_button_at IS NOT NULL"
         ) == NOW - timedelta(minutes=30)
         # The list and both its entries are closed, and kept: the part
         # that went as it was, the rest as if it had.

@@ -896,7 +896,8 @@ say 'the routes, a digest in parts, a refused topic, /status in a topic'
 # Settings of the suite's own on the bot, taken off at the end: no quiet hours, the
 # digest due at once, a quick poll, so that nothing here waits on the clock. Seeded
 # with the bot stopped, so that its first pass sees the rows: a first digest with
-# nothing held counts as today's.
+# nothing held counts as today's. Twenty-four alerts for the digest — two messages'
+# worth, one taking eighteen of them since an alert was trimmed to Telegram's shape.
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
 kubectl -n "$namespace" wait --for=delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
 telegram_control reset
@@ -912,7 +913,7 @@ psql_in "$namespace" "
 	         'publishedAt', to_char((now() - interval '3 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))),
 	       now(), now(), 'count'
 	FROM (SELECT 'e2eDigest' || lpad(n::text, 2, '0') AS video, 'UCfakeSeedEnglish0000000' AS channel
-	      FROM generate_series(1, 12) n
+	      FROM generate_series(1, 24) n
 	      UNION ALL SELECT 'e2eRefused0', 'UCfakeSeedRussian0000000'
 	      UNION ALL SELECT 'e2eOther000', 'UCfakeSeedOther000000000') v;
 	INSERT INTO yt_raw_video_stats (video_id, observed_at, views, likes, comments)
@@ -938,18 +939,18 @@ until_true() { # <tries of a second> <what failed> <command...>
 	done
 }
 
-digest_sent() { [ "$(read_rows "SELECT count(*) FROM yt_alerts WHERE video_id LIKE 'e2eDigest%' AND delivery = 'digest' AND route = 'en'")" = 12 ]; }
-until_true 120 'the digest of twelve held alerts did not go out' digest_sent
+digest_sent() { [ "$(read_rows "SELECT count(*) FROM yt_alerts WHERE video_id LIKE 'e2eDigest%' AND delivery = 'digest' AND route = 'en'")" = 24 ]; }
+until_true 120 'the digest of twenty-four held alerts did not go out' digest_sent
 telegram_calls >"$work/routes.txt"
 parts="$(jq -s '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7301")] | length' "$work/routes.txt")"
-[ "$parts" -ge 2 ] || fail "the digest of twelve went as $parts message(s), not in parts"
+[ "$parts" -ge 2 ] || fail "the digest of twenty-four went as $parts message(s), not in parts"
 [ "$(jq -s '[.[] | select(.method == "sendMessage") | .fields.text | length | select(. > 4096)] | length' "$work/routes.txt")" = 0 ] ||
 	fail 'a message longer than Telegram takes'
 jq -s -r '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7301")][0].fields.text' "$work/routes.txt" |
-	grep -q '12 оповещение' || fail 'the first part does not say how many it covers'
+	grep -q '24 оповещение' || fail 'the first part does not say how many it covers'
 [ "$(jq -s '[.[] | select(.method == "sendMessage") | .fields.text | select(test("e2eDigest"))] | length' "$work/routes.txt")" -ge 2 ] ||
 	fail 'the digest names no video'
-ok 'twelve held alerts arrive as a digest in parts, in the English topic, each part one Telegram takes'
+ok 'twenty-four held alerts arrive as a digest in parts, in the English topic, each part one Telegram takes'
 
 [ "$(read_rows "SELECT delivery FROM yt_alerts WHERE video_id = 'e2eOther000'")" = excluded ] || fail 'the other-language alert was not excluded'
 jq -s -e '[.[] | select(.method == "sendMessage") | .fields.text | select(test("e2eOther000"))] | length == 0' "$work/routes.txt" >/dev/null ||
@@ -1174,18 +1175,18 @@ status_answered() {
 until_true 60 '/status in the English topic was not answered there' status_answered
 ok '/status in a topic is answered in that topic, about YouTube'
 
-# --- the top comments under an alert ------------------------------------------------
+# --- the top-comments button under an alert ------------------------------------------
 
-say 'an alerted post is answered with the top comments of its thread'
-# Two posts of a channel of the suite's own, their threads read. The first was alerted
-# about by a message the bot remembers; the second by one sent before messages were
-# remembered. Seeded with the bot stopped, so that its first pass sees the rows.
+say 'the top-comments button is put under an alerted post, and a press answers it'
+# Two posts of a channel of the suite's own, their threads read, each alerted about by a message
+# the bot remembers: the first sent on its own, the second carried by a digest. Seeded with the
+# bot stopped, so that its first pass sees the rows.
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
 kubectl -n "$namespace" wait --for-delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
 telegram_control reset
 psql_in "$namespace" "
 	INSERT INTO tg_channels (tg_id, username, title, discovered_via, status, kind)
-	VALUES (9900000003, 'fake_e2e_followups', 'A synthetic channel', 'manual', 'seed', 'personal');
+	VALUES (9900000003, 'fake_e2e_buttons', 'A synthetic channel', 'manual', 'seed', 'personal');
 	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
 	SELECT 9900000003, msg, jsonb_build_object('_', 'Message', 'id', msg, 'message', 'A synthetic post ' || msg,
 	         'date', to_char((now() - interval '3 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
@@ -1205,30 +1206,54 @@ psql_in "$namespace" "
 	FROM tg_comment_threads t WHERE t.msg_id = 9102;
 	INSERT INTO tg_alerts (kind, channel_id, msg_id, band, value, raised_at, delivered_at, delivery, message_id)
 	VALUES ('views_spike', 9900000003, 9101, 1, 4.2, now() - interval '2 days', now() - interval '2 days', 'direct', 700001),
-	       ('views_spike', 9900000003, 9102, 1, 4.2, now() - interval '2 days', now() - interval '2 days', 'direct', NULL)" >/dev/null
+	       ('views_spike', 9900000003, 9102, 1, 4.2, now() - interval '2 days', now() - interval '2 days', 'digest', 700002)" >/dev/null
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
-followup_sent() {
-	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303"
-		and (.fields.text | test("^👄 <b>Топ комментариев</b> к посту A synthetic channel\nhttps://t.me/fake_e2e_followups/9101\n")))] | length == 1' >/dev/null
+button_alert=$(read_rows "SELECT id FROM tg_alerts WHERE channel_id = 9900000003 AND msg_id = 9101")
+button_put() {
+	telegram_calls | jq -s -e --arg data "tg:$button_alert" '[.[] | select(.method == "editMessageReplyMarkup"
+		and .fields.chat_id == "-100000003" and .fields.message_id == "700001"
+		and ((.fields.reply_markup | fromjson | .inline_keyboard) == [[{text: "👄 Топ комментариев", callback_data: $data}]]))] | length == 1' >/dev/null
 }
-until_true 120 'the alerted post was not answered with the top comments of its thread' followup_sent
-telegram_calls >"$work/followups.txt"
-jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303"
-	and (.fields.text | test("^👄 <b>Топ комментариев</b> к посту A synthetic channel\nhttps://t.me/fake_e2e_followups/9101\n\n"))
-	and (.fields.text | test("5👍 <i>A synthetic comment, number 1</i>\n\n1👍 <i>A synthetic comment, number 2</i>$"))
-	and ((.fields.reply_parameters // "") | test("\"message_id\": ?700001"))
-	and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1' "$work/followups.txt" >/dev/null ||
-	fail "the top comments did not answer the alert's message in the Telegram topic, without a preview: $(jq -c -s '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303")] | map({reply: .fields.reply_parameters, preview: .fields.link_preview_options, text: (.fields.text // "" | .[0:120])})' "$work/followups.txt")"
-[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND comments_sent_at IS NOT NULL")" = 1 ] ||
-	fail 'the answered alert is not marked, or the other one is'
-[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND msg_id = 9102 AND comments_sent_at IS NOT NULL")" = 0 ] ||
-	fail 'a post whose alert kept no message was answered'
-# A few polls on, and nothing more: once per post.
-sleep 6
-[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | test("Топ комментариев")))] | length')" = 1 ] ||
-	fail 'the top comments were sent more than once'
-ok "an alerted post is answered once with the top comments of its thread, under its message, without a preview"
+until_true 120 'the top-comments button was not put under the message that carried the alert' button_put
+# Under the one message sent on its own, and by an edit alone: nothing else was edited, no
+# top comments were sent without a press, and the digest's alert is left as it was.
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "editMessageReplyMarkup")] | length')" = 1 ] ||
+	fail "keyboards were put under other messages than the alert's own: $(telegram_calls | jq -c -s '[.[] | select(.method == "editMessageReplyMarkup") | {chat: .fields.chat_id, message: .fields.message_id}]')"
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | test("Топ комментариев")))] | length')" = 0 ] ||
+	fail 'the top comments were sent without a press'
+[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND msg_id = 9101 AND comments_button_at IS NOT NULL AND message_id = 700001")" = 1 ] ||
+	fail 'the alert whose message got the button is not marked, or lost the id of that message'
+[ "$(read_rows "SELECT count(*) FROM tg_alerts WHERE channel_id = 9900000003 AND msg_id = 9102 AND comments_button_at IS NOT NULL")" = 0 ] ||
+	fail 'a button was put under a digest'
+# A press on the button, as Telegram delivers one: the top comments answer it under the alert,
+# as a reply to its message and without a preview. The button stays — nothing is edited away,
+# and a second press sends them again — and each press is answered once.
+press() { # <id of the callback query>
+	telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" --arg data "tg:$button_alert" --arg id "$1" '{callback_query: {id: $id,
+		from: {id: 7, is_bot: false, first_name: "fake"},
+		message: {message_id: 700001, date: $at, chat: {id: -100000003, type: "supergroup", is_forum: true},
+			message_thread_id: 7303, is_topic_message: true, text: "a synthetic alert"},
+		chat_instance: "fake-instance", data: $data}}')"
+}
+answered() { # <how many times the top comments were sent under the alert>
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7303"
+		and (.fields.text | test("^👄 <b>Топ комментариев</b> к посту A synthetic channel\nhttps://t.me/fake_e2e_buttons/9101\n\n"))
+		and (.fields.text | test("5👍 <i>A synthetic comment, number 1</i>\n\n1👍 <i>A synthetic comment, number 2</i>$"))
+		and ((.fields.reply_parameters // "") | test("\"message_id\": ?700001"))
+		and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == '"$1" >/dev/null
+}
+press fake-press-1
+until_true 120 'a press on the button did not send the top comments under the alert' answered 1
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "answerCallbackQuery")] | length')" = 1 ] ||
+	fail 'the press was not answered'
+press fake-press-2
+until_true 120 'a second press did not send the top comments again: the button did not stay' answered 2
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "answerCallbackQuery")] | length')" = 2 ] ||
+	fail 'the presses were not each answered once'
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "editMessageReplyMarkup")] | length')" = 1 ] ||
+	fail 'a press edited the message the button is on'
+ok "the top-comments button is put under an alert's own message by an edit and nothing else, a press sends the top comments under it as a reply, and the button stays"
 psql_in "$namespace" "DELETE FROM tg_raw_messages WHERE channel_id = 9900000003; DELETE FROM tg_channels WHERE tg_id = 9900000003" >/dev/null
 
 kubectl -n "$namespace" set env deployment/itgraph-bot ALERT_QUIET_FROM_HOUR- ALERT_QUIET_TO_HOUR- \

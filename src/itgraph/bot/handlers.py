@@ -20,13 +20,17 @@ because this is where an outsider can first be seen:
 A press on a rising offer's card is taken in the one chat alone — both
 platforms' buttons live there, and a card's `rv:` or `yv:` data answers
 only its own handler — and what a press records names nobody: the
-handlers read the button's data and the message, never who pressed.
+handlers read the button's data and the message, never who pressed. A
+press on an alert's top-comments button (`tg:` or `yt:`) is taken the same
+way, and sends the top comments of its post or video as a reply to the
+message it is on; it writes nothing, and the button stays.
 """
 
 import logging
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -39,11 +43,11 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     LinkPreviewOptions,
     Message,
-    ReplyParameters,
 )
 
-from itgraph.bot.app import Sender
+from itgraph.bot.app import Edit, Sender
 from itgraph.bot.destinations import Destination, Platform
+from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
 from itgraph.bot.status import telegram_status, youtube_status
 from itgraph.bot.tg_review import (
     Decision,
@@ -56,6 +60,7 @@ from itgraph.bot.tg_review import (
     parse,
     reasons,
 )
+from itgraph.bot.top_comments import parse as parse_button
 from itgraph.bot.yt_review import (
     Decision as YtDecision,
 )
@@ -108,10 +113,24 @@ logger = logging.getLogger(__name__)
 # `bot/yt_review.py` read the rest.
 REVIEW_BUTTON = r"^rv:"
 YT_REVIEW_BUTTON = r"^yv:"
+# What an alert's top-comments button sends, on either platform;
+# `bot/top_comments.py` reads the rest.
+TOP_COMMENTS_BUTTON = r"^(tg|yt):\d+$"
 
 # What a press is answered with when it decides nothing.
 DECIDED = "уже размечено"
 UNKNOWN = "нет такого предложения"
+# ...and with what a press on an alert's top-comments button is answered
+# when it sends no message.
+NO_COMMENTS = "комментариев нет"
+UNREACHABLE = "сообщение недоступно"
+NOT_SENT = "не получилось отправить"
+
+# What Telegram says of an edit that changed nothing, and of a message it
+# no longer holds or will not edit. The Bot API answers a refusal with
+# words and nothing else.
+NOT_MODIFIED = "message is not modified"
+GONE = ("message to edit not found", "message can't be edited")
 
 
 def build_bot(token: str) -> Bot:
@@ -137,17 +156,14 @@ class BotSender(Sender):
         preview: bool = True,
         preview_url: str | None = None,
         keyboard: Keyboard | None = None,
-        reply_to: int | None = None,
     ) -> int:
-        # No buttons under an alert: feedback was asked of every alert
-        # from the first one, pressed once in three months, and removed.
-        # A rising offer's card carries the buttons that review it. The
-        # preview through `link_preview_options`, which replaced
-        # `disable_web_page_preview` in Bot API 7.0.
-        #
-        # A reply is asked for by the top comments under an alert, and
-        # allowed to go without it: an alert the operator deleted by hand
-        # must not make every attempt fail for as long as its post is due.
+        # No buttons go out with an alert: the feedback ones were asked of
+        # every alert from the first one, pressed once in three months,
+        # and removed; its top-comments button is put under the message
+        # afterwards, by `edit_keyboard`. A rising offer's card carries the
+        # buttons that review it. The preview through
+        # `link_preview_options`, which replaced `disable_web_page_preview`
+        # in Bot API 7.0.
         message = await self._bot.send_message(
             destination.chat_id,
             text,
@@ -157,15 +173,30 @@ class BotSender(Sender):
                 is_disabled=not preview, url=preview_url
             ),
             reply_markup=markup(keyboard) if keyboard is not None else None,
-            reply_parameters=(
-                ReplyParameters(
-                    message_id=reply_to, allow_sending_without_reply=True
-                )
-                if reply_to is not None
-                else None
-            ),
         )
         return message.message_id
+
+    async def edit_keyboard(
+        self, destination: Destination, message_id: int, keyboard: Keyboard
+    ) -> Edit:
+        # An alert's top-comments button goes under its message days after
+        # the message was sent: the Bot API sets no limit on editing the
+        # keyboard of a message the bot sent. Of its refusals, the words
+        # are all it gives, so they are read here — once, in the one class
+        # that knows aiogram.
+        try:
+            await self._bot.edit_message_reply_markup(
+                chat_id=destination.chat_id,
+                message_id=message_id,
+                reply_markup=markup(keyboard),
+            )
+        except TelegramBadRequest as exc:
+            if NOT_MODIFIED in exc.message:
+                return Edit.ALREADY
+            if any(word in exc.message for word in GONE):
+                return Edit.GONE
+            raise
+        return Edit.PUT
 
 
 def markup(keyboard: Keyboard) -> InlineKeyboardMarkup:
@@ -401,6 +432,70 @@ def build_dispatcher(
                 message_id=message.message_id,
                 reply_markup=markup(_yt_step(press, state.known_language)),
             )
+
+    @dispatcher.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
+    async def top_comments(query: CallbackQuery) -> None:
+        """A press on an alert's top-comments button.
+
+        Sends the top comments of the alert's post or video as they are
+        now — as a reply to the message the button is on, into its topic,
+        whatever the hour, a press being the operator's own act. Writes
+        nothing and edits nothing: the button stays for another press, and
+        a later one shows a later reading. Who pressed is never read.
+
+        The callback is answered in every case, as Telegram asks: with
+        nothing where the message went, and with a short notice where
+        nothing could be shown, the message could not be sent, or the
+        message the button is on is no longer accessible.
+        """
+        press = parse_button(query.data)
+        bot = query.bot
+        message = query.message
+        if press is None or bot is None:
+            await query.answer()
+            return
+        if not isinstance(message, Message):
+            # Deleted while the press was in the air: there is no topic
+            # and no message to answer.
+            await query.answer(UNREACHABLE)
+            return
+        queue: Queue[Any, Any] = (
+            TelegramQueue()
+            if press.platform is Platform.TELEGRAM
+            else YoutubeQueue()
+        )
+        try:
+            text = await queue.top_comments(database, press.alert_id)
+        except Exception:
+            # Everything, as for a send: the press is answered, and the
+            # bot goes on.
+            logger.warning(
+                "could not read the top comments of %s alert %d for a press",
+                queue.platform.value,
+                press.alert_id,
+                exc_info=True,
+            )
+            text = None
+        if text is None:
+            await query.answer(NO_COMMENTS)
+            return
+        try:
+            await message.reply(
+                text,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+        except Exception:
+            # Said, and not retried: the operator presses again.
+            logger.warning(
+                "could not send the top comments of %s alert %d to a press",
+                queue.platform.value,
+                press.alert_id,
+                exc_info=True,
+            )
+            await query.answer(NOT_SENT)
+            return
+        await query.answer()
 
     return dispatcher
 

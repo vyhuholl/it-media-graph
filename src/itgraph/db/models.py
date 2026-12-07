@@ -1614,11 +1614,12 @@ class Alert(Base):
 
     **The bot keeps two facts of its own on the row.** ``message_id`` is
     the message that carried the alert — its own, or the digest's part —
-    written as the alert is marked delivered, because a reply needs the id
-    of the message it answers and the Bot API gives a bot no way to read
-    one back. ``comments_sent_at`` is when the alert was answered with the
-    top comments of its post. Neither is what will be shown: an id and a
-    moment, like ``delivered_at``.
+    written as the alert is marked delivered, because an edit of that
+    message needs its id and the Bot API gives a bot no way to read one
+    back. ``comments_button_at`` is when the top-comments button was put
+    under that message; it stays null under an alert carried by a digest
+    and under one whose message the chat no longer holds. Neither is what
+    will be shown: an id and a moment, like ``delivered_at``.
     """
 
     __tablename__ = "tg_alerts"
@@ -1704,10 +1705,11 @@ class Alert(Base):
     # the id was kept.
     message_id: Mapped[int | None] = mapped_column(BigInteger)
 
-    # Written on the alert that was answered, and on no other: a post
-    # with it on any of its alerts is an answered post, so a later alert
-    # about it sends no second message.
-    comments_sent_at: Mapped[datetime | None] = mapped_column(
+    # Written on the alert whose message got its top-comments button, once
+    # it is put or given up: each alert sent on its own about a post gets
+    # a button under its own message, so the mark is the alert's and not
+    # the post's.
+    comments_button_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
 
@@ -3063,10 +3065,9 @@ class YtAlert(Base):
         _pg_enum(YtAlertRoute, "yt_alert_route")
     )
     # The bot's, as Telegram's ``Alert`` keeps them: the message that
-    # carried the alert, and when it was answered with its video's top
-    # comments.
+    # carried the alert, and when the top-comments button was put under it.
     message_id: Mapped[int | None] = mapped_column(BigInteger)
-    comments_sent_at: Mapped[datetime | None] = mapped_column(
+    comments_button_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))

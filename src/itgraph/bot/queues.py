@@ -33,15 +33,16 @@ from itgraph.bot.render import (
 from itgraph.config import settings
 from itgraph.db import tg_alerts as tg
 from itgraph.db import yt_alerts as yt
-from itgraph.db.followups import (
+from itgraph.db.alert_buttons import (
     DuePost,
     DueVideo,
     due_posts,
     due_videos,
-    mark_post_answered,
-    mark_video_answered,
+    mark_post_button,
+    mark_video_button,
 )
 from itgraph.db.models import (
+    Alert,
     AlertDelivery,
     AlertKind,
     YtAlert,
@@ -55,7 +56,7 @@ from itgraph.db.yt_comments import load_video_comments
 
 __all__ = [
     "Delivery",
-    "Followup",
+    "Due",
     "Pending",
     "Queue",
     "TelegramQueue",
@@ -75,9 +76,9 @@ class Pending(Protocol):
     def raised_at(self) -> datetime: ...
 
 
-class Followup(Protocol):
-    """What the pass needs to know of a post or video due an answer with
-    its top comments, whichever queue."""
+class Due(Protocol):
+    """What the pass needs to know of an alert due the top-comments button
+    under the message that carried it, whichever queue."""
 
     @property
     def alert_id(self) -> int: ...
@@ -86,9 +87,10 @@ class Followup(Protocol):
     def message_id(self) -> int: ...
 
 
-class Queue[P: Pending, F: Followup](ABC):
-    """One platform's alerts, as delivery sees them, and the answers their
-    posts or videos are due once their comments are read."""
+class Queue[P: Pending, D: Due](ABC):
+    """One platform's alerts, as delivery sees them, and the top-comments
+    buttons their posts or videos are due under the messages that carried
+    them."""
 
     platform: Platform
 
@@ -170,22 +172,26 @@ class Queue[P: Pending, F: Followup](ABC):
         it out."""
 
     @abstractmethod
-    async def followups(
+    async def buttons(
         self, session: AsyncSession, destination: Destination, *, limit: int
-    ) -> Sequence[F]:
-        """This destination's posts or videos due an answer with their top
-        comments, the reading that has waited longest first."""
+    ) -> Sequence[D]:
+        """This destination's alerts due the top-comments button under
+        their messages, the reading that has waited longest first."""
 
     @abstractmethod
-    async def top_comments(self, database: Database, due: F) -> str | None:
-        """The message that answers the alert with the top comments of its
-        post or video, or ``None`` where nothing is left to show."""
+    async def top_comments(
+        self, database: Database, alert_id: int
+    ) -> str | None:
+        """The message a press on an alert's top-comments button sends:
+        the top comments of its post or video as they are now, or ``None``
+        where nothing is left to show or the alert is gone."""
 
     @abstractmethod
-    async def answered(
-        self, session: AsyncSession, due: F, *, at: datetime
+    async def buttoned(
+        self, session: AsyncSession, due: D, *, at: datetime
     ) -> None:
-        """Record that the alert was answered."""
+        """Record that the alert's message got its button, or was given
+        up."""
 
 
 class TelegramQueue(Queue[tg.PendingAlert, DuePost]):
@@ -231,26 +237,31 @@ class TelegramQueue(Queue[tg.PendingAlert, DuePost]):
     ) -> None:
         await tg.mark_failed(session, ids, error=error)
 
-    async def followups(
+    async def buttons(
         self, session: AsyncSession, destination: Destination, *, limit: int
     ) -> Sequence[DuePost]:
         return await due_posts(session, limit=limit)
 
     async def top_comments(
-        self, database: Database, due: DuePost
+        self, database: Database, alert_id: int
     ) -> str | None:
-        """The post's top comments as the loader works them out now, the
-        channel named as an alert names it. The evidence is read in the
-        same session as the top, so the two describe one moment."""
+        """The top comments of the alert's post as the loader works them
+        out now, the channel named as an alert names it. The evidence is
+        read in the same session as the top, so the two describe one
+        moment."""
         async with database.session() as session:
+            alert = await session.get(Alert, alert_id)
+            if alert is None:
+                return None
+            channel_id, msg_id = alert.channel_id, alert.msg_id
             evidence = await tg.alert_evidence(
                 session,
-                channel_id=due.channel_id,
-                msg_id=due.msg_id,
+                channel_id=channel_id,
+                msg_id=msg_id,
                 window=timedelta(0),
             )
             top = await load_post_comments(
-                session, channel_id=due.channel_id, msg_id=due.msg_id
+                session, channel_id=channel_id, msg_id=msg_id
             )
         if evidence is None or top is None or not top.comments:
             return None
@@ -258,13 +269,13 @@ class TelegramQueue(Queue[tg.PendingAlert, DuePost]):
             top,
             channel_title=evidence.channel_title,
             channel_username=evidence.channel_username,
-            msg_id=due.msg_id,
+            msg_id=msg_id,
         )
 
-    async def answered(
+    async def buttoned(
         self, session: AsyncSession, due: DuePost, *, at: datetime
     ) -> None:
-        await mark_post_answered(session, due.alert_id, at=at)
+        await mark_post_button(session, due.alert_id, at=at)
 
     async def sent_directly_since(
         self,
@@ -399,9 +410,8 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
 
     An alert belongs to a topic by its channel's language as labelled when
     it is sent, so a claim is per route, and what no route takes is
-    excluded before anything is claimed. An answer with a video's top
-    comments goes to the topic its alert was sent to, as delivery
-    recorded it.
+    excluded before anything is claimed. The top-comments button is put
+    under the message its alert was sent to, as delivery recorded it.
     """
 
     platform = Platform.YOUTUBE
@@ -450,7 +460,7 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
     ) -> None:
         await yt.mark_failed(session, ids, error=error)
 
-    async def followups(
+    async def buttons(
         self, session: AsyncSession, destination: Destination, *, limit: int
     ) -> Sequence[DueVideo]:
         return await due_videos(
@@ -458,20 +468,20 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         )
 
     async def top_comments(
-        self, database: Database, due: DueVideo
+        self, database: Database, alert_id: int
     ) -> str | None:
-        """The video's top comments as the loader works them out now, the
-        video and its channel named as an alert names them. The alert's
-        reading is named only because the evidence is read beside it."""
+        """The top comments of the alert's video as the loader works them
+        out now, the video and its channel named as an alert names them.
+        The alert's reading is named only because the evidence is read
+        beside it."""
         async with database.session() as session:
-            alert = await session.get(YtAlert, due.alert_id)
-            top = await load_video_comments(session, video_id=due.video_id)
-            evidence = (
-                None
-                if alert is None
-                else await yt.video_evidence(
-                    session, video_id=due.video_id, scored_at=alert.scored_at
-                )
+            alert = await session.get(YtAlert, alert_id)
+            if alert is None:
+                return None
+            video_id, scored_at = alert.video_id, alert.scored_at
+            top = await load_video_comments(session, video_id=video_id)
+            evidence = await yt.video_evidence(
+                session, video_id=video_id, scored_at=scored_at
             )
         if evidence is None or top is None or not top.threads:
             return None
@@ -479,13 +489,13 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
             top,
             title=evidence.title,
             channel_title=evidence.channel_title,
-            video_id=due.video_id,
+            video_id=video_id,
         )
 
-    async def answered(
+    async def buttoned(
         self, session: AsyncSession, due: DueVideo, *, at: datetime
     ) -> None:
-        await mark_video_answered(session, due.alert_id, at=at)
+        await mark_video_button(session, due.alert_id, at=at)
 
     async def sent_directly_since(
         self,

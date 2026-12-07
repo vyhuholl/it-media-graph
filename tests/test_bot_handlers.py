@@ -12,6 +12,7 @@ group, so the bug ships and surfaces the day the alerts are shared.
 
 import logging
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -21,12 +22,16 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.client.telegram import PRODUCTION
 from aiogram.dispatcher.event.bases import UNHANDLED
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import GetChat, TelegramMethod
 from aiogram.types import (
     CallbackQuery,
     Chat,
     ChatFullInfo,
+    InaccessibleMessage,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MaybeInaccessibleMessage,
     Message,
     MessageEntity,
     Update,
@@ -34,8 +39,18 @@ from aiogram.types import (
 )
 from pydantic import HttpUrl
 from sqlalchemy import text
+from test_alert_buttons_db import (
+    READ,
+    a_post,
+    a_read_post,
+    alerted_video,
+    an_alert,
+    kept,
+    read_again,
+)
 
 from itgraph.bot import handlers
+from itgraph.bot.app import Edit
 from itgraph.bot.destinations import Destination, Platform
 from itgraph.bot.handlers import (
     BotSender,
@@ -44,7 +59,7 @@ from itgraph.bot.handlers import (
     build_dispatcher,
     check_chats,
 )
-from itgraph.db.models import YtAlertRoute
+from itgraph.db.models import YtAlertRoute, YtLang
 from itgraph.db.session import Database
 
 # One alert chat: every destination is a topic of it.
@@ -229,30 +244,38 @@ class OfflineSession(BaseSession):
         yield b""  # pragma: no cover - never streamed here
 
 
-def offline_bot(chats: dict[int, bool] | None = None) -> Bot:
-    """A bot that neither reaches the network nor asks who it is.
+def bot_on(session: OfflineSession) -> Bot:
+    """The bot on a session of the caller's, knowing its own name.
 
-    ``Command`` validates a ``/status@name`` mention against the bot's
+    ``Command`` validates a `/status@name` mention against the bot's
     username, which it would otherwise fetch over the network. Seeding
     the cache keeps this offline while still exercising the mention path
     — which is the point, because that is the form a group sends.
     """
-    bot = Bot(
-        token="1:test-bot-token-not-a-real-one", session=OfflineSession(chats)
-    )
+    bot = Bot(token="1:test-bot-token-not-a-real-one", session=session)
     bot._me = User(id=1, is_bot=True, first_name="itgraph", username=BOT_NAME)
     return bot
 
 
+def offline_bot(chats: dict[int, bool] | None = None) -> Bot:
+    """A bot that neither reaches the network nor asks who it is."""
+    return bot_on(OfflineSession(chats))
+
+
 async def feed(
-    database_url: str, update: Update
+    database_url: str,
+    update: Update,
+    *,
+    bot: Bot | None = None,
+    destinations: list[Destination] | None = None,
 ) -> tuple[object, OfflineSession]:
-    """Drive one update through a real dispatcher. Returns the outcome and
-    what the bot asked of the Bot API."""
+    """Drive one update through a real dispatcher — of the configured
+    destinations, on a bot of the caller's where one is given. Returns the
+    outcome and what the bot asked of the Bot API."""
     database = Database(database_url)
     try:
-        dispatcher = build_dispatcher(database, ALL)
-        bot = offline_bot()
+        dispatcher = build_dispatcher(database, destinations or ALL)
+        bot = bot if bot is not None else offline_bot()
         session: OfflineSession = bot.session  # type: ignore[assignment]
         try:
             outcome = await dispatcher.feed_update(bot, update)
@@ -379,6 +402,9 @@ async def test_a_press_from_a_stranger_is_ignored(database_url: str) -> None:
 
 
 async def test_alerts_are_sent_without_buttons_to_their_topic() -> None:
+    """The scenario "New alerts carry no buttons" (alert-delivery): an
+    alert goes out as an alert, its top-comments button is put under it
+    afterwards, by an edit."""
     bot = offline_bot()
     session: OfflineSession = bot.session  # type: ignore[assignment]
 
@@ -388,33 +414,11 @@ async def test_alerts_are_sent_without_buttons_to_their_topic() -> None:
     assert getattr(sent, "chat_id", None) == CHAT
     assert getattr(sent, "message_thread_id", None) == TOPIC_EN
     assert getattr(sent, "reply_markup", None) is None
-    # An alert answers nothing: the reply is the top comments' to ask for.
+    # An alert answers nothing.
     assert getattr(sent, "reply_parameters", None) is None
     # An alert keeps its link's preview: YouTube's own card.
     options = getattr(sent, "link_preview_options", None)
     assert getattr(options, "is_disabled", None) is False
-
-
-async def test_the_top_comments_answer_the_alerts_message() -> None:
-    """Under the message that carried the alert — and still sent when
-    that message is gone: an alert the operator deleted by hand must not
-    make every attempt fail."""
-    bot = offline_bot()
-    session: OfflineSession = bot.session  # type: ignore[assignment]
-
-    sent_id = await BotSender(bot).send(
-        "the top comments", destination=YOUTUBE_EN, preview=False, reply_to=2
-    )
-
-    (sent,) = session.calls
-    reply = getattr(sent, "reply_parameters", None)
-    assert getattr(reply, "message_id", None) == 2
-    assert getattr(reply, "allow_sending_without_reply", None) is True
-    options = getattr(sent, "link_preview_options", None)
-    assert getattr(options, "is_disabled", None) is True
-    # The offline session answers every send with this id: what came back
-    # is the API's own answer, for the alert's row to keep.
-    assert sent_id == 2
 
 
 async def test_a_list_is_sent_without_a_link_preview() -> None:
@@ -862,3 +866,395 @@ async def test_nobody_who_pressed_is_recorded(
     for trace in (str(PRESSER.id), "Fakename", "fake_presser"):
         assert trace not in row
         assert trace not in caplog.text
+
+
+# --- an edit that puts a keyboard under a message ----------------------
+
+KEYBOARD = ((("👄 Топ комментариев", "yt:5"),),)
+
+
+class Refusing(OfflineSession):
+    """The offline session, refusing what it is told to, as Telegram
+    would: an edit, with the description given, or a send."""
+
+    def __init__(self, *, edit: str | None = None, send: bool = False) -> None:
+        super().__init__()
+        self.edit = edit
+        self.send = send
+
+    async def make_request(
+        self,
+        bot: Bot,
+        method: TelegramMethod[Any],
+        timeout: int | None = None,
+    ) -> Any:
+        kind = type(method).__name__
+        if kind == "EditMessageReplyMarkup" and self.edit is not None:
+            self.calls.append(method)
+            raise TelegramBadRequest(method, f"Bad Request: {self.edit}")
+        if kind == "SendMessage" and self.send:
+            self.calls.append(method)
+            raise TelegramNetworkError(method, "telegram is unreachable")
+        return await super().make_request(bot, method, timeout)
+
+
+async def test_an_edit_puts_a_keyboard_under_a_message() -> None:
+    bot = offline_bot()
+    session: OfflineSession = bot.session  # type: ignore[assignment]
+
+    outcome = await BotSender(bot).edit_keyboard(YOUTUBE_EN, 5, KEYBOARD)
+
+    assert outcome is Edit.PUT
+    (edit,) = session.calls
+    assert edit.chat_id == CHAT
+    assert edit.message_id == 5
+    assert labels(edit.reply_markup) == ["👄 Топ комментариев"]
+    assert edit.reply_markup.inline_keyboard[0][0].callback_data == "yt:5"
+
+
+@pytest.mark.parametrize(
+    ("description", "outcome"),
+    [
+        ("message is not modified", Edit.ALREADY),
+        ("message to edit not found", Edit.GONE),
+        ("message can't be edited", Edit.GONE),
+    ],
+)
+async def test_what_telegram_says_of_a_refused_edit(
+    description: str, outcome: Edit
+) -> None:
+    """A keyboard already on the message is the one asked for; a message
+    the chat no longer holds, or will not edit, is gone."""
+    bot = bot_on(Refusing(edit=description))
+
+    assert (
+        await BotSender(bot).edit_keyboard(YOUTUBE_EN, 5, KEYBOARD) is outcome
+    )
+
+
+async def test_another_refusal_of_an_edit_is_raised() -> None:
+    """The pass reads a failure it does not know as a failure, and tries
+    again: better a warning a minute than a button given up in silence."""
+    bot = bot_on(Refusing(edit="BUTTON_DATA_INVALID"))
+
+    with pytest.raises(TelegramBadRequest):
+        await BotSender(bot).edit_keyboard(YOUTUBE_EN, 5, KEYBOARD)
+
+
+# --- a press on an alert's top-comments button -------------------------
+
+# The id of the message that carried the alert, as the seed keeps it, and
+# the topic of the forum chat it stands in.
+ALERT_MESSAGE = 7001
+ALERT_TOPIC = 21
+
+NO_COMMENTS = "комментариев нет"
+UNREACHABLE = "сообщение недоступно"
+NOT_SENT = "не получилось отправить"
+
+
+def button_press(
+    chat_id: int,
+    data: str,
+    *,
+    message_id: int = ALERT_MESSAGE,
+    topic: int = ALERT_TOPIC,
+    inaccessible: bool = False,
+) -> Update:
+    """A press on the top-comments button under an alert's message, by
+    someone with a name and a username. ``inaccessible`` is a message
+    deleted while the press was in the air."""
+    under: MaybeInaccessibleMessage = InaccessibleMessage(
+        message_id=message_id,
+        date=0,
+        chat=Chat(id=chat_id, type="supergroup"),
+    )
+    if not inaccessible:
+        under = Message(
+            message_id=message_id,
+            date=datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+            chat=Chat(id=chat_id, type="supergroup", is_forum=True),
+            message_thread_id=topic,
+            is_topic_message=True,
+            text="a fake alert",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="👄 Топ комментариев", callback_data=data
+                        )
+                    ]
+                ]
+            ),
+        )
+    return Update(
+        update_id=4,
+        callback_query=CallbackQuery(
+            id="3",
+            from_user=PRESSER,
+            chat_instance="3",
+            data=data,
+            message=under,
+        ),
+    )
+
+
+async def an_alerted_post(database_url: str) -> int:
+    """A post an alert was sent about on its own, its thread read.
+    Returns the alert's id."""
+    database = Database(database_url)
+    try:
+        await a_read_post(database)
+        return await an_alert(database)
+    finally:
+        await database.dispose()
+
+
+async def kept_at(database_url: str, alert_id: int) -> datetime | None:
+    """When the alert's message got its button, or was given up."""
+    database = Database(database_url)
+    try:
+        return await kept(database, alert_id)
+    finally:
+        await database.dispose()
+
+
+async def press_button(
+    database_url: str,
+    data: str,
+    *,
+    chat_id: int = CHAT,
+    destinations: list[Destination] | None = None,
+    bot: Bot | None = None,
+    inaccessible: bool = False,
+) -> OfflineSession:
+    _, session = await feed(
+        database_url,
+        button_press(chat_id, data, inaccessible=inaccessible),
+        bot=bot,
+        destinations=destinations,
+    )
+    return session
+
+
+async def test_a_press_sends_the_top_comments_as_a_reply(
+    database_url: str,
+) -> None:
+    """One message with the top of the thread — a reply to the button's
+    message, in its topic, with no preview. Nothing is written, and
+    nothing on the message is changed."""
+    alert = await an_alerted_post(database_url)
+
+    session = await press_button(database_url, f"tg:{alert}")
+
+    (sent,) = calls(session, "SendMessage")
+    assert sent.chat_id == CHAT
+    assert sent.message_thread_id == ALERT_TOPIC
+    assert sent.reply_parameters.message_id == ALERT_MESSAGE
+    assert sent.link_preview_options.is_disabled is True
+    assert sent.text.startswith(
+        "👄 <b>Топ комментариев</b> к посту A Fake Channel\n"
+        "https://t.me/fake_buttons/700\n"
+    )
+    assert "5👍 <i>a fake comment 701</i>" in sent.text
+    assert "1👍 <i>a fake comment 702</i>" in sent.text
+    assert answered(session) == [None]
+    assert calls(session, "EditMessageReplyMarkup") == []
+    assert await kept_at(database_url, alert) is None
+
+
+async def test_the_button_stays_for_another_press(database_url: str) -> None:
+    alert = await an_alerted_post(database_url)
+
+    first = await press_button(database_url, f"tg:{alert}")
+    again = await press_button(database_url, f"tg:{alert}")
+
+    for session in (first, again):
+        assert answered(session) == [None]
+        assert calls(session, "EditMessageReplyMarkup") == []
+    (resent,) = calls(again, "SendMessage")
+    assert resent.text == calls(first, "SendMessage")[0].text
+    assert resent.reply_parameters.message_id == ALERT_MESSAGE
+
+
+async def test_after_the_second_reading_a_press_shows_the_newer_top(
+    database_url: str,
+) -> None:
+    alert = await an_alerted_post(database_url)
+    first = await press_button(database_url, f"tg:{alert}")
+    database = Database(database_url)
+    try:
+        await read_again(database)
+    finally:
+        await database.dispose()
+
+    again = await press_button(database_url, f"tg:{alert}")
+
+    (before,) = calls(first, "SendMessage")
+    (after,) = calls(again, "SendMessage")
+    assert "a fake comment 701" in before.text
+    assert "a fake comment 703" not in before.text
+    assert "a fake comment 703" in after.text
+    assert "a fake comment 701" not in after.text
+
+
+async def test_a_press_inside_quiet_hours(database_url: str) -> None:
+    """Whatever the destination's hour: a press is the operator's own
+    act, and nothing of it waits for the morning."""
+    alert = await an_alerted_post(database_url)
+    hour = datetime.now(ZoneInfo("Europe/Moscow")).hour
+    destinations = quiet(hour, (hour + 1) % 24)
+    assert destinations[0].is_quiet(datetime.now(UTC))
+
+    session = await press_button(
+        database_url, f"tg:{alert}", destinations=destinations
+    )
+
+    assert len(calls(session, "SendMessage")) == 1
+
+
+async def test_a_strangers_press_on_the_button_is_ignored(
+    database_url: str,
+) -> None:
+    """The guarantee that cannot be checked anywhere else, for this
+    button too: dropped before a handler runs, so nothing is read."""
+    alert = await an_alerted_post(database_url)
+
+    session = await press_button(database_url, f"tg:{alert}", chat_id=STRANGER)
+
+    assert session.calls == []
+
+
+async def test_a_data_that_is_no_alerts_is_not_answered(
+    database_url: str,
+) -> None:
+    outcome, session = await feed(database_url, button_press(CHAT, "tg:7:x"))
+
+    assert outcome is UNHANDLED
+    assert session.calls == []
+
+
+async def test_a_press_on_an_emptied_thread_is_a_notice(
+    database_url: str,
+) -> None:
+    """The scenario "A thread emptied" (alert-comment-followups): the
+    second reading found nothing, and the button promises what a press
+    will show."""
+    alert = await an_alerted_post(database_url)
+    database = Database(database_url)
+    try:
+        async with database.session() as session:
+            await session.execute(
+                text(
+                    "UPDATE tg_comment_threads SET second_read_at = :r, "
+                    "second_stored = 0"
+                ),
+                {"r": READ + timedelta(days=5)},
+            )
+    finally:
+        await database.dispose()
+
+    session = await press_button(database_url, f"tg:{alert}")
+
+    assert answered(session) == [NO_COMMENTS]
+    assert calls(session, "SendMessage") == []
+
+
+async def test_a_press_on_an_alert_that_is_gone_is_a_notice(
+    database_url: str,
+) -> None:
+    """A video YouTube no longer returns takes its alerts with it."""
+    alert = await an_alerted_post(database_url)
+
+    session = await press_button(database_url, f"tg:{alert + 1000}")
+
+    assert answered(session) == [NO_COMMENTS]
+    assert calls(session, "SendMessage") == []
+
+
+async def test_a_press_on_a_message_the_bot_cannot_reach_is_a_notice(
+    database_url: str,
+) -> None:
+    """Deleted while the press was in the air: no topic and no message to
+    answer."""
+    alert = await an_alerted_post(database_url)
+
+    session = await press_button(
+        database_url, f"tg:{alert}", inaccessible=True
+    )
+
+    assert answered(session) == [UNREACHABLE]
+    assert calls(session, "SendMessage") == []
+
+
+async def test_a_press_whose_message_cannot_be_sent_is_a_notice(
+    database_url: str,
+) -> None:
+    """Said, and not retried: the operator presses again."""
+    alert = await an_alerted_post(database_url)
+
+    session = await press_button(
+        database_url, f"tg:{alert}", bot=bot_on(Refusing(send=True))
+    )
+
+    assert answered(session) == [NOT_SENT]
+    assert len(calls(session, "SendMessage")) == 1
+
+
+async def test_a_press_on_a_videos_button_shows_its_threads(
+    database_url: str,
+) -> None:
+    database = Database(database_url)
+    try:
+        alert = await alerted_video(
+            database, 1, lang=YtLang.EN, route=YtAlertRoute.EN
+        )
+    finally:
+        await database.dispose()
+
+    session = await press_button(database_url, f"yt:{alert}")
+
+    (sent,) = calls(session, "SendMessage")
+    assert sent.text.startswith("👄 <b>Топ комментариев</b> к видео ")
+    assert "30👍 <i>a fake comment 0001</i>" in sent.text
+    assert "3👍 <i>a fake comment 0002</i>" in sent.text
+    assert answered(session) == [None]
+
+
+async def test_a_press_with_the_cap_reached_sends_and_holds_nothing(
+    database_url: str,
+) -> None:
+    """The scenario "The cap is reached" (alert-comment-followups): the
+    cap is an alert's. A press spends none of it, and no alert is held
+    because of it."""
+    alert = await an_alerted_post(database_url)
+    database = Database(database_url)
+    try:
+        await a_post(database, 701, stored=None)
+        waiting = await an_alert(
+            database, 701, delivery=None, message_id=None, delivered_at=None
+        )
+    finally:
+        await database.dispose()
+    spent = [replace(d, daily_cap=0) for d in ALL]
+
+    session = await press_button(
+        database_url, f"tg:{alert}", destinations=spent
+    )
+
+    assert len(calls(session, "SendMessage")) == 1
+    database = Database(database_url)
+    try:
+        async with database.session() as open:
+            row = (
+                await open.execute(
+                    text(
+                        "SELECT delivered_at IS NULL AND held_at IS NULL "
+                        "FROM tg_alerts WHERE id = :id"
+                    ),
+                    {"id": waiting},
+                )
+            ).one()
+    finally:
+        await database.dispose()
+    assert tuple(row) == (True,)

@@ -1141,12 +1141,14 @@ def render_yt_revival(
 
 # --- the top comments under an alert ---------------------------------------
 #
-# The message that answers an alert once the first reading of its post's
-# or video's comments is in (alert-comment-followups). It names the post
-# or the video and links to it, then each comment of the top in the top's
-# order with its count. Always one message: the first comment that does
-# not fit is cut, the ones after it are left out and counted — never a
-# second message, which would stand in the topic as a message of its own.
+# The message a press on an alert's top-comments button brings
+# (alert-comment-followups): the top by the newest reading of the post's
+# or video's comments, as a reply to the message the button is on. It
+# names the post or the video and links to it, then each comment of the
+# top in the top's order with its count. Always one message: the first
+# comment that does not fit is cut, the ones after it are left out and
+# counted — never a second message, which would stand in the topic as a
+# message of its own.
 
 TOP_HEADING = "<b>Топ комментариев</b>"
 
@@ -1269,7 +1271,7 @@ def render_tg_top_comments(
     channel_username: str | None,
     msg_id: int,
 ) -> str:
-    """The top comments of a post, as the message that answers its alert.
+    """The top comments of a post, as a press on its alert's button shows them.
 
     The channel as an alert names it, and the link to the post where the
     channel has a username. Each comment in the top's order with its
@@ -1306,7 +1308,7 @@ def render_yt_top_comments(
     channel_title: str | None,
     video_id: str,
 ) -> str:
-    """The top comments of a video, as the message that answers its alert.
+    """The top comments of a video, as a press on its alert's button shows them.
 
     The video and its channel as an alert names them — «без названия»
     where the video has no title — and the link to the video. Each
