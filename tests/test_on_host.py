@@ -101,6 +101,13 @@ def env(tmp_path: Path) -> dict[str, str]:
     }
 
 
+# Ninety seconds, where thirty did. The slowest test waits for a pod through
+# 320 calls of the fake kubectl: eight seconds alone, and more on a loaded
+# machine — on 2026-12-07 thirty were spent while Docker was starting under a
+# validate's eight workers.
+TIMEOUT = 90
+
+
 def run(
     env: dict[str, str], *args: str, stdin: str = ""
 ) -> subprocess.CompletedProcess[str]:
@@ -110,7 +117,7 @@ def run(
         input=stdin,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=TIMEOUT,
         check=False,
     )
 
