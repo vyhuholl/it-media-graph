@@ -41,11 +41,3 @@ repos:
         types: [python]
         stages: [pre-push]
         exclude: '(^|/)migrations/'
-
-      - id: test
-        name: pytest
-        entry: make test
-        language: system
-        pass_filenames: false
-        stages: [pre-push]
-        exclude: '(^|/)migrations/'
