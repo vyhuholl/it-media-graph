@@ -13,6 +13,7 @@ wording looks at what an alert is about.
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
@@ -59,6 +60,7 @@ __all__ = [
     "Due",
     "Pending",
     "Queue",
+    "SummaryEdit",
     "TelegramQueue",
     "YoutubeQueue",
 ]
@@ -87,10 +89,22 @@ class Due(Protocol):
     def message_id(self) -> int: ...
 
 
+@dataclass(frozen=True, slots=True)
+class SummaryEdit:
+    """One edit that writes a summary into the message that carried an
+    alert: the alert, that message, and the text it is to carry — or
+    ``None``, where the alert can no longer be drawn, what it is about
+    being gone."""
+
+    alert_id: int
+    message_id: int
+    text: str | None
+
+
 class Queue[P: Pending, D: Due](ABC):
-    """One platform's alerts, as delivery sees them, and the top-comments
+    """One platform's alerts, as delivery sees them, the top-comments
     buttons their posts or videos are due under the messages that carried
-    them."""
+    them, and the summaries due to be written into those messages."""
 
     platform: Platform
 
@@ -192,6 +206,20 @@ class Queue[P: Pending, D: Due](ABC):
     ) -> None:
         """Record that the alert's message got its button, or was given
         up."""
+
+    async def summaries(
+        self, database: Database, destination: Destination, *, limit: int
+    ) -> Sequence[SummaryEdit]:
+        """The edits that write a stored summary into the messages of this
+        destination's alerts, the delivery that has waited longest first.
+        Nothing: a post has no summary, unless a queue's videos do."""
+        return ()
+
+    async def summary_written(
+        self, session: AsyncSession, alert_id: int, *, at: datetime
+    ) -> None:
+        """Record that the alert's message was edited for a summary, or
+        was given up. Nothing to record where no alert is due one."""
 
 
 class TelegramQueue(Queue[tg.PendingAlert, DuePost]):
@@ -411,7 +439,8 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
     An alert belongs to a topic by its channel's language as labelled when
     it is sent, so a claim is per route, and what no route takes is
     excluded before anything is claimed. The top-comments button is put
-    under the message its alert was sent to, as delivery recorded it.
+    under the message its alert was sent to, as delivery recorded it, and
+    so is a summary of its video that was stored after the alert went.
     """
 
     platform = Platform.YOUTUBE
@@ -496,6 +525,33 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         self, session: AsyncSession, due: DueVideo, *, at: datetime
     ) -> None:
         await mark_video_button(session, due.alert_id, at=at)
+
+    async def summaries(
+        self, database: Database, destination: Destination, *, limit: int
+    ) -> Sequence[SummaryEdit]:
+        """Each alert of the topic due one, drawn as it would have read
+        with the summary: its message rendered again at the moment of its
+        delivery, so that only the summary's lines differ from what was
+        sent — the age of the video is the age it was told at."""
+        async with database.session() as session:
+            due = await yt.summaries_due(
+                session, _route(destination), limit=limit
+            )
+        return [
+            SummaryEdit(
+                alert_id=alert.id,
+                message_id=alert.message_id,
+                text=await self.render(
+                    database, alert, destination, now=alert.delivered_at
+                ),
+            )
+            for alert in due
+        ]
+
+    async def summary_written(
+        self, session: AsyncSession, alert_id: int, *, at: datetime
+    ) -> None:
+        await yt.mark_summary_added(session, alert_id, at=at)
 
     async def sent_directly_since(
         self,

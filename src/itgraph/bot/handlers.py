@@ -133,6 +133,20 @@ NOT_MODIFIED = "message is not modified"
 GONE = ("message to edit not found", "message can't be edited")
 
 
+def outcome_of(refusal: TelegramBadRequest) -> Edit:
+    """What Telegram said of an edit it refused.
+
+    Its words, and nothing else, are all it gives. A refusal it does not
+    name here is raised: a failure the pass does not know is tried again
+    rather than given up in silence.
+    """
+    if NOT_MODIFIED in refusal.message:
+        return Edit.ALREADY
+    if any(word in refusal.message for word in GONE):
+        return Edit.GONE
+    raise refusal
+
+
 def build_bot(token: str) -> Bot:
     """The Bot API client, at the configured address or Telegram's own."""
     url = settings.telegram_bot_api_url
@@ -182,8 +196,8 @@ class BotSender(Sender):
         # An alert's top-comments button goes under its message days after
         # the message was sent: the Bot API sets no limit on editing the
         # keyboard of a message the bot sent. Of its refusals, the words
-        # are all it gives, so they are read here — once, in the one class
-        # that knows aiogram.
+        # are all it gives, so they are read in `outcome_of` — once, in the
+        # one module that knows aiogram.
         try:
             await self._bot.edit_message_reply_markup(
                 chat_id=destination.chat_id,
@@ -191,11 +205,28 @@ class BotSender(Sender):
                 reply_markup=markup(keyboard),
             )
         except TelegramBadRequest as exc:
-            if NOT_MODIFIED in exc.message:
-                return Edit.ALREADY
-            if any(word in exc.message for word in GONE):
-                return Edit.GONE
-            raise
+            return outcome_of(exc)
+        return Edit.PUT
+
+    async def edit_text(
+        self, destination: Destination, message_id: int, text: str
+    ) -> Edit:
+        # A summary of the video is written into an alert's message days
+        # after the message was sent — the Bot API sets no limit on editing
+        # the text of a message the bot sent either. The edit asks for the
+        # text alone: a keyboard named here would replace the one under the
+        # message, the top-comments button included, and a preview option
+        # would ask for a new preview or for none. So neither is named, and
+        # the Bot carries no defaults that would send one for it.
+        try:
+            await self._bot.edit_message_text(
+                text,
+                chat_id=destination.chat_id,
+                message_id=message_id,
+                parse_mode="HTML",
+            )
+        except TelegramBadRequest as exc:
+            return outcome_of(exc)
         return Edit.PUT
 
 

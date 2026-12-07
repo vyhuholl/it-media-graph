@@ -33,6 +33,14 @@ the hour; a press on it sends the top comments as a reply, writes nothing,
 and leaves the button where it is. Each marked on its alert as it goes,
 so no message is edited twice.
 
+**And a summary written into an alert** (`youtube-alerts`): a video's
+summary is almost never stored by the time an alert about it is sent.
+Where one is stored afterwards, it goes into the message of an alert sent
+on its own — the message edited to read as it would have read with the
+summary, which sends nothing and waits for no quiet hour — and never into
+a digest's part, nor twice into one message. Marked on the alert as it
+goes.
+
 **And the weekly lists** of both platforms — one per YouTube topic and
 week, and Telegram's one a week to the chat's Telegram topic: not
 alerts, so neither capped nor held for the digest, but sent only
@@ -179,12 +187,13 @@ type Queues = Sequence[tuple[Queue[Any, Any], Sequence[Destination]]]
 
 
 class Edit(enum.StrEnum):
-    """What Telegram said of an edit that puts a keyboard under a message
-    already sent."""
+    """What Telegram said of an edit of a message already sent: its
+    keyboard, or its text."""
 
     PUT = "put"
-    # The keyboard was the one asked for: two bots on one message, or a
-    # bot that died between an edit and its mark.
+    # The message was already as asked: the keyboard the one asked for, or
+    # the text the one there — two bots on one message, or a bot that died
+    # between an edit and its mark.
     ALREADY = "already"
     # The chat no longer holds the message, or will not let it be edited:
     # deleted by hand, most likely.
@@ -209,7 +218,7 @@ class Sender:
         keyboard: Keyboard | None = None,
     ) -> int:
         """Send ``text`` to the destination, and return the id of the
-        message sent: what an alert's row keeps, to edit its keyboard by.
+        message sent: what an alert's row keeps, to edit its message by.
         ``preview=False`` shows no link preview, for a message of many
         links. ``preview_url`` names the link to preview, and ``keyboard``
         the buttons under the message — a rising offer's card alone has
@@ -222,6 +231,14 @@ class Sender:
         """Put ``keyboard`` under a message already sent — changing
         nothing else on it, and sending nothing — and return what Telegram
         said of it."""
+        raise NotImplementedError
+
+    async def edit_text(
+        self, destination: Destination, message_id: int, text: str
+    ) -> Edit:
+        """Rewrite the text of a message already sent — leaving its
+        keyboard and its link preview as they are, and sending nothing —
+        and return what Telegram said of it."""
         raise NotImplementedError
 
 
@@ -237,8 +254,10 @@ class BotStats:
     offers: int = 0
     summaries: int = 0
     buttons: int = 0
-    # Alerts whose top-comments button could not be put, the chat no
-    # longer holding their message.
+    # Summaries written into the messages of alerts sent without them.
+    summaries_in: int = 0
+    # Alerts whose top-comments button could not be put, or whose summary
+    # could not be written in: the chat no longer holds their message.
     given_up: int = 0
     # When each destination's digest last went out, by its key. In memory:
     # a bot that restarts sends its next digest at the next hour, not at
@@ -257,6 +276,8 @@ class BotStats:
             line += f", {self.summaries} day summary(s)"
         if self.buttons:
             line += f", {self.buttons} top-comments button(s)"
+        if self.summaries_in:
+            line += f", {self.summaries_in} summar(ies) written in"
         if self.given_up:
             line += f", {self.given_up} given up"
         if self.failed:
@@ -320,6 +341,9 @@ async def deliver_once(
             # while its top comments were already stored gets its button
             # in the pass that sent it.
             await _put_top_comments_buttons(
+                database, queue, destination, sender, stats
+            )
+            await _write_summaries_in(
                 database, queue, destination, sender, stats
             )
             await maybe_summary(
@@ -577,6 +601,73 @@ async def _put_top_comments_buttons(
             stats.buttons += 1
         async with database.session() as session:
             await queue.buttoned(session, alert, at=datetime.now(UTC))
+
+
+async def _write_summaries_in(
+    database: Database,
+    queue: Queue[Any, Any],
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+) -> None:
+    """Write a stored summary into the message of every alert of this
+    destination that went without one.
+
+    A summary is almost never stored by the time an alert is sent. The
+    message is drawn again as the alert was sent, at the moment of its
+    delivery, with the summary its video has since gained — so only the
+    summary's lines differ — and the edit asks for the text alone: nothing
+    is sent, the button under the message and its link preview stay, and
+    this waits for no quiet hour and is counted nowhere but the bot's own
+    line. At most ``BATCH`` a pass, the delivery that has waited longest
+    first. Each is marked on its alert once the edit is answered, so no
+    message is edited for a summary twice, whatever the bot does and
+    however the video is summarized again.
+
+    A failure as the top-comments button's, and for the same reasons: one
+    alert's failure must not hold another's, so it stays due for the next
+    pass; a message the chat no longer holds — deleted by hand — is given
+    up and marked, so that it is not asked for on every pass for ever.
+    """
+    due = await queue.summaries(database, destination, limit=BATCH)
+    for edit in due:
+        if edit.text is None:
+            logger.warning(
+                "%s alert %d refers to something that is gone; its summary "
+                "is not written in",
+                queue.platform.value,
+                edit.alert_id,
+            )
+            stats.failed += 1
+            continue
+        try:
+            outcome = await sender.edit_text(
+                destination, edit.message_id, edit.text
+            )
+        except Exception:
+            # Everything, as for an alert: an edit that cannot be made
+            # waits, and the bot goes on.
+            logger.warning(
+                "could not write a summary into the message of %s alert %d",
+                queue.platform.value,
+                edit.alert_id,
+                exc_info=True,
+            )
+            stats.failed += 1
+            continue
+        if outcome is Edit.GONE:
+            logger.info(
+                "the message of %s alert %d is gone; its summary is given up",
+                queue.platform.value,
+                edit.alert_id,
+            )
+            stats.given_up += 1
+        else:
+            stats.summaries_in += 1
+        async with database.session() as session:
+            await queue.summary_written(
+                session, edit.alert_id, at=datetime.now(UTC)
+            )
 
 
 class WeeklyPending(Protocol):

@@ -69,9 +69,15 @@ Where a summary of the video is stored after an alert about it was sent on its o
 
 #### Scenario: Only the summary is added
 
-- **GIVEN** an alert sent two days ago whose message says the video was published four hours earlier
+- **GIVEN** an alert sent two days ago whose message says the video was published four hours earlier, and no alert about another video of its channel folded into it since
 - **WHEN** a summary of the video is stored and the bot looks for work
 - **THEN** beside the summary's lines the message reads as it was sent: the video still four hours old, the link unchanged
+
+#### Scenario: A fold recorded after the alert was sent
+
+- **GIVEN** an alert sent on its own, and an alert about another video of its channel folded into it after it went
+- **WHEN** a summary of its video is written into its message
+- **THEN** the message also states the fold, as an alert sent then would have
 
 #### Scenario: The button and the preview stay
 

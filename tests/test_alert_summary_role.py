@@ -5,8 +5,10 @@ A database of its own, for the reasons `test_alert_roles` gives. An alert
 quotes the summary of its video where one is stored, and what is under
 test here is what the revision grants for that: under its role the bot
 reads from the alert it claims to the summary it quotes — the code's own
-statements — and of the summary's row nothing but its video and its text.
-It writes nothing in it. The reader reads the whole row.
+statements — and of the summary's row nothing but its video and its text
+at this revision. (`c7d38e697506` made the moment it was stored the
+bot's too; `test_alert_summary_added_role.py` puts that under test.) It
+writes nothing in it. The reader reads the whole row.
 
 Ids are small and patterned: no real channel or video has them.
 """
@@ -57,14 +59,14 @@ VALUES ('{VIDEO}', 'en', '2026-11-22 12:00+00', 'fake-summarizer',
 """
 
 # Columns the list has never named: what the summary was made from, what
-# it cost and the vector made of it.
+# it cost and the vector made of. Not `summarized_at`, which was one of
+# them until `c7d38e697506` named it.
 COLUMNS = (
     "lang",
     "track_read_at",
     "summarizer_key",
     "input_tokens",
     "output_tokens",
-    "summarized_at",
     "vec",
     "model_key",
     "embedded_at",

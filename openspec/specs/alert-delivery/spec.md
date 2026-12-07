@@ -216,11 +216,11 @@ Enforced by database permissions rather than convention, the bot MUST NOT modify
 
 ### Requirement: The Bot Writes Only Delivery State And Offer Decisions
 
-The system SHALL confine the bot's database writes to delivery state — for alerts (including carrying message id and the moment the top-comments button was put under it), both platforms' weekly lists, second wind entries, rising offers, and daily summary markers — and to recording a rising offer's decision.
+The system SHALL confine the bot's database writes to delivery state — for alerts (including carrying message id, the moment the top-comments button was put under it and, for a YouTube alert, the moment its summary was written in), both platforms' weekly lists, second wind entries, rising offers, and daily summary markers — and to recording a rising offer's decision.
 
 #### Scenario: The bot can record what it is for
 
-- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded, and records the message that carried it and the moment the top-comments button was put under it
+- **WHEN** the bot marks an alert of either queue delivered, held, failed or excluded, records the message that carried it and the moment the top-comments button was put under it, and, for a YouTube alert, the moment its summary was written in
 - **THEN** the write succeeds
 
 #### Scenario: The bot records a day as summarized

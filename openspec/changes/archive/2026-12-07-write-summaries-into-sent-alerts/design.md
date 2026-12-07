@@ -14,6 +14,7 @@ See proposal.md — Why. What shapes the approach, read in the code, on the work
   - With neither `link_preview_options` nor the legacy flag, `process_input_message_text` leaves the URL empty outside secret chats and `get_input_media_web_page` returns nothing: the request asks for neither a new preview nor the removal of one.
   - What the server then does is not in the open source.
 - **The bot's grants on `yt_alerts`.** Its `UPDATE` is a list of columns, as every revision from `9bd22bfcc8b8` kept it; `42739126aec3` added `message_id` and the button's mark to it. The reader selects the table whole; the exporter's own list names other columns.
+- **The bot's grant on `yt_video_summaries`.** Its `SELECT` is a list of columns too: `b73148982163` made it of `video_id` and `text`, what an alert quotes, and nothing of the table is the bot's besides. The moment a summary was stored is not on it.
 - **The restore.** `neutralise.sql` clears `message_id` on both queues, and `readback.sql` fails while one remains.
 
 ## Goals / Non-Goals
@@ -23,7 +24,7 @@ See proposal.md — Why. What shapes the approach, read in the code, on the work
 - An alert sent on its own carries its video's summary once one is stored, whatever was stored when it went.
 - The edit sends nothing and changes nothing else on the message: not the age, not the button, not the preview.
 - One edit for an alert; a failure neither loses it nor turns into a loop.
-- One revision, and the bot's right widens by one column.
+- One revision, and the bot's rights widen by two columns: one to write, one to read.
 
 **Non-Goals:**
 
@@ -71,6 +72,8 @@ A pass beside the button's in `deliver_once` — per destination, on every poll 
 
 An alert is due when it was sent on its own, keeps its message id, carries no mark, and its video has a summary whose `summarized_at` is later than the alert's `delivered_at`. The statement joins the alerts to `yt_video_summaries` by video, is filtered by the alert's recorded route so that each topic takes its own, and returns each alert in the shape the renderer reads, with the message's id and the moment of delivery.
 
+*What the statement needs of the role.* It reads `summarized_at`, which the bot's role may not: the same revision adds the column to the role's list (Decision 6).
+
 *Why the moments.* The render reads the summary just before the send and `delivered_at` is written just after, so a summary older than `delivered_at` was in the message when it went, and an alert sent with its summary is never due. Nothing is written at send for the sake of the pass.
 
 *The window.* A summary stored between an alert's rendering and its `delivered_at` — about a second, the send's own length — reads as carried and is never written in. It takes the summary of that one video to land in that one second.
@@ -99,13 +102,14 @@ The pass hands the alert to `YoutubeQueue.render` with `now` set to the alert's 
 
 *If a real device shows otherwise.* The server's side is not open. The operator's check after the release reads the preview and the button on an edited message; were either to go, the edit would name the keyboard of an alert marked `comments_button_at`, and a preview option naming the video's link — both one line in `BotSender`, neither built for a case the source says does not occur.
 
-### 6. The mark, its grant, and what a failure means — **not covered by the requirements**
+### 6. The mark, its grants, and what a failure means — **not covered by the requirements**
 
-`summary_added_at` on `yt_alerts`: when the alert's message was edited for a summary, or given up for a message the chat no longer holds. One revision adds the nullable column and grants the bot `UPDATE` on it; the downgrade revokes first, then drops, as `42739126aec3` does. Null for every alert, and never cleared: a summary made again finds the mark and is not written in.
+`summary_added_at` on `yt_alerts`: when the alert's message was edited for a summary, or given up for a message the chat no longer holds. One revision adds the nullable column, grants the bot `UPDATE` on it, and adds `summarized_at` to the bot's `SELECT` on `yt_video_summaries`; the downgrade revokes first, then drops, as `42739126aec3` does. Null for every alert, and never cleared: a summary made again finds the mark and is not written in.
 
 - *Why `yt_alerts` alone.* A post has no summary, so Telegram's queue has nothing to record; the queues' method returns nothing there, as `exclude` does.
 - *Why a new column.* `comments_button_at` records another fact; one column for two would make each pass read and write the other's state.
 - *The reader and the exporter.* The reader selects the table whole and takes the column with it. The exporter's grant is a list of its own, which this revision leaves alone.
+- *Why the read is granted by a column.* As `b73148982163` granted the two before it: a row carries the summary's vector and its tokens beside its text, and the bot has no use for them.
 
 Failures as the button's: **put**, **already there** ("message is not modified") and **gone** ("message to edit not found", "message can't be edited") all mark; gone is counted once among the alerts given up, in the counter the button's pass already keeps. Anything else raises, is logged with the alert's id, counted failed, and leaves the alert due for the next pass, holding back no other. At most `BATCH` a pass for a topic, the oldest delivery first.
 
@@ -137,7 +141,7 @@ A digest's part is packed to the 4,096 limit by `digest_parts`; an entry with a 
 
 ## Migration Plan
 
-1. The release carries one revision: a nullable column and a grant. The deploy changes the image and nothing else.
+1. The release carries one revision: a nullable column and two grants. The deploy changes the image and nothing else.
 2. From the bot's first pass after the release, an alert sent on its own whose video's summary is stored later is edited as the summary arrives — the three of the first day at that first pass, then each as it comes.
 3. Read it working: the bot's line counts the summaries written in and says nothing given up for a message that is there; on a real device an alert days old carries «📝» and its text, with its button and its preview.
 4. Rollback is the previous tag. The revision may stay, or go down by the guard's rules.
@@ -155,6 +159,6 @@ Chosen in this design, not by the operator:
 - "Carried none" read from `summarized_at` against `delivered_at`; the one-second window (Decision 3).
 - The text rendered at the delivery's moment, so the age is as sent and a later fold may appear; a render that returns nothing is left due (Decision 4).
 - The edit names no keyboard and no preview options; what would be answered on a real device if either were lost (Decision 5).
-- The name `summary_added_at`; a mark on YouTube's queue alone, never cleared; the bot's line keeping one count of alerts given up; at most ten edits a pass for a topic, the oldest delivery first (Decision 6).
+- The name `summary_added_at`; a mark on YouTube's queue alone, never cleared; the two grants by a column, as the lists they join were kept; the bot's line keeping one count of alerts given up; at most ten edits a pass for a topic, the oldest delivery first (Decision 6).
 - Why a digest is not edited is the design's to explain; that it is not is the operator's decision (Decision 7).
 - The words of the bot's line for the summaries written in.

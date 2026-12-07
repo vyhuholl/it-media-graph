@@ -11,7 +11,7 @@ group, so the bug ships and surfaces the day the alerts are shared.
 """
 
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from aiogram import Bot
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.session.base import BaseSession
 from aiogram.client.telegram import PRODUCTION
 from aiogram.dispatcher.event.bases import UNHANDLED
@@ -889,7 +890,10 @@ class Refusing(OfflineSession):
         timeout: int | None = None,
     ) -> Any:
         kind = type(method).__name__
-        if kind == "EditMessageReplyMarkup" and self.edit is not None:
+        if (
+            kind in {"EditMessageReplyMarkup", "EditMessageText"}
+            and self.edit is not None
+        ):
             self.calls.append(method)
             raise TelegramBadRequest(method, f"Bad Request: {self.edit}")
         if kind == "SendMessage" and self.send:
@@ -912,6 +916,59 @@ async def test_an_edit_puts_a_keyboard_under_a_message() -> None:
     assert edit.reply_markup.inline_keyboard[0][0].callback_data == "yt:5"
 
 
+# What a summary written into an alert's message reads as, to the line
+# before its link.
+TEXT = (
+    "📝 <i>An invented summary.</i>\n\n"
+    "https://www.youtube.com/watch?v=fakeVid0001"
+)
+
+
+def carried(bot: Bot, method: TelegramMethod[Any]) -> set[str]:
+    """The fields a request would carry to Telegram for ``method``: those
+    the session does not leave out as it builds a form. A field left to
+    its default becomes what the Bot's defaults hold — nothing, for a Bot
+    that carries none."""
+    session = AiohttpSession()
+    files: dict[str, Any] = {}
+    return {
+        key
+        for key, value in method.model_dump(warnings=False).items()
+        if session.prepare_value(value, bot=bot, files=files)
+    }
+
+
+async def test_an_edit_rewrites_the_text_of_a_message() -> None:
+    bot = offline_bot()
+    session: OfflineSession = bot.session  # type: ignore[assignment]
+
+    outcome = await BotSender(bot).edit_text(YOUTUBE_EN, 5, TEXT)
+
+    assert outcome is Edit.PUT
+    (edit,) = session.calls
+    assert edit.chat_id == CHAT
+    assert edit.message_id == 5
+    assert edit.text == TEXT
+    # The text alone, and nothing a Bot's defaults would add: no keyboard,
+    # which would replace the one under the message, and no preview
+    # option, which would ask for a new preview or for none.
+    assert carried(bot, edit) == {
+        "chat_id",
+        "message_id",
+        "text",
+        "parse_mode",
+    }
+
+
+def an_edit(sender: BotSender, of: str) -> Awaitable[Edit]:
+    """One of the two edits of a sent alert's message: its keyboard, or
+    its text."""
+    if of == "keyboard":
+        return sender.edit_keyboard(YOUTUBE_EN, 5, KEYBOARD)
+    return sender.edit_text(YOUTUBE_EN, 5, TEXT)
+
+
+@pytest.mark.parametrize("of", ["keyboard", "text"])
 @pytest.mark.parametrize(
     ("description", "outcome"),
     [
@@ -921,24 +978,24 @@ async def test_an_edit_puts_a_keyboard_under_a_message() -> None:
     ],
 )
 async def test_what_telegram_says_of_a_refused_edit(
-    description: str, outcome: Edit
+    of: str, description: str, outcome: Edit
 ) -> None:
-    """A keyboard already on the message is the one asked for; a message
-    the chat no longer holds, or will not edit, is gone."""
+    """A message already as asked — a keyboard the one asked for, a text
+    the one there; or gone, the chat no longer holding it or not letting
+    it be edited. Both edits read the same words."""
     bot = bot_on(Refusing(edit=description))
 
-    assert (
-        await BotSender(bot).edit_keyboard(YOUTUBE_EN, 5, KEYBOARD) is outcome
-    )
+    assert await an_edit(BotSender(bot), of) is outcome
 
 
-async def test_another_refusal_of_an_edit_is_raised() -> None:
+@pytest.mark.parametrize("of", ["keyboard", "text"])
+async def test_another_refusal_of_an_edit_is_raised(of: str) -> None:
     """The pass reads a failure it does not know as a failure, and tries
-    again: better a warning a minute than a button given up in silence."""
+    again: better a warning a minute than an edit given up in silence."""
     bot = bot_on(Refusing(edit="BUTTON_DATA_INVALID"))
 
     with pytest.raises(TelegramBadRequest):
-        await BotSender(bot).edit_keyboard(YOUTUBE_EN, 5, KEYBOARD)
+        await an_edit(BotSender(bot), of)
 
 
 # --- a press on an alert's top-comments button -------------------------

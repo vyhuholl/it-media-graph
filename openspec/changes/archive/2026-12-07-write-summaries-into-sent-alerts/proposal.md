@@ -10,7 +10,7 @@ Since `trim-youtube-alerts-and-add-summaries` a YouTube alert quotes its video's
 - **The rule reaches back.** An alert sent before this change is edited when its video's summary is stored, as a later one is: what counts is the summary's moment against the delivery's, not a release.
 - **Once for an alert.** A summary made again afterwards — the video's track replaced, its English track arriving or another model — is not written in. An edit that fails for any reason but the message being gone is tried again; a message the chat no longer holds is given up.
 - **A digest is not edited.** An alert carried by a digest keeps its entry as it was sent: a digest's part is packed to the message limit and cannot grow by an edit. Neither is an alert without a recorded message.
-- **The bot records the moment.** `yt_alerts` gains `summary_added_at`, and the bot's column-listed right to write on that table gains the column. One revision, a nullable column and a grant, and nothing else.
+- **The bot records the moment, and reads the summary's.** `yt_alerts` gains `summary_added_at`, the bot's column-listed right to write on that table gains the column, and its column-listed right to read `yt_video_summaries` gains `summarized_at` — how it tells an alert that carried a summary from one that did not. One revision, a nullable column and two grants, and nothing else.
 - **Not in this change:** the summaries pass, which stores a summary as before and holds no Telegram credential; anything in a digest, a daily summary, a weekly list or the second wind; Telegram's alerts, a post having no summary.
 
 ## Capabilities
@@ -28,7 +28,7 @@ None.
 ## Impact
 
 - **Code**: the bot's poll gains a pass beside the top-comments button's — `bot/app.py`, `bot/queues.py`, a due statement and a mark in `db/yt_alerts.py`, `Sender.edit_text` and its Bot API call in `bot/handlers.py`. The renderers, the summaries pass and the collectors are untouched: the message is drawn by the code that draws an alert.
-- **Schema**: one revision — a nullable `summary_added_at` on `yt_alerts`, and the bot's `UPDATE` on that table gains the column. The downgrade revokes and drops.
+- **Schema**: one revision — a nullable `summary_added_at` on `yt_alerts`, the bot's `UPDATE` on that table gaining the column, and its `SELECT` on `yt_video_summaries` gaining `summarized_at`. The downgrade revokes both and drops.
 - **The restore**: `neutralise.sql` and `readback.sql` change in nothing: a copy's alerts hold no message ids, so none of them is due an edit.
 - **Deploy**: the image and nothing else — no setting, role input, secret, outbound label or workload. A rollback is the previous tag.
 - **Depends on** `trim-youtube-alerts-and-add-summaries` (`4345a79`, the summary quoted at sending) and `put-top-comments-button-under-alerts` (`c736108`, the edit of a message's keyboard): this change's revision follows theirs, so it is released with or after v1.1.8, which carries both.

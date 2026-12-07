@@ -3070,6 +3070,12 @@ class YtAlert(Base):
     comments_button_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # When a summary of the video was written into the message that
+    # carried the alert — or that was given up, the chat no longer holding
+    # the message. YouTube's alone: a post has no summary.
+    summary_added_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     last_error: Mapped[str | None] = mapped_column(Text)
     folded_into: Mapped[int | None] = mapped_column(

@@ -637,11 +637,9 @@ async def test_an_alert_carries_the_summary_stored_while_it_waited(
     assert message == WITH_SUMMARY
 
 
-async def test_no_summary_gives_the_alert_alone_and_nothing_follows(
+async def test_a_video_with_no_summary_gives_the_alert_alone(
     database: Database,
 ) -> None:
-    """A video with no summary gives the alert alone — and one stored
-    after the alert was sent is answered by nothing."""
     async with database.session() as session:
         channel = await seed_channel(
             session, 1, lang=YtLang.EN, fetched_at=NOW
@@ -652,13 +650,6 @@ async def test_no_summary_gives_the_alert_alone_and_nothing_follows(
     await deliver(database, sender)
 
     assert [message for message, _ in sender.messages] == [ALONE]
-
-    await store_track(database, fake_video(1))
-    await written(database, fake_video(1), text=SUMMARY)
-
-    await deliver(database, sender)
-
-    assert len(sender.messages) == 1
 
 
 async def test_an_english_summary_reaches_the_russian_topic(
@@ -825,10 +816,12 @@ async def test_an_alert_row_holds_nothing_youtube_said(
         "attempts",
         "last_error",
         "folded_into",
-        # The bot's: the message that carried the alert, and when the
-        # top-comments button was put under it — an id and a moment.
+        # The bot's: the message that carried the alert, when the
+        # top-comments button was put under it and when a summary of the
+        # video was written into it — an id and two moments.
         "message_id",
         "comments_button_at",
+        "summary_added_at",
     }
 
 

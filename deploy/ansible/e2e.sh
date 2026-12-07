@@ -1256,6 +1256,63 @@ until_true 120 'a second press did not send the top comments again: the button d
 ok "the top-comments button is put under an alert's own message by an edit and nothing else, a press sends the top comments under it as a reply, and the button stays"
 psql_in "$namespace" "DELETE FROM tg_raw_messages WHERE channel_id = 9900000003; DELETE FROM tg_channels WHERE tg_id = 9900000003" >/dev/null
 
+# --- a summary written into an alert sent without one ----------------------------------
+
+say 'a summary stored after an alert went is written into the message that carried it on its own'
+# Two videos of a seed channel of the suite's own, a summary of each stored a day after their
+# alerts went two days ago: the first sent on its own by a message the bot remembers, the second
+# carried by a digest, whose message it remembers too. Seeded with the bot stopped, so that its
+# first pass sees the rows.
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
+kubectl -n "$namespace" wait --for=delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO yt_channels (channel_id, status, kind, lang, discovered_via)
+	VALUES ('UCfakeSeedSummary0000000', 'seed', 'personal', 'en', 'manual');
+	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
+	SELECT video, jsonb_build_object('snippet', jsonb_build_object('channelId', 'UCfakeSeedSummary0000000',
+	         'title', 'A synthetic video for the suite, ' || video,
+	         'publishedAt', to_char((now() - interval '2 days 4 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))),
+	       now(), now(), 'count'
+	FROM (VALUES ('e2eSummary1'), ('e2eSummary2')) v(video);
+	INSERT INTO yt_raw_video_stats (video_id, observed_at, views, likes, comments)
+	SELECT video_id, date_trunc('second', now() - interval '2 days'), 1000, 10, 1
+	FROM yt_raw_videos WHERE video_id LIKE 'e2eSummary%';
+	INSERT INTO yt_alerts (kind, video_id, scored_at, band, value, raised_at, delivered_at, delivery, route, message_id)
+	VALUES ('views_spike', 'e2eSummary1', date_trunc('second', now() - interval '2 days'), 1, 5.0,
+	        now() - interval '2 days', now() - interval '2 days', 'direct', 'en', 700101),
+	       ('views_spike', 'e2eSummary2', date_trunc('second', now() - interval '2 days'), 1, 5.0,
+	        now() - interval '2 days', now() - interval '2 days', 'digest', 'en', 700102);
+	INSERT INTO yt_raw_subtitles (video_id, lang, language, kind, lines, fetched_at)
+	SELECT video, 'en', 'en', 'asr', jsonb_build_array(jsonb_build_object('start', 0, 'duration', 1000, 'text', 'an invented line')),
+	       now() - interval '2 days'
+	FROM (VALUES ('e2eSummary1'), ('e2eSummary2')) v(video);
+	INSERT INTO yt_video_summaries (video_id, lang, track_read_at, summarizer_key, text, input_tokens, output_tokens, summarized_at)
+	VALUES ('e2eSummary1', 'en', now() - interval '2 days', 'e2e-synthetic', 'An invented summary, number one.', 1, 1, now() - interval '1 day'),
+	       ('e2eSummary2', 'en', now() - interval '2 days', 'e2e-synthetic', 'An invented summary, number two.', 1, 1, now() - interval '1 day')" >/dev/null
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
+summary_written_in() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText"
+		and .fields.chat_id == "-100000003" and .fields.message_id == "700101"
+		and (.fields.text | contains("📝 <i>An invented summary, number one.</i>"))
+		and (.fields.text | contains("https://www.youtube.com/watch?v=e2eSummary1")))] | length == 1' >/dev/null
+}
+until_true 120 'the summary was not written into the message that carried the alert on its own' summary_written_in
+# Into that one message, by an edit that names the text alone — no keyboard, no preview options —
+# and by no message: the digest's message is left as it was, and the alert alone is marked.
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText")] | length')" = 1 ] ||
+	fail "summaries were written into other messages than the alert's own: $(telegram_calls | jq -c -s '[.[] | select(.method == "editMessageText") | {chat: .fields.chat_id, message: .fields.message_id}]')"
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText") | .fields | keys] | all(. == ["chat_id", "message_id", "parse_mode", "text"])')" = true ] ||
+	fail "an edit names more than the text: $(telegram_calls | jq -c -s '[.[] | select(.method == "editMessageText") | .fields | keys]')"
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | contains("An invented summary")))] | length')" = 0 ] ||
+	fail 'the summary was sent as a message'
+[ "$(read_rows "SELECT count(*) FROM yt_alerts WHERE video_id = 'e2eSummary1' AND summary_added_at IS NOT NULL AND message_id = 700101")" = 1 ] ||
+	fail 'the alert whose message got its summary is not marked, or lost the id of that message'
+[ "$(read_rows "SELECT count(*) FROM yt_alerts WHERE video_id = 'e2eSummary2' AND summary_added_at IS NOT NULL")" = 0 ] ||
+	fail 'a summary was written into a digest'
+ok "a summary stored after an alert went is written into the message that carried it on its own, by an edit naming the text alone — and into no digest, and by no message"
+
 kubectl -n "$namespace" set env deployment/itgraph-bot ALERT_QUIET_FROM_HOUR- ALERT_QUIET_TO_HOUR- \
 	YOUTUBE_ALERT_QUIET_FROM_HOUR- YOUTUBE_ALERT_QUIET_TO_HOUR- YOUTUBE_ALERT_DIGEST_HOUR- ALERT_POLL_SECONDS- >/dev/null
 telegram_control reset

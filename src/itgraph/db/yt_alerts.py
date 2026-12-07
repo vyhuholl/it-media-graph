@@ -12,6 +12,11 @@ Raising is the scoring pass's: a head and its folds written in one
 transaction, each naming the reading its score came from. Nothing here
 copies what YouTube said onto an alert: the evidence is read from where it
 is stored, at the moment of sending, and so is the video's summary.
+
+A summary is almost never stored by then. Which alerts sent on their own
+are due to have one written into their message afterwards — and the
+record that it was — is read here too: timing and delivery, as everything
+else.
 """
 
 from collections.abc import Iterable, Sequence
@@ -44,6 +49,7 @@ from itgraph.scoring.fold import Head, Placed
 from itgraph.scoring.score import Spike
 
 __all__ = [
+    "DueSummary",
     "YtEvidence",
     "YtPendingAlert",
     "YtRouteCounts",
@@ -56,12 +62,14 @@ __all__ = [
     "hold",
     "mark_delivered",
     "mark_failed",
+    "mark_summary_added",
     "open_yt_heads",
     "outstanding",
     "raise_yt_spikes",
     "raised_yt_spikes",
     "route_counts",
     "settle_folds",
+    "summaries_due",
     "summary_text",
     "video_evidence",
     "yt_alert_evidence",
@@ -86,6 +94,17 @@ class YtPendingAlert:
     expected: float | None
     raised_at: datetime
     attempts: int
+
+
+@dataclass(frozen=True, slots=True)
+class DueSummary(YtPendingAlert):
+    """An alert sent on its own without a summary, due to have one written
+    into the message that carried it: the alert as its message is rendered
+    — as ``YtPendingAlert`` — that message, and the moment the alert was
+    delivered, which the message is rendered at again."""
+
+    message_id: int
+    delivered_at: datetime
 
 
 def _pending(alert: YtAlert) -> YtPendingAlert:
@@ -266,6 +285,60 @@ async def delivered_between(
         .order_by(YtAlert.delivered_at, YtAlert.id)
     )
     return [_pending(alert) for alert in rows.scalars()]
+
+
+async def summaries_due(
+    session: AsyncSession, route: YtAlertRoute, *, limit: int
+) -> list[DueSummary]:
+    """The alerts of one route due a summary written into the message that
+    carried them.
+
+    Sent on its own with its message kept, so never a fold, a digest's
+    line or one sent before messages were recorded; unmarked, so never one
+    already edited or given up. Due where a summary of the video was stored
+    after the alert was delivered: one stored before was in the message
+    when it went. The delivery that has waited longest comes first.
+    """
+    rows = await session.execute(
+        select(
+            YtAlert.id,
+            YtAlert.kind,
+            YtAlert.video_id,
+            YtAlert.scored_at,
+            YtAlert.band,
+            YtAlert.value,
+            YtAlert.expected,
+            YtAlert.raised_at,
+            YtAlert.attempts,
+            YtAlert.message_id,
+            YtAlert.delivered_at,
+        )
+        .join(YtVideoSummary, YtVideoSummary.video_id == YtAlert.video_id)
+        .where(
+            YtAlert.route == route,
+            YtAlert.delivery == YtAlertDelivery.DIRECT,
+            YtAlert.message_id.is_not(None),
+            YtAlert.summary_added_at.is_(None),
+            YtVideoSummary.summarized_at > YtAlert.delivered_at,
+        )
+        .order_by(YtAlert.delivered_at, YtAlert.id)
+        .limit(limit)
+    )
+    return [DueSummary(*row) for row in rows]
+
+
+async def mark_summary_added(
+    session: AsyncSession, alert_id: int, *, at: datetime
+) -> None:
+    """Write on the alert the moment a summary of its video was written
+    into the message that carried it — or that was given up, the chat no
+    longer holding the message. Never cleared: an alert's message is
+    edited for a summary once."""
+    await session.execute(
+        update(YtAlert)
+        .where(YtAlert.id == alert_id)
+        .values(summary_added_at=at)
+    )
 
 
 async def settle_folds(session: AsyncSession, *, at: datetime) -> int:

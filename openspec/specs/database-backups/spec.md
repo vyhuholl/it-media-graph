@@ -254,13 +254,13 @@ After a restore, the copy SHALL cause no message outside the environment's own c
 
 ### Requirement: A Restored Copy Clears Alert Message Ids And Open Decisions
 
-Before the bot starts after a restore, every recorded id of a message that carried an alert SHALL be cleared so no button is put under a message of another chat, and every rising offer decision of either platform not yet applied SHALL be closed unapplied. The restore's read-back SHALL fail if any remains.
+Before the bot starts after a restore, every recorded id of a message that carried an alert SHALL be cleared so no button is put under a message of another chat and no summary is written into one, and every rising offer decision of either platform not yet applied SHALL be closed unapplied. The restore's read-back SHALL fail if any remains.
 
 #### Scenario: A recorded message id in the dump
 
 - **GIVEN** a dump holding alerts with the ids of the messages that carried them
 - **WHEN** the restore finishes and the bot starts
-- **THEN** no top-comments button is put under a message for them
+- **THEN** no top-comments button is put under a message for them, and no summary is written into one
 - **AND** the read-back fails while such an id remains
 
 #### Scenario: A decision not yet applied in the dump
