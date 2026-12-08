@@ -155,7 +155,7 @@ uv run itgraph tg metadata --limit 50           # --delay (4.0s), --refresh
 uv run itgraph tg channels --backfill           # inspect cursor state
 ```
 
-- **Immutable raw layer & privacy:** `tg_raw_messages` stores raw payloads once, except `without_people` in `tg/payload.py` strips user accounts, user-ID mentions, and author signatures before insert. Media is never downloaded.
+- **Immutable raw layer & privacy:** `tg_raw_messages` stores raw payloads once, except `without_people` in `tg/payload.py` strips user accounts, user-ID mentions, and author signatures before insert. Media is never downloaded. Every JSON value, here and in every other table, is written through `dump` in `db/payload.py`, which drops the NUL character PostgreSQL cannot hold.
 - **`--max-messages`:** permanent per-channel ceiling (counting already-stored rows) so noisy news aggregators do not dominate the corpus (`watch` forward polling is uncapped).
 - **`metadata` is separate:** `channels.getFullChannel` (channel description + linked discussion chat) spends daily quota, whereas `messages.getHistory` is burst-limited. Metadata stays fresh for `channel_metadata_max_age_days` (30).
 - **Session cache & flood handling:** `backfill` and `metadata` read `access_hash` strictly from `itgraph.session` (`skipped` if missing, never resolving usernames). Short `FloodWaitError`s sleep; waits past `flood_abort_threshold` (1800s) commit progress, print the resume timestamp, and exit 1. Every wait ≥ `flood_sleep_threshold` (60s) logs to `tg_flood_events` with its `command` to verify quota isolation.

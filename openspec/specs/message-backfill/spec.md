@@ -34,11 +34,11 @@ The system SHALL fetch history only from channels that were reviewed and accepte
 
 ### Requirement: Raw Message Storage
 
-The system SHALL store every fetched message as its payload as received, keyed by channel and message id, but for what names a person, which is removed before the payload is written (personal-data, "What Names A Person"). It MUST NOT derive anything from it while collecting.
+The system SHALL store every fetched message as its payload as received, keyed by channel and message id, but for what names a person, which is removed before the payload is written (personal-data, "What Names A Person"), and the NUL character, which PostgreSQL cannot hold. It MUST NOT derive anything from it while collecting.
 
 #### Scenario: A message is stored verbatim
 - **WHEN** a message is fetched
-- **THEN** its complete payload is stored as received, but for what names a person
+- **THEN** its complete payload is stored as received, but for what names a person and the NUL character
 - **AND** the channel id, message id and a fetch timestamp are stored alongside it
 
 #### Scenario: Re-fetching does not duplicate
@@ -55,7 +55,7 @@ The system SHALL store every fetched message as its payload as received, keyed b
 - **GIVEN** a fetched message whose latest commenters and paid reactors include users
 - **WHEN** it is stored
 - **THEN** the stored payload names none of them
-- **AND** every other field is stored as received
+- **AND** every other field is stored as received, but for the NUL character
 
 ### Requirement: Resumable Progress
 
@@ -197,7 +197,7 @@ The system SHALL record per-channel failures and continue the run.
 
 ### Requirement: Channel Metadata Pass
 
-The system SHALL fetch extended information for an in-scope channel when what it holds is absent or stale, store the payload as received but for what names a person (personal-data, "What Names A Person"), and use it to resolve discussion chats. This pass SHALL be independent of the history walk: it is requested on its own, bounded on its own, and a rate limit that stops it MUST NOT stop a history walk. A history walk MUST NOT trigger it.
+The system SHALL fetch extended information for an in-scope channel when what it holds is absent or stale, store the payload as received but for what names a person (personal-data, "What Names A Person") and the NUL character, and use it to resolve discussion chats. This pass SHALL be independent of the history walk: it is requested on its own, bounded on its own, and a rate limit that stops it MUST NOT stop a history walk. A history walk MUST NOT trigger it.
 
 #### Scenario: The history walk never fetches extended information
 

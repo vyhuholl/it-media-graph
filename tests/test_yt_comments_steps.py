@@ -379,6 +379,47 @@ async def test_the_refresh_ends_with_the_comments(database: Database) -> None:
     ]
 
 
+async def test_a_comment_holding_a_nul_character_is_stored_without_it(
+    database: Database,
+) -> None:
+    # As a night's refresh met one on 2026-12-08 — the text here is invented.
+    # PostgreSQL cannot hold the character: the statement that carried the
+    # thread failed as a whole, and the run ended on it.
+    video = await seed_video(database, published=days_ago(9))
+    fake = FakeYouTube(
+        comment_threads={
+            video: {
+                "items": [
+                    {
+                        "id": "fakethread0001",
+                        "snippet": {
+                            "topLevelComment": {
+                                "snippet": {
+                                    "textDisplay": "fake\u0000comment"
+                                },
+                            },
+                        },
+                    }
+                ],
+                "pageInfo": {"totalResults": 1},
+            }
+        }
+    )
+    await run_recorded(database, fake)
+
+    assert await last_run(database) == ("complete", 1, 1, 0)
+    async with database.session() as session:
+        kept = (
+            await session.execute(
+                select(YtRawCommentThread.payload).where(
+                    YtRawCommentThread.video_id == video
+                )
+            )
+        ).scalar_one()
+    text = kept["snippet"]["topLevelComment"]["snippet"]["textDisplay"]
+    assert text == "fakecomment"
+
+
 async def test_the_ceiling_stops_the_step_and_leaves_the_rest(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

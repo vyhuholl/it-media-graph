@@ -7,7 +7,7 @@ What names a person in the payloads Telegram returns, and that the system keeps 
 
 ### Requirement: What Names A Person
 
-A value names a person when it is a user's account, a mention of a user by id, an entry that identifies a user through its peer, a name signed under a post or carried by a forward, or a list of user ids. Removing it SHALL make it null where it is a field and drop it where it is an item of a list. A channel, a bot, a post's text and counters, a linked page's content and a contact the channel posted SHALL stay as received.
+A value names a person when it is a user's account, a mention of a user by id, an entry that identifies a user through its peer, a name signed under a post or carried by a forward, or a list of user ids. Removing it SHALL make it null where it is a field and drop it where it is an item of a list. A channel, a bot, a post's text and counters, a linked page's content and a contact the channel posted SHALL stay as received, but for the NUL character, which PostgreSQL cannot hold.
 
 #### Scenario: A post's latest commenters
 

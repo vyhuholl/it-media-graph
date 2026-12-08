@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from itgraph.config import settings
+from itgraph.db.payload import dump
 
 __all__ = ["Database"]
 
@@ -21,11 +22,14 @@ class Database:
     The caller (a CLI command, a worker, a test fixture) creates one and
     disposes it when done — there is no module-level engine to leak
     connections across event loops.
+
+    The engine writes every JSON value through ``dump``: a payload with a
+    NUL character in it would fail as a whole on its way to PostgreSQL.
     """
 
     def __init__(self, url: str | None = None, *, echo: bool = False) -> None:
         self._engine: AsyncEngine = create_async_engine(
-            url or str(settings.database_url), echo=echo
+            url or str(settings.database_url), echo=echo, json_serializer=dump
         )
         self._session_factory = async_sessionmaker(
             self._engine, expire_on_commit=False
