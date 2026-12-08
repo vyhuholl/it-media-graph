@@ -30,9 +30,9 @@
 
 ## 7. Operator steps
 
-- [ ] 7.1 **(operator)** A release tag, with the fix that drops a NUL character from a stored payload; the pin moved and deployed in the test environment first, then in production.
-- [ ] 7.2 **(operator)** In the test environment, once: a run interrupted at its wait and started again proceeds at once, and its report says how many schedules it put back.
-- [ ] 7.3 **(operator)** The first weeks' reports: whether a takeover met a run that was alive.
+- [x] 7.1 **(operator)** A release tag, with the fix that drops a NUL character from a stored payload; the pin moved and deployed in the test environment first, then in production.
+- [x] 7.2 **(operator)** In the test environment, once: a run interrupted at its wait and started again proceeds at once, and its report says how many schedules it put back.
+- [x] 7.3 **(operator)** The first weeks' reports: whether a takeover met a run that was alive.
 
 ## Workflow follow-up
 
