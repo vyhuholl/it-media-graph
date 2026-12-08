@@ -6,13 +6,27 @@ whole run takes the longest of anything here.
 """
 
 import json
+import os
 import re
+import shlex
+import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 import yaml
-from roleharness import ANSIBLE_DIR, INPUTS, Run, rule, run_role
+from roleharness import (
+    ANSIBLE_DIR,
+    FAKE_KUBECTL,
+    HOLDER,
+    INPUTS,
+    Run,
+    load_holder,
+    rule,
+    run_role,
+)
 
 HEAD = "b7d2e4f19a30"
 OLD = "a89cb273f885"
@@ -445,44 +459,214 @@ def test_a_check_on_a_new_namespace_says_what_it_leaves_out(
     assert len(run.called("diff")) == 1
 
 
-def lock_rules(
-    age_seconds: int, then_free: bool = False
-) -> list[dict[str, Any]]:
+# How a lock names whoever holds it where no run can be looked up.
+OLDER_RELEASE = "itgraph"
+ANOTHER_MACHINE = "elsewhere/1/1"
+HELD_BY = ["a run that is going", "an older release", "another machine"]
+CONFLICT = (
+    'Error from server (Conflict): error when replacing "Lease": Operation cannot '
+    'fulfilled on leases.coordination.k8s.io "itgraph-deploy": the object has been '
+    "modified; please apply your changes to the latest version and try again"
+)
+NOT_FOUND = (
+    'Error from server (NotFound): error when replacing "Lease": '
+    'leases.coordination.k8s.io "itgraph-deploy" not found'
+)
+# A helper that answers `me` with more than a Lease allows for a name.
+TOO_LONG = (
+    f"{shlex.quote(sys.executable)} -c {shlex.quote('print("x" * 200)')}"
+)
+
+# A stub put in front of the stand-in `kubectl`: it passes every call on, and
+# at the call that takes the lock writes what the helper says of the name in
+# it — this machine's, a playbook's, and going — while the run is still going.
+VERDICT = """\
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import yaml
+
+verdict, helper, stand_in, *words = sys.argv[1:]
+given = sys.stdin.read()
+if words[:1] == ["create"]:
+    holder = types.ModuleType("holder")
+    exec(Path(helper).read_text(), holder.__dict__)
+    identity = yaml.safe_load(given)["spec"]["holderIdentity"]
+    machine, pid, _ = identity.split("/")
+    found = holder.read(int(pid))
+    Path(verdict).write_text(
+        json.dumps(
+            [
+                machine == holder.machine(),
+                holder.is_run(found.arguments),
+                holder.alive(identity) == "alive",
+            ]
+        )
+    )
+said = subprocess.run(
+    [sys.executable, stand_in, *words], input=given, text=True, capture_output=True
+)
+sys.stdout.write(said.stdout)
+sys.stderr.write(said.stderr)
+raise SystemExit(said.returncode)
+"""
+
+
+def holder() -> ModuleType:
+    """The helper as a module, to name a process the way it does."""
+    return load_holder()
+
+
+def who_holds_it(held_by: str) -> str:
+    if held_by == "a run that is going":
+        helper = holder()
+        pid = os.getpid()
+        return f"{helper.machine()}/{pid}/{helper.read(pid).started}"
+    return {
+        "an older release": OLDER_RELEASE,
+        "another machine": ANOTHER_MACHINE,
+    }[held_by]
+
+
+def a_run_that_ended() -> str:
+    """The name of a run that has ended: a process started for this, and gone."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return f"{holder().machine()}/{child.pid}/0"
+
+
+def lease_as(held_by: str, age_seconds: int) -> str:
+    """The lock as the cluster returns it, taken by `held_by` so many seconds
+    before the frozen moment."""
     from datetime import UTC, datetime, timedelta
 
-    now = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
-    taken = now - timedelta(seconds=age_seconds)
+    taken = datetime(2026, 11, 6, 12, 0, tzinfo=UTC) - timedelta(
+        seconds=age_seconds
+    )
+    return json.dumps(
+        {
+            "apiVersion": "coordination.k8s.io/v1",
+            "kind": "Lease",
+            "metadata": {
+                "name": "itgraph-deploy",
+                "namespace": "itgraph",
+                "resourceVersion": "76543",
+            },
+            "spec": {
+                "holderIdentity": held_by,
+                "leaseDurationSeconds": 7200,
+                "acquireTime": taken.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            },
+        }
+    )
+
+
+def lock_rules(*readings: str) -> list[dict[str, Any]]:
+    """What the cluster says of the lock at each reading, the last of them from
+    then on. No lock at all is an empty reading."""
     return [
-        rule(
-            "get lease",
-            taken.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            times=1 if then_free else None,
-        ),
-        rule("get lease", ""),
+        *(rule("get lease", reading, times=1) for reading in readings[:-1]),
+        rule("get lease", readings[-1]),
     ]
 
 
+FREE = ""
 FROZEN = {"__itgraph_lock_now": "2026-11-06T12:00:00.000000Z"}
 # The same moment, as the lock's: a run that has just taken it.
 LOCKED = {**FROZEN, "__itgraph_locked_at": FROZEN["__itgraph_lock_now"]}
 
 
-def test_a_lock_two_hours_old_is_taken_over(tmp_path: Path) -> None:
-    run = run_role(tmp_path, "lock", rules=lock_rules(7200), extra=FROZEN)
-
-    assert not run.failed, run.output
-    assert len(run.called("delete", "lease")) == 1
-    assert len(run.called("create")) == 1
-
-
-def test_a_lock_a_second_younger_is_waited_for(tmp_path: Path) -> None:
+def test_the_lock_names_the_run_that_took_it_while_it_is_taking_it(
+    tmp_path: Path,
+) -> None:
+    # Read as the lock is taken, by a stub put in front of the stand-in: the
+    # name is of this machine, of a process that is going, and of the playbook.
+    verdict, stub = tmp_path / "verdict", tmp_path / "kubectl.py"
+    stub.write_text(VERDICT)
     run = run_role(
-        tmp_path, "lock", rules=lock_rules(7199, then_free=True), extra=FROZEN
+        tmp_path,
+        "lock",
+        rules=lock_rules(FREE),
+        extra={
+            "itgraph_kubectl": [
+                sys.executable,
+                str(stub),
+                str(verdict),
+                str(HOLDER),
+                str(FAKE_KUBECTL),
+            ]
+        },
     )
 
     assert not run.failed, run.output
-    # Read twice, and nothing of the other run's removed.
+    assert json.loads(verdict.read_text()) == [True, True, True]
+    [created] = run.called("create")
+    identity = yaml.safe_load(created["stdin"])["spec"]["holderIdentity"]
+
+    # The run has ended with its answer, its process with it, as the helper says.
+    assert holder().alive(identity) == "dead"
+
+
+def test_the_lock_a_run_that_ended_left_is_taken_over_at_its_first_reading(
+    tmp_path: Path,
+) -> None:
+    ended = a_run_that_ended()
+    run = run_role(
+        tmp_path, "lock", rules=lock_rules(lease_as(ended, 60)), extra=FROZEN
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("get", "lease")) == 1
+    assert run.called("delete", "lease") == []
+    assert run.called("create") == []
+    [replaced] = run.called("replace")
+    lease = yaml.safe_load(replaced["stdin"])
+    assert lease["metadata"]["resourceVersion"] == "76543"
+    assert lease["spec"]["acquireTime"] == FROZEN["__itgraph_lock_now"]
+    # Taken in this run's own name, and not the ended one's.
+    assert lease["spec"]["holderIdentity"] != ended
+    assert lease["spec"]["holderIdentity"].split("/")[0] == holder().machine()
+
+
+@pytest.mark.parametrize("held_by", HELD_BY)
+def test_a_lock_two_hours_old_is_taken_over_whatever_holds_it(
+    tmp_path: Path, held_by: str
+) -> None:
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(lease_as(who_holds_it(held_by), 7200)),
+        extra=FROZEN,
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("get", "lease")) == 1
+    [replaced] = run.called("replace")
+    assert yaml.safe_load(replaced["stdin"])["metadata"][
+        "resourceVersion"
+    ] == ("76543")
+    assert run.called("delete", "lease") == []
+    assert run.called("create") == []
+
+
+@pytest.mark.parametrize("held_by", HELD_BY)
+def test_a_lock_a_second_short_of_two_hours_is_waited_for(
+    tmp_path: Path, held_by: str
+) -> None:
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(lease_as(who_holds_it(held_by), 7199), FREE),
+        extra=FROZEN,
+    )
+
+    assert not run.failed, run.output
+    # Read twice, and nothing of the other run's taken or removed.
     assert len(run.called("get", "lease")) == 2
+    assert run.called("replace") == []
     assert run.called("delete", "lease") == []
     assert len(run.called("create")) == 1
 
@@ -495,12 +679,33 @@ def test_a_lock_outliving_an_hour_given_as_text_is_taken_over(
     run = run_role(
         tmp_path,
         "lock",
-        rules=lock_rules(3630),
+        rules=lock_rules(lease_as(ANOTHER_MACHINE, 3630)),
         extra={**FROZEN, "__itgraph_jobs_wait": "20"},
     )
 
     assert not run.failed, run.output
-    assert len(run.called("delete", "lease")) == 1
+    assert len(run.called("replace")) == 1
+
+
+def test_a_poll_given_as_text_is_waited_by(tmp_path: Path) -> None:
+    # The e2e gives both as text on the command line; a wait counts by the poll.
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(
+            lease_as(who_holds_it("a run that is going"), 60), FREE
+        ),
+        extra={
+            **FROZEN,
+            "__itgraph_jobs_wait": "20",
+            "__itgraph_lock_poll": "0",
+        },
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("get", "lease")) == 2
+    assert run.called("replace") == []
+    assert len(run.called("create")) == 1
 
 
 def test_losing_the_race_for_the_lock_changes_nothing_else(
@@ -510,13 +715,88 @@ def test_losing_the_race_for_the_lock_changes_nothing_else(
         tmp_path,
         "lock",
         rules=[
-            rule("get lease", ""),
+            rule("get lease", FREE),
             rule("^create ", rc=1, stderr="already exists"),
         ],
     )
 
     assert run.failed
     assert [call for call in run.changing() if "create" not in call] == []
+
+
+def test_losing_the_race_for_a_takeover_changes_nothing_else(
+    tmp_path: Path,
+) -> None:
+    # Another waiter replaced the lock first: what was read is no longer there.
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=[
+            rule("get lease", lease_as(a_run_that_ended(), 60)),
+            rule(" replace -f -", rc=1, stderr=CONFLICT),
+        ],
+        extra=FROZEN,
+    )
+
+    assert run.failed
+    assert "Conflict" in run.output
+    assert len(run.called("replace")) == 1
+    assert [call for call in run.changing() if "replace" not in call] == []
+
+
+def test_a_lock_gone_before_its_takeover_is_created(tmp_path: Path) -> None:
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=[
+            rule("get lease", lease_as(a_run_that_ended(), 60)),
+            rule(" replace -f -", rc=1, stderr=NOT_FOUND),
+        ],
+        extra=FROZEN,
+    )
+
+    assert not run.failed, run.output
+    assert len(run.called("replace")) == 1
+    [created] = run.called("create")
+    # Created fresh: no version of what was read goes with it.
+    assert (
+        "resourceVersion" not in yaml.safe_load(created["stdin"])["metadata"]
+    )
+
+
+@pytest.mark.parametrize("helper_says", ["nothing", "a name too long"])
+def test_where_no_run_can_be_named_the_lock_names_the_project(
+    tmp_path: Path, helper_says: str
+) -> None:
+    # Such a lock goes by its age, as one left by a release that named none.
+    asking = {"nothing": "true", "a name too long": TOO_LONG}[helper_says]
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(FREE),
+        extra={"__itgraph_holder_help": asking},
+    )
+
+    assert not run.failed, run.output
+    [created] = run.called("create")
+    assert (
+        yaml.safe_load(created["stdin"])["spec"]["holderIdentity"] == "itgraph"
+    )
+
+
+def test_the_helper_failing_to_run_fails_the_run_at_the_lock(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "lock",
+        rules=lock_rules(FREE),
+        extra={"__itgraph_holder_help": "false"},
+    )
+
+    assert run.failed
+    assert "returned 1" in run.output
+    assert run.calls == []
 
 
 def role_extra(key: str = "bot") -> dict[str, Any]:
@@ -709,6 +989,34 @@ SCHEDULES = {
         },
     ]
 }
+MARK = "itgraph/suspended-by-run"
+# What a run writes to suspend a schedule, and to put it back: the flag and
+# the mark of who set it, in one patch.
+SUSPENDING = (
+    '{"spec": {"suspend": true}, "metadata": {"annotations": '
+    '{"itgraph/suspended-by-run": "true"}}}'
+)
+PUTTING_BACK = (
+    '{"spec": {"suspend": false}, "metadata": {"annotations": '
+    '{"itgraph/suspended-by-run": null}}}'
+)
+
+
+def cronjobs(*items: tuple[str, bool, bool]) -> dict[str, Any]:
+    """The namespace's schedules as the role reads them: each by its name, by
+    whether it is suspended, and by whether a run marked it so."""
+    return {
+        "items": [
+            {
+                "metadata": {
+                    "name": name,
+                    "annotations": {MARK: "true"} if marked else {},
+                },
+                "spec": {"suspend": suspended},
+            }
+            for name, suspended, marked in items
+        ]
+    }
 
 
 def job_line(
@@ -747,6 +1055,8 @@ def test_writers_stop_and_a_suspended_schedule_is_left_alone(
         "itgraph-detect",
         "itgraph-backup",
     }
+    # Each in one patch: the flag, and the mark of a run having set it.
+    assert {args[args.index("-p") + 1] for args in patched} == {SUSPENDING}
     # Marked before it is stopped, and only what exists.
     [marked] = run.called("annotate")
     assert "itgraph-watch" in marked["args"]
@@ -886,23 +1196,69 @@ def test_a_job_still_running_past_its_deadline_stops_it_naming_it(
     assert run.called("scale") == []
 
 
-def test_the_schedules_go_back_as_they_were_found(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("suspended_here", "left", "put_back"),
+    [
+        (
+            ["itgraph-detect", "itgraph-backup"],
+            [],
+            ["itgraph-backup", "itgraph-detect"],
+        ),
+        ([], ["itgraph-yt-refresh"], ["itgraph-yt-refresh"]),
+        (
+            ["itgraph-detect"],
+            ["itgraph-yt-refresh"],
+            ["itgraph-detect", "itgraph-yt-refresh"],
+        ),
+        # A run that suspended nothing and found nothing left touches nothing.
+        ([], [], []),
+    ],
+)
+def test_the_schedules_go_back_and_no_other(
+    tmp_path: Path,
+    suspended_here: list[str],
+    left: list[str],
+    put_back: list[str],
+) -> None:
     run = run_role(
         tmp_path,
         "resume",
         extra={
-            "__itgraph_all_schedules": [
-                "itgraph-detect",
-                "itgraph-tg-baselines",
-            ],
-            "__itgraph_suspended_before": ["itgraph-tg-baselines"],
+            "__itgraph_suspending": suspended_here,
+            "__itgraph_left_suspended": left,
         },
     )
 
     assert not run.failed, run.output
-    [patched] = run.called("patch")
-    assert "itgraph-detect" in patched["args"]
-    assert '{"spec": {"suspend": false}}' in patched["args"]
+    patched = [call["args"] for call in run.called("patch")]
+    assert (
+        sorted(args[args.index("cronjob") + 1] for args in patched) == put_back
+    )
+    assert all(PUTTING_BACK in args for args in patched)
+
+
+def test_a_schedule_a_run_left_suspended_is_not_suspended_again(
+    tmp_path: Path,
+) -> None:
+    # A run that did not finish left the baselines suspended; the weekly one
+    # an operator suspended. Neither is this run's to suspend.
+    left = cronjobs(
+        ("itgraph-detect", False, False),
+        ("itgraph-tg-baselines", True, True),
+        ("itgraph-tg-weekly", True, False),
+    )
+    run = run_role(
+        tmp_path,
+        "quiesce",
+        rules=[rule("get cronjobs", json.dumps(left)), *stopping_rules()[1:]],
+        extra=LOCKED,
+    )
+
+    assert not run.failed, run.output
+    patched = [call["args"] for call in run.called("patch")]
+    assert [args[args.index("cronjob") + 1] for args in patched] == [
+        "itgraph-detect"
+    ]
 
 
 def test_a_schedule_since_deleted_is_no_failure(tmp_path: Path) -> None:
@@ -910,10 +1266,7 @@ def test_a_schedule_since_deleted_is_no_failure(tmp_path: Path) -> None:
         tmp_path,
         "resume",
         rules=[rule("patch cronjob", rc=1, stderr="NotFound")],
-        extra={
-            "__itgraph_all_schedules": ["itgraph-alerts"],
-            "__itgraph_suspended_before": [],
-        },
+        extra={"__itgraph_suspending": ["itgraph-alerts"]},
     )
 
     assert not run.failed, run.output
@@ -1792,8 +2145,13 @@ def test_a_first_run_on_a_live_namespace_stops_writers_first(
     assert first("label namespace") > first(
         "rollout status deployment/itgraph-watch"
     )
-    # The schedules go back at the end.
-    assert '{"spec": {"suspend": false}}' in " ".join(joined)
+    # The schedules go back at the end, and the operator's suspended one is
+    # never touched.
+    assert PUTTING_BACK in " ".join(joined)
+    assert not [
+        call for call in joined if "patch cronjob itgraph-tg-baselines" in call
+    ]
+    assert report_of(run).endswith("put back: 0")
 
     # By name, and never a claim.
     deleted = [call for call in joined if " delete " in f" {call} "]
@@ -1829,6 +2187,135 @@ def test_a_run_with_nothing_to_change_stops_and_restarts_nothing(
     assert [call for call in run.calls if "ALTER" in call["stdin"]] == []
     assert "migration: none needed" in run.output
     assert "restarted: none" in run.output
+    # Nothing was left for it, and it says so: the line is said only of some.
+    assert "puts back when it ends" not in run.output
+    assert report_of(run).endswith("put back: 0")
+
+
+# What a run that was interrupted left: the refresh and the subtitles suspended
+# and marked, the weekly one already put back by it, and the baselines
+# suspended by an operator.
+LEFT_BY_A_RUN = cronjobs(
+    ("itgraph-detect", False, False),
+    ("itgraph-backup", False, False),
+    ("itgraph-tg-baselines", True, False),
+    ("itgraph-tg-weekly", False, False),
+    ("itgraph-yt-refresh", True, True),
+    ("itgraph-yt-subtitles", True, True),
+)
+SAID = (
+    "2 schedules a run that did not finish left suspended, which this run "
+    "puts back when it ends: itgraph-yt-refresh, itgraph-yt-subtitles"
+)
+
+
+def patched_schedules(run: Run) -> list[tuple[str, str]]:
+    """Each patch of a schedule, in order: which, and with what."""
+    return [
+        (args[args.index("cronjob") + 1], args[args.index("-p") + 1])
+        for call in run.called("patch", "cronjob")
+        for args in [call["args"]]
+    ]
+
+
+def report_of(run: Run) -> str:
+    """The run's report: the one line that ends by counting what it put back."""
+    [report] = [
+        line for line in run.output.splitlines() if "put back:" in line
+    ]
+    return report.rstrip('"')
+
+
+def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_nothing(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[
+            rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
+            *whole_run_rules(version=HEAD, marks=marks_set()),
+        ],
+        extra={"__itgraph_now_hour": 12},
+    )
+
+    assert not run.failed, run.output
+    # Their mark made them this run's, though it suspended none of its own. The
+    # one the interrupted run had already put back is not found, and the
+    # operator's is left as it was.
+    assert sorted(patched_schedules(run)) == [
+        ("itgraph-yt-refresh", PUTTING_BACK),
+        ("itgraph-yt-subtitles", PUTTING_BACK),
+    ]
+    assert run.output.count(SAID) == 1
+    assert report_of(run).endswith("put back: 2")
+
+
+def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_writers(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[
+            rule("^diff ", rc=1),
+            rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
+            *whole_run_rules(version=OLD),
+        ],
+        extra={"__itgraph_now_hour": 12},
+    )
+
+    assert not run.failed, run.output
+    # Its own three suspended and marked, the two left ones never suspended
+    # again, the operator's never touched; and all five put back at the end.
+    # A loop over a difference goes in no order of its own.
+    patches = patched_schedules(run)
+    assert sorted(patches) == sorted(
+        [
+            ("itgraph-detect", SUSPENDING),
+            ("itgraph-backup", SUSPENDING),
+            ("itgraph-tg-weekly", SUSPENDING),
+            ("itgraph-detect", PUTTING_BACK),
+            ("itgraph-backup", PUTTING_BACK),
+            ("itgraph-tg-weekly", PUTTING_BACK),
+            ("itgraph-yt-refresh", PUTTING_BACK),
+            ("itgraph-yt-subtitles", PUTTING_BACK),
+        ]
+    )
+    assert [put == PUTTING_BACK for _, put in patches] == sorted(
+        put == PUTTING_BACK for _, put in patches
+    )
+    # Said once, at the reading after the lock, and not again at the other.
+    assert run.output.count(SAID) == 1
+    assert report_of(run).endswith("put back: 2")
+
+
+def test_schedules_a_run_left_suspended_are_put_back_when_the_run_fails(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[
+            rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
+            rule("rollout status statefulset/itgraph-postgres", rc=1),
+            *whole_run_rules(version=OLD),
+        ],
+        extra={"__itgraph_now_hour": 12},
+    )
+
+    assert run.failed
+    # What it suspended and what it found left are put back all the same.
+    assert sorted(
+        name for name, put in patched_schedules(run) if put == PUTTING_BACK
+    ) == [
+        "itgraph-backup",
+        "itgraph-detect",
+        "itgraph-tg-weekly",
+        "itgraph-yt-refresh",
+        "itgraph-yt-subtitles",
+    ]
+    assert run.output.count(SAID) == 1
 
 
 def test_a_new_password_for_another_role_stops_nothing(tmp_path: Path) -> None:
@@ -2058,7 +2545,7 @@ def test_a_failure_midway_puts_the_schedules_back(tmp_path: Path) -> None:
     )
 
     assert run.failed
-    assert '{"spec": {"suspend": false}}' in " ".join(run.joined())
+    assert PUTTING_BACK in " ".join(run.joined())
     assert "next run of this role starts them" in run.output
     assert run.called("delete", "lease")
     # The database is for a person to read, and the message says where.
@@ -2276,7 +2763,7 @@ def test_a_restore_in_order(tmp_path: Path) -> None:
     assert "session" not in " ".join(joined)
     [replace] = [call for call in joined if "dropdb --force itgraph" in call]
     assert "pg_restore --exit-on-error --no-owner -d itgraph" in replace
-    assert '{"spec": {"suspend": false}}' in " ".join(joined)
+    assert PUTTING_BACK in " ".join(joined)
     assert run.called("delete", "lease")
     assert "Delivered through the bot: an alert" in run.output
     # A synthetic video per language after Telegram's, delivered to both
@@ -2289,6 +2776,36 @@ def test_a_restore_in_order(tmp_path: Path) -> None:
     )
     assert "YouTube: to the topics en,ru" in run.output
     assert_no_secret_anywhere(run, "b")
+
+
+def test_a_restore_puts_back_what_a_run_left_suspended(tmp_path: Path) -> None:
+    dump = tmp_path / "real.dump"
+    dump.write_bytes(b"fake dump bytes\n")
+    left = cronjobs(
+        ("itgraph-detect", False, False),
+        ("itgraph-tg-baselines", True, False),
+        ("itgraph-yt-refresh", True, True),
+    )
+    run = run_role(
+        tmp_path,
+        "restore",
+        inputs="b",
+        rules=[rule("get cronjobs", json.dumps(left)), *restore_rules()],
+        extra={**RESTORE, "itgraph_restore_from": str(dump)},
+    )
+
+    assert not run.failed, run.output
+    # Its own, suspended and put back; the left one put back; the operator's
+    # as it was found.
+    assert sorted(patched_schedules(run)) == sorted(
+        [
+            ("itgraph-detect", SUSPENDING),
+            ("itgraph-detect", PUTTING_BACK),
+            ("itgraph-yt-refresh", PUTTING_BACK),
+        ]
+    )
+    assert run.output.count("1 schedule a run that did not finish") == 1
+    assert "put back: 1." in run.output
 
 
 def test_a_youtube_alert_not_delivered_fails_the_restore(
@@ -2346,7 +2863,7 @@ def test_a_read_back_that_fails_empties_the_database(tmp_path: Path) -> None:
     assert "scale deployment itgraph-bot --replicas=1" not in " ".join(
         run.joined()
     )
-    assert '{"spec": {"suspend": false}}' in " ".join(run.joined())
+    assert PUTTING_BACK in " ".join(run.joined())
     assert run.called("delete", "lease")
     assert "The bot is left stopped" in run.output
 

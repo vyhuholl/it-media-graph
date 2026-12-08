@@ -1,0 +1,37 @@
+---
+# The namespace's schedules, read into three lists: every one of them; those
+# suspended and unmarked, which an operator suspended, left as they were found;
+# and those suspended and marked, which a run that did not finish left for the
+# next one holding the lock to put back. Read right after the lock, and again
+# where writers are stopped, so that "as found" means the moment of suspending:
+# a schedule an operator suspends by hand in between stays theirs.
+
+- name: Read the schedules
+  ansible.builtin.command:
+    argv: "{{ __itgraph_in_namespace + ['get', 'cronjobs', '-o', 'json'] }}"
+  register: __itgraph_schedules
+  changed_when: false
+
+- name: Keep which are suspended, and which of those a run left so
+  ansible.builtin.set_fact:
+    __itgraph_all_schedules: "{{ __itgraph_the_schedules | map(attribute='metadata.name') | list }}"
+    __itgraph_suspended_before: >-
+      {{ __itgraph_the_schedules | selectattr('spec.suspend', 'defined') | selectattr('spec.suspend')
+         | rejectattr('metadata.annotations.itgraph/suspended-by-run', 'defined')
+         | map(attribute='metadata.name') | list }}
+    __itgraph_left_suspended: >-
+      {{ __itgraph_the_schedules | selectattr('spec.suspend', 'defined') | selectattr('spec.suspend')
+         | selectattr('metadata.annotations.itgraph/suspended-by-run', 'defined')
+         | map(attribute='metadata.name') | list }}
+  vars:
+    __itgraph_the_schedules: "{{ (__itgraph_schedules.stdout | from_json)['items'] }}"
+
+# Once, right after the lock: where writers are stopped it is read again, and
+# the same schedules are still there, still to be put back.
+- name: Say what a run that did not finish left suspended
+  ansible.builtin.debug:
+    msg: >-
+      {{ __itgraph_left_suspended | length }} {{ 'schedules' if __itgraph_left_suspended | length != 1 else 'schedule' }}
+      a run that did not finish left suspended, which this run puts back when it ends:
+      {{ __itgraph_left_suspended | join(', ') }}
+  when: __itgraph_say_left | default(false) | bool and __itgraph_left_suspended | length > 0

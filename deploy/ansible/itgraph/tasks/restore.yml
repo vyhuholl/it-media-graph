@@ -37,6 +37,13 @@
 - name: Take the namespace's lock
   ansible.builtin.import_tasks: lock.yml
 
+# As a deploy reads them: what a run that did not finish left suspended is this
+# run's to put back now.
+- name: Read the schedules
+  ansible.builtin.import_tasks: schedules.yml
+  vars:
+    __itgraph_say_left: true
+
 - name: Restore, holding the lock
   block:
     - name: Stop what writes
@@ -165,6 +172,7 @@
           and a dump made on it.
           Delivered through the bot: {{ __itgraph_tg_alert_report }}; YouTube: {{ __itgraph_yt_report }}.
           Rows by table: {{ __itgraph_counts.stdout_lines | join(', ') }}
+          Schedules a run that did not finish had left suspended, put back: {{ __itgraph_left_suspended | default([]) | length }}.
   rescue:
     # Real ids would otherwise stay in a test environment: the next run would start the
     # bot on them, and a backup would dump them.

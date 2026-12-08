@@ -4,6 +4,7 @@ No network and no cluster. Every value the role is given comes from the
 synthetic sets under `deploy/ansible/inputs/`.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import yaml
@@ -20,6 +22,22 @@ ANSIBLE_DIR = REPO_ROOT / "deploy" / "ansible"
 INPUTS = ANSIBLE_DIR / "inputs"
 FAKE_KUBECTL = Path(__file__).parent / "fake_kubectl.py"
 BIN = Path(sys.executable).parent
+HOLDER = ANSIBLE_DIR / "itgraph" / "files" / "holder.py"
+
+
+def load_holder() -> ModuleType:
+    """The helper that names a run, as a module. It is run as a script and never
+    imported in earnest: nothing of reading it is to stay beside it in the
+    role, where every file is read as text."""
+    spec = importlib.util.spec_from_file_location("holder", HOLDER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
 
 
 def ansible_environment(home: Path) -> dict[str, str]:
@@ -106,6 +124,7 @@ class Run:
                 "create",
                 "delete",
                 "patch",
+                "replace",
                 "scale",
                 "annotate",
                 "label",

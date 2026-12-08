@@ -1,12 +1,14 @@
 ---
-# Puts the schedules back as they were found, whatever happened. A schedule the run
-# has since deleted has nothing to put back.
+# Puts back, whatever happened, the schedules this run suspended and those a run
+# that did not finish left suspended, mark and all: no others. One an operator
+# suspended is not a run's to touch. A schedule the run has since deleted has
+# nothing to put back.
 
-- name: Put the schedules back
+- name: Put the schedules back, and take their mark off
   ansible.builtin.command:
     argv: >-
-      {{ __itgraph_in_namespace + ['patch', 'cronjob', item, '--type=merge', '-p', {'spec': {'suspend': false}} | to_json] }}
-  loop: "{{ __itgraph_all_schedules | default([]) | difference(__itgraph_suspended_before | default([])) }}"
+      {{ __itgraph_in_namespace + ['patch', 'cronjob', item, '--type=merge', '-p', __itgraph_resume_patch | to_json] }}
+  loop: "{{ __itgraph_left_suspended | default([]) + __itgraph_suspending | default([]) }}"
   register: __itgraph_resumed
   changed_when: __itgraph_resumed.rc == 0
   failed_when: __itgraph_resumed.rc != 0 and 'NotFound' not in __itgraph_resumed.stderr

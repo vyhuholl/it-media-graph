@@ -3,18 +3,77 @@
 # counted from its lock: what is still running after it stops the run.
 __itgraph_jobs_wait: 3600
 
-# How long the namespace's lock holds before a run takes it over, in seconds:
+# How long the namespace's lock holds before a run takes it over whoever holds
+# it, in seconds. A holder that cannot be looked up is judged by this alone:
 # the hour a run may wait for Jobs, and well above the rest of the longest run,
 # a restore with its trials included. Given on the command line, the hour is text.
 __itgraph_lock_life: "{{ (__itgraph_jobs_wait | int) + 3600 }}"
 
-# How often a run waiting on that lock looks again, in seconds.
+# How often a run waiting on that lock looks again, in seconds. Given on the
+# command line, it is text, as the life is.
 __itgraph_lock_poll: 10
 
 # The clock the lock reads, in the Lease's own format. Read anew at each use; a
 # test gives it a fixed moment, so the lock's boundary is checked exactly.
 __itgraph_lock_clock: '%Y-%m-%dT%H:%M:%S.%fZ'
 __itgraph_lock_now: "{{ now(utc=true).strftime(__itgraph_lock_clock) }}"
+
+# How a run is named in the lock, and another asked after: a helper run where
+# the playbook runs, with the playbook's own Python, reading the process table
+# alone. Its failing to run fails the run at the lock, before anything changes.
+__itgraph_holder_help: >-
+  {{ [ansible_playbook_python, role_path ~ '/files/holder.py'] | map('quote') | join(' ') }}
+
+# The lock as its last reading found it. The Lease as a document, and nothing
+# where there is none. How old it is. Whether the run it names is still going,
+# asked of the helper at every reading. And what that makes it: absent; ended,
+# its run gone whatever its age; running; or unknown, which is a lock held from
+# another machine, one left by a release that named no run, and one whose
+# process the table would not speak of — all waited for by their age.
+__itgraph_lease_doc: >-
+  {{ (__itgraph_lease.stdout | trim | from_json) if __itgraph_lease.stdout | trim | length else {} }}
+__itgraph_lease_age: >-
+  {{ ((__itgraph_lock_now | to_datetime(__itgraph_lock_clock))
+      - (__itgraph_lease_doc.spec.acquireTime | default('1970-01-01T00:00:00.000000Z')
+         | to_datetime(__itgraph_lock_clock))).total_seconds() }}
+__itgraph_lease_run: >-
+  {{ lookup('ansible.builtin.pipe',
+             __itgraph_holder_help ~ ' alive ' ~ (__itgraph_lease_doc.spec.holderIdentity | default('') | string | quote)) | trim }}
+__itgraph_lease_state: >-
+  {{ 'absent' if not __itgraph_lease_doc
+     else 'ended' if __itgraph_lease_run == 'dead'
+     else 'running' if __itgraph_lease_run == 'alive'
+     else 'unknown' }}
+# Whether the lock may be taken at a reading: it is gone, its run has ended, or
+# it is older than any run could last.
+__itgraph_lease_open: >-
+  {{ __itgraph_lease_state in ['absent', 'ended']
+     or __itgraph_lease_age | float >= __itgraph_lock_life | int }}
+# Whether taking it is to replace what is there, which carries the version that
+# was read, rather than to create what is gone.
+__itgraph_lease_to_replace: >-
+  {{ __itgraph_lease_state != 'absent'
+     and (__itgraph_lease_state == 'ended' or __itgraph_lease_age | float >= __itgraph_lock_life | int) }}
+
+# The Lease a run writes. Its holder is the run by name, and for a takeover the
+# version read is carried, so that of two runs taking over together one fails
+# on the other's, as one does that loses the race for a free lock.
+__itgraph_lease_document: >-
+  {{ {'apiVersion': 'coordination.k8s.io/v1',
+      'kind': 'Lease',
+      'metadata': ({'name': 'itgraph-deploy', 'namespace': itgraph_namespace}
+                   | combine({'resourceVersion': __itgraph_lock_version} if __itgraph_lock_version else {})),
+      'spec': {'holderIdentity': __itgraph_run,
+               'leaseDurationSeconds': __itgraph_lock_life | int,
+               'acquireTime': __itgraph_locked_at}}
+     | to_nice_yaml }}
+
+# What suspends a schedule and what puts it back: one merge patch each, so that
+# the flag and the mark of who set it are never apart. A null takes the mark off.
+__itgraph_suspend_patch: {'spec': {'suspend': true},
+                          'metadata': {'annotations': {'itgraph/suspended-by-run': 'true'}}}
+__itgraph_resume_patch: {'spec': {'suspend': false},
+                         'metadata': {'annotations': {'itgraph/suspended-by-run': null}}}
 
 # How Kubernetes writes the moment a Job started.
 __itgraph_started_clock: '%Y-%m-%dT%H:%M:%SZ'

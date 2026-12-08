@@ -63,7 +63,7 @@ Before tagging, run `make test-e2e`: the role on a throwaway k3d cluster with fu
 The operator deploys by running the infrastructure repository's main playbook at a pinned release: test environment first, then production, and only after passing test. The role:
 
 1. validates inputs before changing anything;
-2. takes a namespace lock: a second run waits, and a lock older than two hours is treated as left behind by a crashed run;
+2. takes a namespace lock: a second run waits while the one holding it is still going; a lock whose run has ended — interrupted, or having lost its host — is taken over at once, and so is one older than two hours, whatever holds it;
 3. inspects database state. If channels exist while columns reference nonexistent types, or if state cannot be read, it halts without touching anything;
 4. if the database pod changes, the schema lags behind, or the database owner password changed, stops writers: suspends CronJobs, waits for running jobs to end — for at most the first hour of the run — and scales down the collector and bot;
 5. applies manifests, checks egress and each proxy's exit, brings up the database, migrates, starts workloads, and watches them settle for a minute;
@@ -83,21 +83,23 @@ Preview what would change without changing anything: `--check --diff`.
 
 ## If a run does not finish
 
-The role always restores CronJobs to their previous suspend state. The collector and bot remain stopped until the next run, which brings them back up: the role recognizes its own stop via the `itgraph/stopped-by-run` annotation.
+A run interrupted and started again needs nothing by hand. The lock names the run holding it — the playbook's own process, on the machine the playbook runs on — and the next run takes it over as soon as that process has ended, whatever the lock's age. Every schedule a run suspends it marks, `itgraph/suspended-by-run`, and the next run holding the lock puts back what it finds suspended and so marked, whether or not it stops writers itself: it says which it found, and its report ends with `put back: N`. A schedule suspended by hand carries no mark, and stays as it was found.
 
-A run killed outright also leaves behind the lock and suspended schedules:
+The role always puts back the CronJobs it suspended. The collector and bot remain stopped until the next run, which brings them back up: the role recognizes its own stop via the `itgraph/stopped-by-run` annotation.
+
+What a release before this one left is cleared by hand: its lock names no run, and is waited for until it is two hours old; its schedules carry no mark, and are left as an operator's would be. The same goes for schedules a run of this release left, once a rollback has put the release before it in its place:
 
 ```bash
 ssh YOU@HOST 'sudo k3s kubectl -n itgraph delete lease itgraph-deploy'
 ssh YOU@HOST 'sudo k3s kubectl -n itgraph get cronjobs'
-ssh YOU@HOST 'sudo k3s kubectl -n itgraph patch cronjob NAME --type=merge -p "{\"spec\": {\"suspend\": false}}"'
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph patch cronjob NAME --type=merge -p "{\"spec\": {\"suspend\": false}}"
 ```
 
 If the collector was stopped manually (`scripts/on-host.sh --loop stop`), the role refuses to proceed and says so: finish your command and start it yourself first.
 
 ### A job the run cannot outwait
 
-A run that stops writers waits for every running Job until it ends, by itself or at its deadline — the subtitles pass for up to 55 minutes — and never kills one. It never waits past the first hour of its lock: the lock lives two hours, and its second is for the rest of the run. To not wait the hour out, interrupt the run; what an interrupted run leaves behind is cleared as above. A Job still running then, or one still running past its deadline, stops the run, naming it and how to stop it by hand: nothing is stopped, and the schedules are back as they were. Read what the Job was doing, then wait for it or stop it, and run again:
+A run that stops writers waits for every running Job until it ends, by itself or at its deadline — the subtitles pass for up to 55 minutes — and never kills one. It never waits past the first hour of its lock: the lock lives two hours, and its second is for the rest of the run. To not wait the hour out, interrupt the run and start it again: the next run takes the lock over at once, and waits for the Job from its own hour. A Job still running then, or one still running past its deadline, stops the run, naming it and how to stop it by hand: nothing is stopped, and the schedules are back as they were. Read what the Job was doing, then wait for it or stop it, and run again:
 
 ```bash
 ssh YOU@HOST 'sudo k3s kubectl -n itgraph get jobs'

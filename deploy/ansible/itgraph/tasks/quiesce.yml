@@ -3,6 +3,9 @@
 # finishes its poll and releases the lease on SIGTERM; killed by a database going
 # away it would only restart into one that is not there yet. What it stops, it marks,
 # so that a run that died here is told from a collector an operator stopped by hand.
+# A schedule it suspends it marks as well. One so marked that it finds suspended
+# was left by a run that did not finish: this run puts it back, and does not
+# suspend it again. One suspended and unmarked is an operator's, and stays so.
 #
 # The Jobs are outwaited, never killed: a deadline ends a stuck run where no one is
 # at hand, so nothing is lost here that the schedule does not already accept. Each is
@@ -12,24 +15,22 @@
 # where Kubernetes should have ended it, stops the run, named. The schedules are
 # suspended before the Jobs are read, so that none starts after.
 
-- name: Note which schedules are suspended
-  ansible.builtin.command:
-    argv: "{{ __itgraph_in_namespace + ['get', 'cronjobs', '-o', 'json'] }}"
-  register: __itgraph_schedules
-  changed_when: false
+- name: Read the schedules
+  ansible.builtin.import_tasks: schedules.yml
 
-- name: Keep which were already suspended
+- name: Keep which are this run's to suspend
+  # The rest of those not suspended: the ones a run left suspended are this
+  # run's to put back, not to suspend again.
   ansible.builtin.set_fact:
-    __itgraph_all_schedules: "{{ (__itgraph_schedules.stdout | from_json)['items'] | map(attribute='metadata.name') | list }}"
-    __itgraph_suspended_before: >-
-      {{ (__itgraph_schedules.stdout | from_json)['items'] | selectattr('spec.suspend', 'defined')
-         | selectattr('spec.suspend') | map(attribute='metadata.name') | list }}
+    __itgraph_suspending: >-
+      {{ __itgraph_all_schedules | difference(__itgraph_suspended_before)
+         | difference(__itgraph_left_suspended) }}
 
-- name: Suspend the schedules
+- name: Suspend the schedules, and mark them as suspended by a run
   ansible.builtin.command:
     argv: >-
-      {{ __itgraph_in_namespace + ['patch', 'cronjob', item, '--type=merge', '-p', {'spec': {'suspend': true}} | to_json] }}
-  loop: "{{ __itgraph_all_schedules | difference(__itgraph_suspended_before) }}"
+      {{ __itgraph_in_namespace + ['patch', 'cronjob', item, '--type=merge', '-p', __itgraph_suspend_patch | to_json] }}
+  loop: "{{ __itgraph_suspending }}"
   changed_when: true
 
 - name: Wait for the running jobs to end, as long as the lock's first hour

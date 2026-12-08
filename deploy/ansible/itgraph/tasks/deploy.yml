@@ -4,6 +4,13 @@
 - name: Take the namespace's lock
   ansible.builtin.import_tasks: lock.yml
 
+# Right after the lock: what a run that did not finish left suspended is this
+# run's to put back now, whether or not it stops writers itself.
+- name: Read the schedules
+  ansible.builtin.import_tasks: schedules.yml
+  vars:
+    __itgraph_say_left: true
+
 - name: Deploy, holding the lock
   block:
     - name: Read whether the collector or the bot was stopped by hand
@@ -300,7 +307,8 @@
           {{ __itgraph_tg_channel_count }} channels · nothing restored ·
           migration: {{ __itgraph_migration_report | default('none needed') }} ·
           restarted: {{ __itgraph_rolled_here | join(', ') or 'none' }} ·
-          polls: {{ __itgraph_tg_polls_report | default('not collecting here') }}
+          polls: {{ __itgraph_tg_polls_report | default('not collecting here') }} ·
+          put back: {{ __itgraph_left_suspended | default([]) | length }}
   always:
     - name: Put the schedules back
       ansible.builtin.include_tasks: resume.yml

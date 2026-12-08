@@ -1,46 +1,64 @@
 ---
-# The namespace's lock, a Lease: a run waits while another holds it, and takes over
-# one older than any run could last, which a run that died left. Two runs that find
-# it free at the same moment race on its creation, and the one that loses fails
-# before it changes anything.
+# The namespace's lock, a Lease. A run waits while another holds it and is still
+# going, and takes one over as soon as that run has ended — interrupted, or
+# having lost its host — or once the lock is older than any run could last. A
+# lock whose run cannot be looked up, held from another machine or left by a
+# release that named none, is judged by its age alone.
+#
+# The takeover is one call carrying the version that was read: of two runs that
+# find the lock free to take at the same moment, one holds it and the other
+# fails before it changes anything.
 
-- name: Wait while another run holds the lock, unless it is too old to be alive
+- name: Name this run
+  # What the lock will say of whoever holds it, and what a waiting run asks the
+  # helper about. Where no run is found, or the name is past the 128 characters
+  # a Lease allows, the run is `itgraph`: such a lock goes by its age.
+  ansible.builtin.set_fact:
+    __itgraph_run: >-
+      {%- set named = lookup('ansible.builtin.pipe', __itgraph_holder_help ~ ' me') | trim -%}
+      {{ named if named and named | length <= 128 else 'itgraph' }}
+
+- name: Wait while another run holds the lock, unless its run has ended or it is too old
   ansible.builtin.command:
     argv: >-
-      {{ __itgraph_in_namespace + ['get', 'lease', 'itgraph-deploy',
-         '-o', 'jsonpath={.spec.acquireTime}', '--ignore-not-found'] }}
+      {{ __itgraph_in_namespace + ['get', 'lease', 'itgraph-deploy', '-o', 'json', '--ignore-not-found'] }}
   register: __itgraph_lease
   changed_when: false
-  until: >-
-    __itgraph_lease.stdout | trim | length == 0
-    or ((__itgraph_lock_now | to_datetime(__itgraph_lock_clock))
-        - (__itgraph_lease.stdout | trim | to_datetime(__itgraph_lock_clock))).total_seconds()
-       >= (__itgraph_lock_life | int)
-  retries: "{{ ((__itgraph_lock_life | int) / [__itgraph_lock_poll, 1] | max) | int + 1 }}"
-  delay: "{{ __itgraph_lock_poll }}"
+  until: __itgraph_lease_open | bool
+  retries: "{{ ((__itgraph_lock_life | int) / [__itgraph_lock_poll | int, 1] | max) | int + 1 }}"
+  delay: "{{ __itgraph_lock_poll | int }}"
 
-- name: Take over the lock a run that died left
-  ansible.builtin.command:
-    argv: "{{ __itgraph_in_namespace + ['delete', 'lease', 'itgraph-deploy', '--ignore-not-found'] }}"
-  when: __itgraph_lease.stdout | trim | length > 0
-  changed_when: false
+- name: Keep how the lock was found
+  # Read anew at every look; this is how the last one found it.
+  ansible.builtin.set_fact:
+    __itgraph_lock_version: "{{ __itgraph_lease_doc.metadata.resourceVersion | default('') | string }}"
+    __itgraph_lock_replaced: "{{ __itgraph_lease_to_replace | bool }}"
 
 - name: Keep the moment the lock is taken
   # A run's wait for Jobs is counted from it, and so is another run's taking it over.
   ansible.builtin.set_fact:
     __itgraph_locked_at: "{{ __itgraph_lock_now }}"
 
+- name: Take over the lock a run that ended left, or one too old to be alive
+  ansible.builtin.command:
+    argv: "{{ __itgraph_in_namespace + ['replace', '-f', '-'] }}"
+    stdin: "{{ __itgraph_lease_document }}"
+  register: __itgraph_replaced
+  # Released or removed in the moment since it was read: there is a lock to
+  # create instead. Changed since, and the call fails on its conflict.
+  failed_when: __itgraph_replaced.rc != 0 and 'NotFound' not in __itgraph_replaced.stderr
+  changed_when: false
+  when: __itgraph_lock_replaced | bool
+
+- name: Forget the version of a lock gone before its takeover
+  # A lock created carries none: it is new, not a change to what was read.
+  ansible.builtin.set_fact:
+    __itgraph_lock_version: ""
+  when: __itgraph_replaced.rc | default(1) != 0
+
 - name: Take the lock
   ansible.builtin.command:
     argv: "{{ itgraph_kubectl + ['create', '-f', '-'] }}"
-    stdin: |-
-      apiVersion: coordination.k8s.io/v1
-      kind: Lease
-      metadata:
-        name: itgraph-deploy
-        namespace: {{ itgraph_namespace | to_json }}
-      spec:
-        holderIdentity: itgraph
-        leaseDurationSeconds: {{ __itgraph_lock_life }}
-        acquireTime: {{ __itgraph_locked_at | to_json }}
+    stdin: "{{ __itgraph_lease_document }}"
+  when: __itgraph_replaced.rc | default(1) != 0
   changed_when: false

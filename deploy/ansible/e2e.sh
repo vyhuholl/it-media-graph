@@ -246,6 +246,24 @@ suspensions() { # <namespace> what each schedule is set to
 	kubectl -n "$1" get cronjobs -o json | jq -r '.items[] | "\(.metadata.name)=\(.spec.suspend // false)"' | sort
 }
 
+# What the helper says, asked the way the role asks it; and how it names a
+# process of this machine, as a lock does. Nothing it reads is written beside it.
+holder_says() { # <me | alive> [a name]
+	uv run --project "$root" python -B "$here/itgraph/files/holder.py" "$@"
+}
+named() { # <pid>
+	uv run --project "$root" python -B -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("holder", sys.argv[1])
+holder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(holder)
+found = holder.read(int(sys.argv[2]))
+print(f"{holder.machine()}/{found.pid}/{found.started}")' "$here/itgraph/files/holder.py" "$1"
+}
+now_as_the_lock_writes_it() {
+	uv run --project "$root" python -c 'from datetime import UTC, datetime; print(datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))'
+}
+
 # --- a fresh install -------------------------------------------------------------
 
 say 'a check on a new cluster says what it leaves out, and changes nothing'
@@ -333,6 +351,67 @@ if [ "$first_status" -ne 0 ] && [ "$second_status" -ne 0 ]; then
 fi
 [ -z "$(kubectl -n "$namespace" get lease itgraph-deploy -o name --ignore-not-found)" ] || fail 'the lock was left held'
 ok 'of two runs at once, one finishes and the lock is released'
+
+say 'a lock a run that ended left is taken over at once, and not by delete'
+role lock >"$work/lock-first.log" 2>&1 || {
+	tail -20 "$work/lock-first.log" >&2
+	fail 'taking the lock failed'
+}
+lease="$(kubectl -n "$namespace" get lease itgraph-deploy -o json | jq -c '{uid: .metadata.uid, holder: .spec.holderIdentity}')"
+[ "$(holder_says alive "$(jq -r .holder <<<"$lease")")" = dead ] || fail 'the lock does not name the run that took it, which has ended'
+took_at=$SECONDS
+role lock -e __itgraph_lock_life=120 >"$work/lock-again.log" 2>&1 || {
+	tail -20 "$work/lock-again.log" >&2
+	fail 'taking over the lock a run that ended left failed'
+}
+# Two minutes are given for its age: the age is not what let it be taken.
+[ $((SECONDS - took_at)) -lt 90 ] || fail 'a lock a run that ended left was waited for'
+again="$(kubectl -n "$namespace" get lease itgraph-deploy -o json | jq -c '{uid: .metadata.uid, holder: .spec.holderIdentity}')"
+[ "$(jq -r .uid <<<"$again")" = "$(jq -r .uid <<<"$lease")" ] || fail 'the lock was taken over by a delete and a create'
+[ "$(jq -r .holder <<<"$again")" != "$(jq -r .holder <<<"$lease")" ] || fail 'the lock still names the run that ended'
+ok 'a lock a run that ended left is taken over at once, in the name of the run taking it'
+
+say 'a lock held by a run that is still going is waited for, until its age runs out'
+kubectl -n "$namespace" delete lease itgraph-deploy >/dev/null
+kubectl -n "$namespace" create -f - >/dev/null <<YAML
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: itgraph-deploy
+  namespace: $namespace
+spec:
+  holderIdentity: "$(named $$)"
+  leaseDurationSeconds: 12
+  acquireTime: $(now_as_the_lock_writes_it)
+YAML
+held="$(kubectl -n "$namespace" get lease itgraph-deploy -o jsonpath='{.metadata.uid}')"
+held_since=$((SECONDS - 1))
+role lock -e __itgraph_lock_life=12 -e __itgraph_lock_poll=2 >"$work/lock-waited.log" 2>&1 || {
+	tail -20 "$work/lock-waited.log" >&2
+	fail 'taking over a lock held by a run that is going failed'
+}
+# Its age is what opened it, twelve seconds after it was taken: it was waited for.
+[ $((SECONDS - held_since)) -ge 10 ] || fail 'a lock held by a run that is still going was taken at once'
+[ "$(kubectl -n "$namespace" get lease itgraph-deploy -o jsonpath='{.metadata.uid}')" = "$held" ] || fail 'the lock was taken over by a delete and a create'
+ok 'a lock held by a run that is still going is waited for, and taken over once its age has run out'
+kubectl -n "$namespace" delete lease itgraph-deploy >/dev/null
+
+say 'schedules a run that did not finish left suspended are put back; an operator'"'"'s stay'
+# The baselines as an interrupted run leaves one: suspended, and marked. The
+# detection as an operator leaves one: suspended, and not marked.
+kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": true}, "metadata": {"annotations": {"itgraph/suspended-by-run": "true"}}}' >/dev/null
+kubectl -n "$namespace" patch cronjob itgraph-detect --type=merge -p '{"spec": {"suspend": true}}' >/dev/null
+wanted="$(suspensions "$namespace" | sed 's/=.*$/=false/' | sed 's/^itgraph-detect=false$/itgraph-detect=true/')"
+role main >"$work/left-suspended.log" 2>&1 || {
+	tail -40 "$work/left-suspended.log" >&2
+	fail 'a run over schedules a run left suspended failed'
+}
+[ "$(suspensions "$namespace")" = "$wanted" ] || fail "the schedules after the run: $(suspensions "$namespace" | tr '\n' ' ')"
+[ -z "$(kubectl -n "$namespace" get cronjob itgraph-tg-baselines -o jsonpath='{.metadata.annotations.itgraph/suspended-by-run}')" ] || fail 'the mark was left on a schedule put back'
+grep -q '1 schedule a run that did not finish left suspended' "$work/left-suspended.log" || fail 'the run did not say what it found left suspended'
+grep -q 'put back: 1' "$work/left-suspended.log" || fail 'the run did not say how many schedules it put back'
+kubectl -n "$namespace" patch cronjob itgraph-detect --type=merge -p '{"spec": {"suspend": false}}' >/dev/null
+ok 'schedules a run that did not finish left suspended are put back and unmarked, and an operator'"'"'s stay'
 
 # --- the network -----------------------------------------------------------------
 
