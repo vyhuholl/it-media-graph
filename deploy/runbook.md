@@ -150,18 +150,40 @@ When a deploy changes or clears the reader password, it terminates all open read
 
 ## Manual commands
 
-`scripts/on-host.sh` runs an `itgraph` command on the host with stdin and stdout wired back here (`src/itgraph/README.md`, "Running from the host"). The address comes from `ITGRAPH_SSH`:
+`scripts/on-host.sh` runs an `itgraph` command inside the namespace in the deployed image with stdin and stdout wired back here. The address comes from `ITGRAPH_SSH`:
 
 ```bash
 export ITGRAPH_SSH=YOU@HOST
 scripts/on-host.sh yt channels
+scripts/on-host.sh yt add --from-file - --failures - < seeds.txt > failed.txt
 ```
 
-Each command gets its own Job from what the role left in the namespace, so it executes the deployed image and two commands do not collide. The Job is deleted when the command finishes. If the connection drops, it finishes or times out on its own and disappears.
+Arguments arrive as typed, preserving spaces and quotes, and the exit code matches the command on the host. This is not an SSH tunnel to Postgres: with a tunnel, local code could outpace the host's schema and `DATABASE_URL` would alternate between the working database and local Postgres (`db/guard.py`).
 
-A long command is left to its Job instead, and the terminal is free: `scripts/on-host.sh embed`, `scripts/on-host.sh --subtitles yt subtitles --resume`, and any other command with `--detach` (`src/itgraph/README.md`, "Running from the host"). The script returns once the Job has run for twenty seconds without failing, and prints its name with the commands to follow its logs, read its status and remove it. The Job keeps its logs: a day, or until they are removed by hand for `embed`'s.
+Each command gets its own Job from the `itgraph-console` ConfigMap so two commands do not collide, and the Job is deleted once the command exits. If the connection drops, it finishes or times out on its own and disappears.
 
-`--session` gives the pod the session, Telegram credentials, and proxy route, with no internet access. `--backups` mounts dumps. `--subtitles` gives it the subtitles' proxy route and the database, and no Telegram credential; it exists only where a YouTube key is configured. `--summaries` gives it the summaries' provider and the database, with that provider's key and no Telegram credential; it exists only where a summaries key is configured.
+A long command is left to its Job instead, and the terminal is free — `embed` (built from its CronJob template with the memory and deadline it needs), a `--resume` of the subtitles pass, or any other command with `--detach` after the variant flag:
+
+```bash
+scripts/on-host.sh embed
+scripts/on-host.sh --subtitles yt subtitles --resume
+scripts/on-host.sh --summaries --detach yt summarize --limit 200
+scripts/on-host.sh --detach yt backfill
+```
+
+The script returns once the Job has run for twenty seconds without failing, printing what it has said so far, its name, and the commands to follow its logs, read its status, and remove it (or immediately if the Job already ended; failure within those seconds exits 1). Logs stay for a day (until deleted manually for `embed`), merged into one stream, and detached commands read no stdin (`-` alone is refused).
+
+Variant flags wire the credentials and route each workload needs:
+
+- `--session`: mounts the session, Telegram credentials, and collector proxy route, with no direct internet access. Commands needing the session (`resolve`, `backfill`, `metadata`) refuse to run while the collector holds the lease; stop the loop and wait for pod termination first:
+  ```bash
+  scripts/on-host.sh --loop stop
+  scripts/on-host.sh --session tg resolve
+  scripts/on-host.sh --loop start
+  ```
+- `--backups`: mounts the `itgraph-backups` volume.
+- `--subtitles`: uses the subtitles proxy route and database, with no Telegram credential; exists only where a YouTube key is configured (e.g., `scripts/on-host.sh --subtitles yt subtitles --limit 3`; reading stored rows like `yt subtitles <id>` needs no variant).
+- `--summaries`: reaches the summaries provider and database with the provider's key and no Telegram credential; exists only where a summaries key is configured (e.g., `scripts/on-host.sh --summaries yt summarize --limit 3` or `--resume`; reading stored summaries needs no variant).
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
@@ -218,7 +240,27 @@ YouTube data is included in the copy: full dumps contain every YouTube table. Ne
 
 ### Over production, manually
 
-Only once it is already clear what was lost. Commands are in `src/itgraph/README.md`, "On the collection host": stop all writers, stream the dump from the backup volume into the Postgres pod, unsuspend schedules, start the collector, then run the role. Pick whichever dump is newer between `weekly/full-LATEST.dump` and `premigration/premigration-LATEST.dump`, and after a failed migration specifically the second one: full may be up to a week older. The role checks database consistency, migrates the schema, and brings everything else up.
+Only once it is already clear what was lost. The dump streams from a short-lived Job mounting `itgraph-backups` directly into the Postgres pod, leaving no files on the host. Stop all writers first, inspect whichever dump is newer between `weekly/full-LATEST.dump` and `premigration/premigration-LATEST.dump` (after a failed migration, specifically `premigration/` — `weekly/` may be up to a week older), stream it, then bring everything back up and run the role:
+
+```bash
+scripts/on-host.sh --loop stop
+ssh YOU@HOST 'sudo k3s kubectl -n itgraph scale deploy/itgraph-bot --replicas=0'
+ssh YOU@HOST 'for job in $(sudo k3s kubectl -n itgraph get cronjobs -o name); do sudo k3s kubectl -n itgraph patch "$job" --type=merge -p "{\"spec\": {\"suspend\": true}}"; done'
+
+job=$(ssh YOU@HOST "sudo k3s kubectl -n itgraph get configmap itgraph-console -o 'jsonpath={.data.backups\.json}' | sudo k3s kubectl -n itgraph create -f - -o name")
+ssh YOU@HOST "sudo k3s kubectl -n itgraph wait --for=condition=Ready pod -l batch.kubernetes.io/job-name=${job#*/} --timeout=180s"
+ssh YOU@HOST "sudo k3s kubectl -n itgraph exec $job -c itgraph -- ls -l /backups/weekly/full-LATEST.dump /backups/premigration/premigration-LATEST.dump"
+dump=/backups/premigration/premigration-LATEST.dump   # or /backups/weekly/full-LATEST.dump if newer
+ssh -T YOU@HOST "sudo k3s kubectl -n itgraph exec $job -c itgraph -- cat $dump | sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- bash -euo pipefail -c 'rc=0; pg_restore -U itgraph -d itgraph --no-owner --clean --if-exists || rc=\$?; cat >/dev/null; exit \$rc'"
+ssh YOU@HOST "sudo k3s kubectl -n itgraph delete $job"
+
+ssh YOU@HOST 'for job in $(sudo k3s kubectl -n itgraph get cronjobs -o name); do sudo k3s kubectl -n itgraph patch "$job" --type=merge -p "{\"spec\": {\"suspend\": false}}"; done'
+scripts/on-host.sh --loop start
+```
+
+`cat >/dev/null` after `pg_restore` drains trailing pipe bytes so `kubectl exec` does not hang once `pg_restore` exits. Then run the role: it verifies database consistency, migrates if the dump predates the code, starts the bot, and verifies everything settles. Each `LATEST` symlink tracks the newest **verified** dump in its tier.
+
+If restoring a dump older than the Telegram table rename (`e4df494b6fc4`), `--clean` will leave old table names beside `tg_*`; restore into an empty database instead (`dropdb --force itgraph; createdb -O itgraph itgraph; rc=0; pg_restore --exit-on-error --no-owner -d itgraph || rc=\$?; cat >/dev/null; exit \$rc`), then run the role to migrate across the rename.
 
 ## Subtitles
 
@@ -289,7 +331,47 @@ The provider's four are the Secret `itgraph-yt-summaries`, read by the summaries
 
 ## Monitoring
 
-Series are documented in `src/itgraph/README.md`, "Metrics for shared monitoring". Alert rules and the dashboard live in the infrastructure repository. Workload health alerts go to the shared monitoring bot; the project's own bot speaks only about posts.
+`itgraph metrics` serves Prometheus series on port 9090, `GET /metrics` (returning 503 if Postgres is unreachable). It runs as a standalone read-only process so neither the collector nor the bot opens listening ports, computes every series at scrape time from the database, and never contacts Telegram, YouTube, or B2.
+
+| Series | Meaning |
+|---|---|
+| `itgraph_telegram_last_poll_timestamp_seconds` | when the collector last finished polling a channel |
+| `itgraph_telegram_oldest_overdue_seconds` | how overdue the oldest channel in the poll queue is |
+| `itgraph_telegram_failing_channels` | how many channels failed their last poll |
+| `itgraph_telegram_quiet_hours` | `1` during collector quiet hours when nothing is polled |
+| `itgraph_telegram_last_flood_timestamp_seconds` | when the last flood wait was recorded |
+| `itgraph_telegram_seeds_awaiting_history` | how many in-scope seeds are awaiting history walk completion |
+| `itgraph_telegram_oldest_awaiting_history_seconds` | how long the oldest has waited since being marked seed; `0` if none |
+| `itgraph_telegram_resolutions_24h{command}` | resolutions in the last 24h from `tg_resolutions`, by command (`resolve`, `add`, `watch`); `0` when unused; `watch` must stay ≤ `resolution_cap` |
+| `itgraph_telegram_rising_offers_computed_timestamp_seconds` | when the daily rising-channel offer selection last ran (empty days included); `0` if never |
+| `itgraph_telegram_rising_offers_oldest_undelivered_seconds` | age of the oldest undelivered card since selection; `0` if none |
+| `itgraph_telegram_rising_decisions_oldest_unapplied_seconds` | age of the oldest card decision clicked in the bot awaiting application; `0` if none |
+| `itgraph_youtube_rising_offers_computed_timestamp_seconds` | when the daily YouTube rising-channel selection last ran (empty days included); `0` if never |
+| `itgraph_youtube_rising_offers_oldest_undelivered_seconds` | age of the oldest undelivered YouTube card since selection; `0` if none |
+| `itgraph_youtube_rising_decisions_oldest_unapplied_seconds` | age of the oldest YouTube card decision awaiting application; `0` if none |
+| `itgraph_youtube_quota_spent_units{pool}` | how many quota units a pool reserved in the current quota day |
+| `itgraph_youtube_quota_cap_units{pool}` | the pool's daily quota cap |
+| `itgraph_youtube_quota_exhausted{bucket}` | `1` if YouTube marked that quota bucket exhausted for the day |
+| `itgraph_youtube_watch_passes{outcome}` | how many `yt watch` passes started in the current quota day and ended `complete`, `pool_spent`, `exhausted` or `failed`; `0` for an outcome with none |
+| `itgraph_youtube_watch_deferred_passes` | how many of the current quota day's `yt watch` passes ran ahead of pace and put off daily checks or the readings of videos older than a week; `0` if none |
+| `itgraph_youtube_last_complete_pass_timestamp_seconds` | when `yt watch` last completed a full pass |
+| `itgraph_youtube_last_complete_refresh_timestamp_seconds` | when `yt refresh` last completed in full including late readings (quota-halted excluded); `0` if never |
+| `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` | when the newest `yt subtitles` run that ended `complete`, `halted` or `failed` ended; `0` if never. A schedule still fires while halted, so this and the series below show whether anything is read |
+| `itgraph_youtube_subtitles_halted` | `1` while the newest `yt subtitles` run stopped — on YouTube's bot check, a 429 or a 403, or on videos refused in a row from three channels — and nobody has run `yt subtitles --resume`; else `0` |
+| `itgraph_youtube_summaries_last_run_timestamp_seconds{outcome}` | when the newest `yt summarize` run that ended `complete`, `rate_limited`, `halted` or `failed` ended; `0` if never. `0` where no summaries key is configured |
+| `itgraph_youtube_summaries_halted` | `1` while the newest `yt summarize` run stopped — on a key the provider refused, a 403, or a halting account/plan code — and nobody has run `yt summarize --resume`; else `0`. A run ended by 429 is `rate_limited`, not halted |
+| `itgraph_youtube_oldest_payload_age_seconds{kind}` | age of the oldest API payload of each kind; omitted if none exist |
+| `itgraph_alerts_oldest_undelivered_seconds{platform}` | age of the oldest undelivered alert in `telegram` or `youtube`, including held-for-digest alerts |
+| `itgraph_alerts_failing{platform}` | how many undelivered alerts hit the failure attempt threshold |
+| `itgraph_baselines_completed_timestamp_seconds{platform}` | when the platform's last baseline recomputation finished; `0` if never |
+| `itgraph_baselines_channels{platform,state}` | how many channels were `in_scope` and `with_baseline` in that run |
+| `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` | when the latest weekly list for that language was computed; `0` if never |
+| `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` | when the latest weekly list for that language was delivered; `0` if never |
+| `itgraph_telegram_weekly_list_computed_timestamp_seconds` | when the latest Telegram weekly list was computed; `0` if never |
+| `itgraph_telegram_weekly_list_delivered_timestamp_seconds` | when the latest Telegram weekly list was delivered; `0` if never |
+| `itgraph_youtube_rising_lookups_timestamp_seconds` | when the last scheduled `itgraph-yt-lookup` pass finished; `0` if never |
+
+The process connects under `itgraph_metrics` (created without a password; granted read-only access strictly to operational columns — no titles, handles, descriptions, scores, or references). All label values come from code constants and enums so no channel, video, or person enters the metrics store. Alert rules and the dashboard live in the infrastructure repository. Workload health alerts go to the shared monitoring bot; the project's own bot speaks only about posts.
 
 The subtitles pass is watched by its two series. `itgraph_youtube_subtitles_halted` at 1 means a run stopped — on YouTube's bot check, a 429 or a 403, or on videos refused in a row from three channels — and nobody has resumed it: the schedule still fires and records halted runs, so nothing else will look wrong. `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` is when the newest run of each outcome ended — a `failed` one that keeps being the newest is a route or an engine that has changed under the pass, or one video the route keeps failing on, whose id the run's error begins with. Both rules live in the infrastructure repository; "Subtitles" above says what to do.
 
