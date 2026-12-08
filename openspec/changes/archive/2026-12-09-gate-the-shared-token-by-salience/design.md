@@ -149,3 +149,11 @@ The proposal's list, and these made while designing:
 - A pair firing in both fields is recorded on the field with more shared tokens, then the higher coverage.
 - The report's evidence column as spelled in Decision 7.
 - The card's clauses as drafted, and «редкое» left out of the YouTube clause: the token is within the cap, and the word described a weight it no longer has.
+
+Made while applying, for the operator to confirm or veto:
+
+- Where the shared count and the coverage of two fields tie alike, the username's field is recorded — the handle's on YouTube: a pair fires in both and nothing tells them apart.
+- A token read from a handle is said on a YouTube card as «в хэндлах …»; the drafts above say «в юзернеймах», which no YouTube channel has.
+- A pair measured before this change keeps the report's old form, `token:x/2`, and its card names the field the old signal read — the usernames on Telegram, the titles on YouTube.
+- The words shared are declined with their count — «два общих слова», «5 общих слов» — and a share is never more than the whole: a letter that lowercases to two characters cannot put a coverage past 1, which the check refuses.
+- Both "A fused username is one token" and "A fused handle is one token" read `fakenotes` against `FakeNotes`: `fake_notes` against `FakeNotes` shares `fake` and `notes`, two tokens, by the camel-case rule above.

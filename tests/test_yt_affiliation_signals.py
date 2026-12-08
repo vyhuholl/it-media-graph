@@ -10,13 +10,15 @@ twenty-two characters, and `fake` spelled out in the middle, so a
 failing test cannot be mistaken for a real channel.
 """
 
+import pytest
+
+from itgraph.db.models import YtRefDirection, YtTokenField
 from itgraph.yt.affiliation.signals import (
     DEFAULT_THRESHOLDS,
-    YtRefDirection,
     corroborated_token_groups,
     description_references,
     ordered,
-    shared_title_tokens,
+    shared_tokens,
 )
 
 A = "UCfake_signals_000000001"
@@ -27,30 +29,40 @@ E = "UCfake_signals_000000005"
 F = "UCfake_signals_000000006"
 
 
-# --- title tokens ------------------------------------------------------
+# --- shared tokens ------------------------------------------------------
 
 
-def test_two_titles_sharing_a_distinctive_token_propose_the_pair() -> None:
-    signals = shared_title_tokens(
-        {A: "Data Engineering Show", B: "Data Engineering Radio"},
-        thresholds=DEFAULT_THRESHOLDS,
+def test_a_distinctive_token_in_the_titles_proposes_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "Fakey", B: "Fakey AI"}, {}, thresholds=DEFAULT_THRESHOLDS
     )
 
     assert [(s.pair, s.token, s.token_channels) for s in signals] == [
-        ((A, B), "engineering", 2)
+        ((A, B), "fakey", 2)
     ]
-    # Rarest scores (M + 1 - d) / M: two carriers under a cap of three.
-    assert signals[0].strength == (3 + 1 - 2) / 3
+    assert signals[0].field is YtTokenField.TITLE
 
 
-def test_a_token_past_the_cap_produces_nothing_on_its_own() -> None:
-    signals = shared_title_tokens(
+def test_a_handle_is_a_token_source() -> None:
+    signals = shared_tokens(
+        {}, {A: "fakey_one", B: "fakey_two"}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert [(s.pair, s.token, s.token_channels) for s in signals] == [
+        ((A, B), "fakey", 2)
+    ]
+    assert signals[0].field is YtTokenField.HANDLE
+
+
+def test_a_common_token_is_not_evidence() -> None:
+    signals = shared_tokens(
         {
             A: "Tech Weekly One",
             B: "Tech Weekly Two",
             C: "Tech Weekly Three",
             D: "Tech Weekly Four",
         },
+        {},
         thresholds=DEFAULT_THRESHOLDS,
     )
 
@@ -60,59 +72,184 @@ def test_a_token_past_the_cap_produces_nothing_on_its_own() -> None:
 
 
 def test_a_short_token_is_not_evidence() -> None:
-    signals = shared_title_tokens(
-        {A: "Go Talks", B: "Go Radio"},
+    signals = shared_tokens(
+        {A: "Go Talks", B: "Go Radio"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert signals == []
+
+
+def test_a_token_in_a_non_latin_script_counts() -> None:
+    signals = shared_tokens(
+        {A: "Данные", B: "Данные и AI"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert [s.token for s in signals] == ["данные"]
+
+
+def test_punctuation_at_a_words_edges_is_not_part_of_it() -> None:
+    signals = shared_tokens(
+        {A: "Fakey!", B: "Fakey"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert [s.token for s in signals] == ["fakey"]
+
+
+def test_a_possessive_is_its_word() -> None:
+    signals = shared_tokens(
+        {A: "Fakey's", B: "Fakey"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert [s.token for s in signals] == ["fakey"]
+
+
+def test_a_word_that_is_only_punctuation_is_no_token() -> None:
+    signals = shared_tokens(
+        {A: "🙂", B: "Fakey"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert signals == []
+
+
+def test_a_fused_handle_is_one_token() -> None:
+    """Where a fused word ends is not for a program to say: the two
+    handles' parts are nothing alike."""
+    signals = shared_tokens(
+        {}, {A: "fakenotes", B: "FakeNotes"}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert signals == []
+
+
+def test_a_handle_with_separators_shares_its_parts() -> None:
+    signals = shared_tokens(
+        {},
+        {A: "fake_notes_daily", B: "fake_notes"},
+        thresholds=DEFAULT_THRESHOLDS,
+    )
+
+    assert [(s.token, s.shared, s.strength) for s in signals] == [
+        ("notes", 2, 1.0)
+    ]
+
+
+def test_punctuation_inside_a_title_keeps_the_word_whole() -> None:
+    """A hyphen in ``JetBrains-TV`` separates nothing: the word is one
+    token, and ``JetBrains Blog`` does not carry it."""
+    titles = {A: "JetBrains-TV", B: "JetBrains Blog"}
+
+    signals = shared_tokens(titles, {}, thresholds=DEFAULT_THRESHOLDS)
+
+    assert signals == []
+
+
+def test_excluded_tokens_are_skipped_not_filtered_afterwards() -> None:
+    """A pair can still be proposed on the tokens it also shares."""
+    signals = shared_tokens(
+        {A: "gonzo podcast notes", B: "gonzo podcast notes daily"},
+        {},
+        thresholds=DEFAULT_THRESHOLDS,
+        excluding=frozenset({"gonzo"}),
+    )
+
+    assert [(s.token, s.shared) for s in signals] == [("podcast", 2)]
+
+
+# --- one field ----------------------------------------------------------
+
+
+def test_a_title_against_a_handle() -> None:
+    signals = shared_tokens(
+        {A: "Gonzo One"}, {B: "gonzo"}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert signals == []
+
+
+def test_the_token_in_both_fields_of_both_proposes_the_pair_once() -> None:
+    signals = shared_tokens(
+        {A: "Gonzo One", B: "Gonzo Two"},
+        {A: "gonzo_one", B: "gonzo_two"},
+        thresholds=DEFAULT_THRESHOLDS,
+    )
+
+    assert len(signals) == 1
+    assert signals[0].pair == (A, B)
+    assert signals[0].field is YtTokenField.HANDLE
+
+
+# --- coverage -----------------------------------------------------------
+
+
+def test_two_shared_tokens_propose_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "Data Engineering Show", B: "Data Engineering Radio"},
+        {},
+        thresholds=DEFAULT_THRESHOLDS,
+    )
+
+    assert [(s.pair, s.shared, s.strength) for s in signals] == [
+        ((A, B), 2, 1.0)
+    ]
+
+
+def test_one_token_most_of_both_names_proposes_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "Kindred", B: "Kindred AI"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert [(s.pair, s.strength, s.coverage) for s in signals] == [
+        ((A, B), pytest.approx(7 / 9), pytest.approx(7 / 9))
+    ]
+
+
+def test_a_word_too_short_to_be_a_token_still_counts_in_its_name() -> None:
+    signals = shared_tokens(
+        {A: "Fakey AI", B: "Fakey"}, {}, thresholds=DEFAULT_THRESHOLDS
+    )
+
+    assert signals[0].coverage == pytest.approx(5 / 7)
+
+
+def test_one_token_inside_longer_names_proposes_nothing() -> None:
+    signals = shared_tokens(
+        {A: "gonzo alpha beta", B: "gonzo gamma delta"},
+        {},
         thresholds=DEFAULT_THRESHOLDS,
     )
 
     assert signals == []
 
 
-def test_a_cyrillic_token_counts() -> None:
-    signals = shared_title_tokens(
-        {A: "Данные и боты", B: "Данные и графики"},
-        thresholds=DEFAULT_THRESHOLDS,
+def test_a_lower_minimum_admits_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "gonzo alpha beta", B: "gonzo gamma delta"},
+        {},
+        thresholds=DEFAULT_THRESHOLDS.__class__(min_token_coverage=1 / 3),
     )
 
-    assert [s.token for s in signals] == ["данные"]
+    assert [s.strength for s in signals] == [pytest.approx(1 / 3)]
 
 
-def test_punctuation_inside_a_title_does_not_split_a_claim() -> None:
-    signals = shared_title_tokens(
-        {A: "JetBrains-TV", B: "JetBrains Blog"},
-        thresholds=DEFAULT_THRESHOLDS,
-    )
-
-    assert [(s.token, s.token_channels) for s in signals] == [("jetbrains", 2)]
-
-
-def test_the_rarest_of_several_shared_tokens_wins() -> None:
-    signals = shared_title_tokens(
+def test_rarity_does_not_weigh() -> None:
+    """A token on two channels and one on three, each most of both names
+    it proposes: the same strength."""
+    signals = shared_tokens(
         {
-            A: " gonzo podcast main",
-            B: " gonzo podcast live",
-            C: "gonzo interviews",
+            A: "Podcast",
+            B: "Podcast AI",
+            C: "Kindred",
+            D: "Kindred AI",
+            E: "Kindred Hub",
         },
+        {},
         thresholds=DEFAULT_THRESHOLDS,
     )
 
-    by_pair = {s.pair: s.token for s in signals}
-    # `podcast` is on two channels and `gonzo` on three; each pair
-    # carries the rarest token it shares.
-    assert by_pair[(A, B)] == "podcast"
-    assert by_pair[(A, C)] == "gonzo"
-    assert by_pair[(B, C)] == "gonzo"
-
-
-def test_excluded_tokens_are_skipped_not_filtered_afterwards() -> None:
-    """A pair can still be proposed on a weaker token it also shares."""
-    signals = shared_title_tokens(
-        {A: "gonzo podcast main", B: "gonzo podcast live"},
-        thresholds=DEFAULT_THRESHOLDS,
-        excluding=frozenset({"gonzo"}),
-    )
-
-    assert [s.token for s in signals] == ["podcast"]
+    by_pair = {s.pair: s for s in signals}
+    assert by_pair[(A, B)].token_channels == 2
+    assert by_pair[(C, D)].token_channels == 3
+    assert by_pair[(A, B)].strength == by_pair[(C, D)].strength
 
 
 # --- description references --------------------------------------------

@@ -43,6 +43,7 @@ from itgraph.db.models import (
     YtRawChannel,
     YtRefDirection,
     YtRejectReason,
+    YtTokenField,
 )
 from itgraph.db.yt_channels import (
     Payload,
@@ -230,11 +231,16 @@ class Side:
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """The signals that proposed a pair, as the candidates table measured
-    them; ``None`` for one that did not fire."""
+    them; ``None`` for one that did not fire. The shared token comes with
+    the name it sat in, how many rare tokens the two names share there
+    and how much of each name the recorded one is."""
 
     ref_direction: YtRefDirection | None
     shared_token: str | None
     shared_token_channels: int | None
+    shared_token_field: YtTokenField | None
+    shared_token_shared: int | None
+    shared_token_coverage: float | None
     corroborated_token: str | None
     corroborated_token_channels: int | None
 
@@ -326,6 +332,9 @@ async def _cards(
                 YtAffiliationCandidate.ref_direction,
                 YtAffiliationCandidate.shared_token,
                 YtAffiliationCandidate.shared_token_channels,
+                YtAffiliationCandidate.shared_token_field,
+                YtAffiliationCandidate.shared_token_shared,
+                YtAffiliationCandidate.shared_token_coverage,
                 YtAffiliationCandidate.corroborated_token,
                 YtAffiliationCandidate.corroborated_token_channels,
             ),

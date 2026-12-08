@@ -18,11 +18,15 @@ implemented, and two behave differently from the obvious expectation:
   one-way references point at a channel with no stored description at
   all, so mutuality is usually *unknowable* rather than absent, and
   requiring it would measure metadata coverage instead of affiliation.
-* **A shared username token is usually a shared subject.** The tokens
-  carried by several channels are words like ``channel``, ``tech``,
-  ``news`` and ``data``. Rarity, not length, is what separates an author
-  from a topic — which is why the document-frequency cap exists and why
-  it is the parameter worth tuning.
+* **A shared token is usually a shared subject — unless it is most of
+  both names.** The tokens several channels carry are words like
+  ``channel``, ``tech``, ``news`` and ``data``, and how rare a token is
+  does not separate an author from a topic: measured on 2026-12-08, a
+  token on two channels was decided 15 : 25 and one on three 20 : 49.
+  What does is how much of the two names it is — two or more shared
+  tokens 4 : 0, one token covering at least 0.6 of each name 9 : 2,
+  everything below 24 : 39. So the cap stays as the bound on a subject,
+  and the coverage is the parameter worth tuning.
 
 They also barely corroborate each other: mutual-about and shared-token
 overlap in zero pairs, mutual-about and mutual-edges in zero,
@@ -34,7 +38,7 @@ signals before proposing a pair.
 A fifth signal was added after the four above had run for a fortnight,
 because a whole shape of family turned out to be invisible to all of
 them at once: a main channel with satellites sharing a handle. The
-rarity cap is what hides it — the more channels an author runs under one
+carrier cap is what hides it — the more channels an author runs under one
 handle, the more that handle looks like a subject — so the fifth signal
 reads the handle itself, and the note on :func:`named_handle_tokens` says
 how it separates one from the other.
@@ -45,7 +49,8 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from itgraph.db.models import AboutDirection
+from itgraph.affiliation_tokens import read_name, shared_token_pairs
+from itgraph.db.models import AboutDirection, TokenField
 from itgraph.derive.references import extract_text_references
 
 __all__ = [
@@ -63,7 +68,7 @@ __all__ = [
     "mutual_density",
     "named_handle_tokens",
     "outgoing_concentration",
-    "shared_username_tokens",
+    "shared_tokens",
 ]
 
 # A handle as it is written in a description, deliberately looser than
@@ -110,11 +115,18 @@ class Thresholds:
     min_out_edges: int = 20
     # 19 candidates at this floor, 38 at 0.5.
     max_share_min: float = 0.7
-    # Length alone cannot tell `podcast` from a company name — it is the
-    # cap below that does the work.
+    # Length alone cannot tell `podcast` from a company name — the cap
+    # and the coverage below do the work.
     min_token_length: int = 4
-    # 44 pairs at 3, 216 with no cap at all.
+    # A token on more channels than this is a subject, however much of a
+    # name it is. It bounds the pairs one token can produce and weighs
+    # nothing; three is the operator's decision of 2026-12-08.
     max_token_channels: int = 3
+    # How much of each of the two names one shared token has to be to
+    # propose a pair. Measured on the decided pairs on 2026-12-08: one
+    # token at it is 9 : 2 confirmed to rejected and everything below it
+    # 24 : 39; the whole rule at 0.5 decides 18 : 8 and at 0.4 23 : 16.
+    min_token_coverage: float = 0.6
     # 45 pairs at 5, 62 at 3.
     min_mutual_edges: int = 5
     # The named-handle signal's own cap, and not a rarity threshold: a
@@ -186,12 +198,21 @@ class AboutResult:
 
 @dataclass(frozen=True, slots=True)
 class TokenSignal:
-    """Two usernames sharing a token, and how rare that token is."""
+    """Two names sharing a token, and how much of them it is.
+
+    ``field`` is the name the token sat in — both usernames or both
+    titles; ``shared`` how many rare tokens the two names share there;
+    ``coverage`` how much of each name ``token`` is. ``token_channels``
+    counts the channels carrying it in either name.
+    """
 
     pair: Pair
     strength: float
     token: str
     token_channels: int
+    field: TokenField
+    shared: int
+    coverage: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,13 +327,34 @@ def description_references(
     return AboutResult(signals=signals, refs_outside_inventory=outside)
 
 
-def shared_username_tokens(
+# The fields of a name in the order `read_name` numbers them.
+_FIELDS = (TokenField.USERNAME, TokenField.TITLE)
+
+
+def shared_tokens(
     usernames: Mapping[int, str],
+    titles: Mapping[int, str],
     *,
     thresholds: Thresholds,
+    chats: frozenset[int] = frozenset(),
     excluding: frozenset[str] = frozenset(),
 ) -> list[TokenSignal]:
-    """Pairs proposed by a username token rare enough to mean something.
+    """Pairs proposed by a token two names share, in the same field.
+
+    A channel carries a token from its username or from its title, and
+    the token proposes a pair only where it sits in the same field of
+    both names: a brand written in one channel's title is not matched
+    against another channel's username. What a shared token is worth is
+    :func:`itgraph.affiliation_tokens.shared_token_pairs`'s, read by
+    both platforms — two or more shared tokens, or one covering at least
+    ``min_token_coverage`` of each name.
+
+    ``chats`` names the channels recorded as another channel's
+    discussion chat. A chat carries no token here: it is in no token's
+    carrier set — a parent's own chat would make the parent's name look
+    common — and it stands in no pair. Its link to its parent is already
+    a recorded relationship, and chats stay candidates until the
+    operator decides what to do with them.
 
     ``excluding`` names tokens already read by another signal — in
     practice the handles :func:`named_handle_tokens` fired on. They are
@@ -321,49 +363,33 @@ def shared_username_tokens(
     it also shares. Reading one shared token twice would count a single
     observation twice and rank the pair above one carrying a token plus
     an independent edge signal.
-
-    Strength is ``(M + 1 − d) / M`` for a token carried by ``d`` channels
-    under a cap of ``M``: rarest scores highest, and a token at the cap
-    still scores above nothing. The cap is the signal. Without it the
-    corpus yields 216 pairs, most of them from ``channel``, ``tech``,
-    ``news``, ``jobs`` and ``data`` — five topics shared by 5 to 11
-    unrelated channels each. With it, 44.
-
-    Where two channels share several tokens the rarest one wins: it is
-    the one carrying the claim. Ties are broken on the longer token and
-    then alphabetically, and that is not cosmetic — two channels named
-    ``fake_gonzo_main`` and ``fake_gonzo_pod`` share ``fake`` and
-    ``gonzo`` at identical rarity, and ``_tokens`` returns a *set*, whose
-    iteration order for strings moves with the interpreter's hash seed.
-    Without a total order here the same input reports a different token
-    from run to run, which is invisible until it is not.
     """
-    by_token: dict[str, list[int]] = defaultdict(list)
-    for channel_id, username in usernames.items():
-        for token in _tokens(username, thresholds.min_token_length):
-            by_token[token].append(channel_id)
-
-    strongest: dict[Pair, TokenSignal] = {}
-    cap = thresholds.max_token_channels
-    for token, channels in by_token.items():
-        count = len(channels)
-        if count < 2 or count > cap or token in excluding:
-            continue
-        strength = (cap + 1 - count) / cap
-        for index, first in enumerate(channels):
-            for second in channels[index + 1 :]:
-                pair = ordered(first, second)
-                current = strongest.get(pair)
-                if current is None or _beats(
-                    strength, token, current.strength, current.token
-                ):
-                    strongest[pair] = TokenSignal(
-                        pair=pair,
-                        strength=strength,
-                        token=token,
-                        token_channels=count,
-                    )
-    return list(strongest.values())
+    names = {
+        channel: read_name(
+            usernames.get(channel),
+            titles.get(channel),
+            thresholds.min_token_length,
+        )
+        for channel in usernames.keys() | titles.keys()
+        if channel not in chats
+    }
+    return [
+        TokenSignal(
+            pair=ordered(found.first, found.second),
+            strength=found.strength,
+            token=found.token,
+            token_channels=found.channels,
+            field=_FIELDS[found.field],
+            shared=found.shared,
+            coverage=found.coverage,
+        )
+        for found in shared_token_pairs(
+            names,
+            max_channels=thresholds.max_token_channels,
+            min_coverage=thresholds.min_token_coverage,
+            excluding=excluding,
+        )
+    ]
 
 
 def _beats(
@@ -371,9 +397,10 @@ def _beats(
 ) -> bool:
     """Whether this token is the better claim about the pair.
 
-    Rarer first, then longer, then alphabetical. The last two are
-    arbitrary as claims and essential as an ordering: they make the
-    result independent of the set iteration order that produced it.
+    The stronger claim first, then the longer token, then alphabetical.
+    The last two are arbitrary as claims and essential as an ordering:
+    they make the result independent of the set iteration order that
+    produced it.
     """
     return (strength, len(token), other_token) > (
         other_strength,
@@ -396,6 +423,10 @@ def named_handle_tokens(
     and four sibling usernames share. Every pair among the carriers is
     then proposed.
 
+    A username is read here by its separators alone, as it always was.
+    The edge of a capital letter belongs to :func:`shared_tokens` alone:
+    under it any part of a fused handle would sign a group.
+
     **The carrier requirement is the whole precision of the signal**, and
     it is measured rather than assumed. Accepting a handle named in *any*
     description admits `@yandex` — carried by 13 usernames and named by a
@@ -403,24 +434,22 @@ def named_handle_tokens(
     reading is "an author signing their own work"; a third party naming a
     brand is a different fact, and on this corpus it is the noisy one.
 
-    **Strength is a flat ``1.0``, whatever ``d``.** The rarity formula
-    used by :func:`shared_username_tokens` is deliberately not reused:
-    ``(M + 1 − d) / M`` collapses to ``1/M`` exactly at the cap, so
-    raising that cap to admit a five-channel family also ranks it last —
-    the behaviour this signal exists to route around. Five channels
-    signing one handle are not weaker evidence than two.
+    **Strength is a flat ``1.0``, whatever ``d``.** Five channels signing
+    one handle are not weaker evidence than two. This is the signal the
+    shared token signal cannot serve: its cap makes a handle on more
+    channels than it a subject, and would leave out the very family this
+    signal was written for.
 
-    Where two signed handles reach one pair the stronger claim wins by
-    the same total order :func:`_beats` applies to shared tokens — longer
-    token, then alphabetical. Arbitrary as a claim and essential as an
-    ordering: `_tokens` returns a *set*, whose iteration order for
-    strings moves with the interpreter's hash seed, and the stored handle
-    is what the operator reviews the pair on.
+    Where two signed handles reach one pair the longer token wins, then
+    the alphabetically first, by :func:`_beats`. Arbitrary as a claim and
+    essential as an ordering: `_separator_parts` returns a *set*, whose
+    iteration order for strings moves with the interpreter's hash seed,
+    and the stored handle is what the operator reviews the pair on.
     """
     by_token: dict[str, list[int]] = defaultdict(list)
     carried: dict[int, set[str]] = {}
     for channel_id, username in usernames.items():
-        tokens = _tokens(username, thresholds.min_token_length)
+        tokens = _separator_parts(username, thresholds.min_token_length)
         carried[channel_id] = tokens
         for token in tokens:
             by_token[token].append(channel_id)
@@ -543,12 +572,15 @@ def mutual_density(
     return signals
 
 
-def _tokens(username: str, min_length: int) -> set[str]:
+def _separator_parts(username: str, min_length: int) -> set[str]:
     """The parts of a username long enough to carry a claim.
 
-    Split on the two separators Telegram usernames actually use. A
-    username with no separator is one token, which is what makes a pair
-    of channels named alike but written as one word reachable at all.
+    Split on underscore and hyphen, and on nothing else: where a fused
+    word ends is not this signal's to say — the edge of a capital letter
+    is read by :func:`itgraph.affiliation_tokens.username_tokens`, for
+    :func:`shared_tokens` alone. A username with no separator is one
+    token, which is what makes a pair of channels named alike but
+    written as one word reachable at all.
     """
     return {
         part

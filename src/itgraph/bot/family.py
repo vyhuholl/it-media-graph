@@ -33,8 +33,10 @@ from itgraph.bot.yt_review import Press as YtPress
 from itgraph.db.models import (
     AboutDirection,
     AffiliationDecision,
+    TokenField,
     YtChannelKind,
     YtRefDirection,
+    YtTokenField,
 )
 from itgraph.db.tg_affiliation_offers import Evidence as TgEvidence
 from itgraph.db.yt_affiliation_offers import Evidence as YtEvidence
@@ -131,22 +133,53 @@ def _others(count: int) -> str:
     )
 
 
+def _counted(count: int, one: str, few: str, many: str) -> str:
+    """A count with its noun in the form Russian gives it: "1 канал", "2
+    канала", "5 каналов"."""
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} {one}"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} {few}"
+    return f"{count} {many}"
+
+
 def _carriers(count: int) -> str:
     """A count of channels carrying a word: "1 канал", "2 канала", "5
     каналов"."""
-    if count % 10 == 1 and count % 100 != 11:
-        noun = "канал"
-    elif count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
-        noun = "канала"
-    else:
-        noun = "каналов"
-    return f"{count} {noun}"
+    return _counted(count, "канал", "канала", "каналов")
 
 
 def _times(count: int) -> str:
     """A count of times: "1 раз", "2 раза", "13 раз"."""
-    few = count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14)
-    return f"{count} {'раза' if few else 'раз'}"
+    return _counted(count, "раз", "раза", "раз")
+
+
+_SPELLED = {2: "два", 3: "три", 4: "четыре"}
+
+
+def _shared_words(count: int) -> str:
+    """A count of the words two names share, as a sentence carries it:
+    «два общих слова», «три общих слова», «5 общих слов»."""
+    if count in _SPELLED:
+        return f"{_SPELLED[count]} общих слова"
+    return _counted(count, "общее слово", "общих слова", "общих слов")
+
+
+def _shared_token(token: str, channels: int, shared: int, where: str) -> str:
+    """The clause of a token two names share: where it sat, how many
+    words the names share there and which of them is recorded, and how
+    many channels besides the pair's own two carry it."""
+    # The pair's own two are no one else's.
+    others = max(channels, 2) - 2
+    further = (
+        "больше ни у кого" if others < 1 else f"оно ещё у {_others(others)}"
+    )
+    if shared >= 2:
+        return (
+            f"в {where} {_shared_words(shared)}, среди них "
+            f"„{token}“ — {further}"
+        )
+    return f"в {where} общее слово „{token}“ — {further}"
 
 
 def _reference(
@@ -170,15 +203,21 @@ def _tg_clauses(a: Named, b: Named, evidence: TgEvidence) -> list[str]:
     if evidence.about_direction is not None:
         said.append(_reference(evidence.about_direction, a, b))
     if evidence.shared_token is not None:
-        token = _escape(evidence.shared_token)
-        # The pair's own two are no one else's.
-        others = (evidence.shared_token_channels or 2) - 2
-        further = (
-            "больше ни у кого"
-            if others < 1
-            else f"оно ещё у {_others(others)}"
+        # A pair measured before the token said which name it sat in was
+        # measured on the usernames, which were all the signal read.
+        where = (
+            "названиях"
+            if evidence.shared_token_field is TokenField.TITLE
+            else "юзернеймах"
         )
-        said.append(f"в юзернеймах общее слово „{token}“ — {further}")
+        said.append(
+            _shared_token(
+                _escape(evidence.shared_token),
+                evidence.shared_token_channels or 2,
+                evidence.shared_token_shared or 1,
+                where,
+            )
+        )
     if evidence.handle_token is not None:
         said.append(
             f"@{_escape(evidence.handle_token)} подписан в описании одного "
@@ -207,14 +246,21 @@ def _yt_clauses(a: Named, b: Named, evidence: YtEvidence) -> list[str]:
     if evidence.ref_direction is not None:
         said.append(_reference(evidence.ref_direction, a, b))
     if evidence.shared_token is not None:
-        token = _escape(evidence.shared_token)
-        others = (evidence.shared_token_channels or 2) - 2
-        further = (
-            "больше ни у кого"
-            if others < 1
-            else f"оно ещё у {_others(others)}"
+        # A pair measured before the token said which name it sat in was
+        # measured on the titles, which were all the signal read.
+        where = (
+            "хэндлах"
+            if evidence.shared_token_field is YtTokenField.HANDLE
+            else "названиях"
         )
-        said.append(f"в названиях общее редкое слово „{token}“ — {further}")
+        said.append(
+            _shared_token(
+                _escape(evidence.shared_token),
+                evidence.shared_token_channels or 2,
+                evidence.shared_token_shared or 1,
+                where,
+            )
+        )
     if evidence.corroborated_token is not None:
         token = _escape(evidence.corroborated_token)
         said.append(

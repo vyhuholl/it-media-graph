@@ -3,17 +3,18 @@
 ``test_tg_affiliation_db.py``'s load-bearing property, carried over: a
 re-run refreshes the measurement and never the decision, and a pair
 hidden for want of a seed is stored anyway so accepting the channel
-next week needs no recomputation. What is YouTube's own here is the
-read-time join — the titles and handles live in the payloads and in no
-copied column, so a gone payload must degrade the row to ids and
-statuses rather than break the reading.
+next week needs no recomputation — while a signal proposes it; one no
+signal proposes any more is taken back by the run that left it out.
+What is YouTube's own here is the read-time join — the titles and
+handles live in the payloads and in no copied column, so a gone payload
+must degrade the row to ids and statuses rather than break the reading.
 """
 
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from ytfakes import channel_id, channel_resource
 
 from itgraph.db.models import (
@@ -22,9 +23,11 @@ from itgraph.db.models import (
     YtChannel,
     YtChannelKind,
     YtLang,
+    YtTokenField,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_affiliation import (
+    CandidateRow,
     list_candidates,
     load_inventory,
     record_run,
@@ -53,6 +56,17 @@ A = channel_id(1)
 B = channel_id(2)
 C = channel_id(3)
 D = channel_id(4)
+E = channel_id(5)
+
+# Five channels whose handles are fused words no other shares; the first
+# two titles share a token, and no other pair does.
+NAMED = {
+    A: "Fakey One",
+    B: "Fakey Two",
+    C: "Kindred Hub",
+    D: "Lonely Words",
+    E: "Quiet Notes",
+}
 
 # Two ids whose two orders disagree: code points rank the uppercase B
 # of UCB… before the lowercase a of UCa…, a linguistic collation — the
@@ -96,6 +110,39 @@ async def seed(database: Database, *, in_scope: bool = True) -> None:
                 record.lang = YtLang.EN
 
 
+async def seed_named(
+    database: Database, *, seeds: tuple[str, ...] = ()
+) -> None:
+    """The named channels, each with a fused handle of its own, none in
+    scope unless ``seeds`` names it."""
+    async with database.session() as session:
+        await create_channels(session, list(NAMED))
+        await store_payloads(
+            session,
+            {
+                channel: channel_resource(
+                    number, handle=f"channel{number}", title=title
+                )
+                for number, (channel, title) in enumerate(NAMED.items(), 1)
+            },
+            fetched_at=datetime.now(UTC),
+        )
+        # A seed is labelled, the inventory's check insists on it.
+        for channel in seeds:
+            record = await session.get(YtChannel, channel)
+            assert record is not None
+            record.status = ChannelStatus.SEED
+            record.kind = YtChannelKind.PERSONAL
+            record.lang = YtLang.EN
+
+
+async def detect(database: Database) -> None:
+    """A run over the stored payloads, on the defaults."""
+    await run_detection(
+        database, thresholds=DEFAULT_THRESHOLDS, weights=DEFAULT_WEIGHTS
+    )
+
+
 def a_detection(refs_outside: int = 0) -> Detection:
     return Detection(
         candidates=[],
@@ -130,7 +177,9 @@ async def test_a_run_records_its_parameters_and_coverage(
         await record_run(
             session,
             a_detection(refs_outside=37),
-            thresholds=Thresholds(max_corroborated_channels=45),
+            thresholds=Thresholds(
+                max_corroborated_channels=45, min_token_coverage=0.55
+            ),
             weights=Weights(group=1.5),
         )
 
@@ -139,15 +188,42 @@ async def test_a_run_records_its_parameters_and_coverage(
             await session.execute(
                 text(
                     "SELECT min_token_length, max_token_channels, "
-                    "max_corroborated_channels, weight_reference, "
-                    "weight_group, weight_token, channels_scored, "
-                    "with_payload, with_description, refs_outside_inventory "
-                    "FROM yt_affiliation_runs"
+                    "max_corroborated_channels, min_token_coverage, "
+                    "weight_reference, weight_group, weight_token, "
+                    "channels_scored, with_payload, with_description, "
+                    "refs_outside_inventory FROM yt_affiliation_runs"
                 )
             )
         ).one()
 
-    assert row == (4, 3, 45, 1.0, 1.5, 0.6, 3, 3, 3, 37)
+    assert row == (4, 3, 45, 0.55, 1.0, 1.5, 0.6, 3, 3, 3, 37)
+
+
+async def test_a_run_from_before_the_gate_reads_back(
+    database: Database,
+) -> None:
+    """`min_token_coverage` is nullable, and null is the honest value for
+    a run that predates the gate — inserted the way such a row exists on
+    disk, without the column."""
+    await seed(database)
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO yt_affiliation_runs (min_token_length, "
+                "max_token_channels, max_corroborated_channels, "
+                "weight_reference, weight_group, weight_token, "
+                "channels_scored, with_payload, with_description, "
+                "refs_outside_inventory) "
+                "VALUES (4, 3, 50, 1.0, 1.0, 0.6, 3, 3, 3, 0)"
+            )
+        )
+
+    async with database.session() as session:
+        coverage = await session.scalar(
+            text("SELECT min_token_coverage FROM yt_affiliation_runs")
+        )
+
+    assert coverage is None
 
 
 async def test_a_run_leaves_the_payloads_it_read_alone(
@@ -202,6 +278,9 @@ async def test_a_candidate_is_stored_with_its_evidence(
                 ref_direction=YtRefDirection.MUTUAL,
                 shared_token="gonzo",
                 shared_token_channels=2,
+                shared_token_field=YtTokenField.HANDLE,
+                shared_token_shared=1,
+                shared_token_coverage=5 / 7,
             )
         ],
     )
@@ -213,6 +292,9 @@ async def test_a_candidate_is_stored_with_its_evidence(
     assert rows[0].channel_a == A
     assert rows[0].ref_direction == "mutual"
     assert rows[0].shared_token == "gonzo"
+    assert rows[0].shared_token_field == "handle"
+    assert rows[0].shared_token_shared == 1
+    assert rows[0].shared_token_coverage == pytest.approx(5 / 7)
     # Title and handle joined from the payload at read time, stored nowhere.
     assert rows[0].title_a == "Fake Channel 1"
     assert rows[0].handle_a == "example1"
@@ -555,11 +637,12 @@ async def test_the_inventory_load_builds_the_family_key(
     assert inventory.handles["example1"] == frozenset({A})
 
 
-async def test_the_inventory_load_lowercases_handles(
+async def test_the_inventory_load_reads_a_handle_both_ways(
     database: Database,
 ) -> None:
-    """So a handle parsed out of a description matches a stored one,
-    whatever case the customUrl carries."""
+    """As the platform stores it, for the shared token signal, which
+    reads a camel-case boundary off the spelling; and lowercased, for the
+    lookup a reference in a description resolves through."""
     await seed(database)
     async with database.session() as session:
         await store_payloads(
@@ -571,7 +654,60 @@ async def test_the_inventory_load_lowercases_handles(
     async with database.session() as session:
         inventory = await load_inventory(session)
 
+    assert inventory.channel_handles[A] == "MixedCase"
     assert inventory.handles["mixedcase"] == frozenset({A})
+    assert inventory.channel_handles[B] == "example2"
+
+
+async def test_a_channel_whose_payload_carries_a_handle_is_paired_by_it(
+    database: Database,
+) -> None:
+    """Two handles sharing a token, and titles that share nothing."""
+    await seed(database)
+    async with database.session() as session:
+        await store_payloads(
+            session,
+            {
+                A: channel_resource(1, handle="fakey_one", title="Alpha One"),
+                B: channel_resource(2, handle="fakey_two", title="Beta Two"),
+            },
+            fetched_at=datetime.now(UTC),
+        )
+
+    summary = await run_detection(
+        database, thresholds=DEFAULT_THRESHOLDS, weights=DEFAULT_WEIGHTS
+    )
+
+    assert [
+        (
+            row.channel_a,
+            row.channel_b,
+            row.shared_token,
+            row.shared_token_field,
+        )
+        for row in summary.rows
+        if row.channel_b == B
+    ] == [(A, B, "fakey", "handle")]
+
+
+async def test_a_channel_with_no_payload_shares_no_token(
+    database: Database,
+) -> None:
+    """Its record stays and nothing of it is left to share: the pairs it
+    stood in are not proposed, and the pair of the two channels with
+    payloads still is."""
+    await seed(database)
+    async with database.session() as session:
+        await session.execute(
+            text("DELETE FROM yt_raw_channels WHERE channel_id = :c"), {"c": C}
+        )
+
+    summary = await run_detection(
+        database, thresholds=DEFAULT_THRESHOLDS, weights=DEFAULT_WEIGHTS
+    )
+
+    assert summary.proposed == 1
+    assert [(row.channel_a, row.channel_b) for row in summary.rows] == [(A, B)]
 
 
 async def test_a_pair_with_no_seed_in_it_is_not_shown(
@@ -618,3 +754,181 @@ async def test_the_hidden_pair_is_stored_and_reachable(
         rows = await list_candidates(session, seeds_only=False)
 
     assert [row.channel_b for row in rows] == [B]
+
+
+async def test_a_row_decided_before_the_gate_keeps_its_nulls(
+    database: Database,
+) -> None:
+    """The three columns are the gate's. A row measured before it keeps
+    its token and its carrier count with nothing in them, which the
+    check allows; inserted the way such a row exists on disk."""
+    await seed(database)
+    run_id = await store(database, [])
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO yt_affiliation_candidates "
+                "(channel_a, channel_b, score, run_id, shared_token, "
+                "shared_token_channels, decision, decided_at) "
+                "VALUES (:a, :b, 0.6, :run, 'fake', 2, 'rejected', now())"
+            ),
+            {"a": A, "b": B, "run": run_id},
+        )
+
+    async with database.session() as session:
+        rows = await list_candidates(session, include_decided=True)
+
+    assert (rows[0].shared_token, rows[0].shared_token_channels) == ("fake", 2)
+    assert (
+        rows[0].shared_token_field,
+        rows[0].shared_token_shared,
+        rows[0].shared_token_coverage,
+    ) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        # Never without the token.
+        ("NULL", "'title'", "1", "0.5"),
+        # The three together.
+        ("'fake'", "'title'", "NULL", "0.5"),
+        # A count, and a share.
+        ("'fake'", "'title'", "0", "0.5"),
+        ("'fake'", "'title'", "1", "1.5"),
+        ("'fake'", "'title'", "1", "0"),
+        # A field YouTube's channels have no name in: the enum refuses
+        # it, the check the rest.
+        ("'fake'", "'username'", "1", "0.5"),
+    ],
+)
+async def test_shared_token_evidence_that_breaks_its_rules_is_refused(
+    database: Database, evidence: tuple[str, str, str, str]
+) -> None:
+    """The check and the enum hold a row written by hand to what the
+    signal writes: the token, its field, the count and the coverage."""
+    await seed(database)
+    run_id = await store(database, [])
+
+    with pytest.raises(DBAPIError):
+        async with database.session() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO yt_affiliation_candidates "
+                    "(channel_a, channel_b, score, run_id, shared_token, "
+                    "shared_token_field, shared_token_shared, "
+                    "shared_token_coverage) "
+                    f"VALUES (:a, :b, 1.0, :run, {', '.join(evidence)})"
+                ),
+                {"a": A, "b": B, "run": run_id},
+            )
+
+
+# --- a hidden pair no longer proposed is removed ------------------------
+
+
+async def stored(
+    database: Database, *, review_list: bool = False
+) -> list[CandidateRow]:
+    """Every stored pair with its decision, by pair; with
+    ``review_list``, only what the operator's list shows."""
+    async with database.session() as session:
+        rows = await list_candidates(
+            session, seeds_only=review_list, include_decided=True
+        )
+    return sorted(rows, key=lambda row: (row.channel_a, row.channel_b))
+
+
+def decided(
+    rows: list[CandidateRow],
+) -> list[tuple[str, str, AffiliationDecision]]:
+    return [(row.channel_a, row.channel_b, row.decision) for row in rows]
+
+
+async def test_a_hidden_question_nobody_asks_any_more_is_removed(
+    database: Database,
+) -> None:
+    """The run proposes one hidden pair of its own, which stays; no
+    signal proposes the stored one, which goes."""
+    await seed_named(database)
+    await store(database, [Candidate(pair=ordered(C, D), score=0.9)])
+    await detect(database)
+
+    assert decided(await stored(database)) == [
+        (*ordered(A, B), AffiliationDecision.PENDING)
+    ]
+
+
+async def test_a_run_that_proposes_nothing_removes_every_hidden_pair(
+    database: Database,
+) -> None:
+    await seed_named(database)
+    await store(
+        database,
+        [
+            Candidate(pair=ordered(C, D), score=0.9),
+            Candidate(pair=ordered(C, E), score=0.8),
+        ],
+    )
+    async with database.session() as session:
+        # The one pair the payloads could propose loses its shared token.
+        await store_payloads(
+            session,
+            {A: channel_resource(1, handle="channel1", title="Other Name")},
+            fetched_at=datetime.now(UTC),
+        )
+
+    await detect(database)
+
+    assert await stored(database) == []
+
+
+async def test_a_decided_pair_is_kept(database: Database) -> None:
+    """Confirmed or rejected and proposed by nobody: both stay stored,
+    with their decision."""
+    await seed_named(database)
+    await store(
+        database,
+        [
+            Candidate(pair=ordered(C, D), score=0.9),
+            Candidate(pair=ordered(C, E), score=0.8),
+        ],
+    )
+    async with database.session() as session:
+        await confirm_affiliation(session, [*ordered(C, D)])
+        await reject_affiliation(session, *ordered(C, E))
+    await detect(database)
+
+    assert decided(await stored(database)) == [
+        (*ordered(A, B), AffiliationDecision.PENDING),
+        (*ordered(C, D), AffiliationDecision.CONFIRMED),
+        (*ordered(C, E), AffiliationDecision.REJECTED),
+    ]
+
+
+async def test_a_shown_pair_is_left_to_the_operator(
+    database: Database,
+) -> None:
+    """A seed on a side keeps a pair no signal proposes on the review
+    list, awaiting review."""
+    await seed_named(database, seeds=(C,))
+    await store(database, [Candidate(pair=ordered(C, D), score=0.9)])
+    await detect(database)
+
+    assert decided(await stored(database, review_list=True)) == [
+        (*ordered(C, D), AffiliationDecision.PENDING)
+    ]
+
+
+async def test_a_hidden_pair_still_proposed_is_kept(
+    database: Database,
+) -> None:
+    """Stored by an older run and measured again by this one."""
+    await seed_named(database)
+    await store(database, [Candidate(pair=ordered(A, B), score=0.1)])
+    await detect(database)
+
+    rows = await stored(database)
+    assert decided(rows) == [(*ordered(A, B), AffiliationDecision.PENDING)]
+    assert rows[0].score == pytest.approx(DEFAULT_WEIGHTS.token * 5 / 8)
+    assert rows[0].shared_token_field == "title"

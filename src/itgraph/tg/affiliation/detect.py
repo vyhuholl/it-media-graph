@@ -5,8 +5,9 @@ enough to propose a pair, and that is a measurement rather than a
 preference: on the corpus this was built for, mutual description
 references and shared username tokens overlap in **zero** pairs, mutual
 descriptions and mutual edges in zero, concentration and shared tokens in
-6 of 19. A rule demanding two independent signals before proposing
-anything would propose almost nothing.
+6 of 19 — shared *username* tokens, all the shared token signal read
+when this was measured. A rule demanding two independent signals before
+proposing anything would propose almost nothing.
 
 So the score orders a reading list, it does not measure confidence.
 Nothing here decides that two channels share an author — the ranking
@@ -17,7 +18,7 @@ only place a family is ever recorded.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from itgraph.db.models import AboutDirection
+from itgraph.db.models import AboutDirection, TokenField
 from itgraph.tg.affiliation.signals import (
     EdgeCounts,
     Pair,
@@ -27,7 +28,7 @@ from itgraph.tg.affiliation.signals import (
     mutual_density,
     named_handle_tokens,
     outgoing_concentration,
-    shared_username_tokens,
+    shared_tokens,
 )
 
 __all__ = [
@@ -56,8 +57,11 @@ class Inventory:
     them is testable without a database.
     """
 
-    # Normalized username per channel; a channel without one is absent.
+    # The username per channel, as the platform stores it: a camel-case
+    # boundary is read off the spelling. A channel without one is absent.
     usernames: Mapping[int, str]
+    # The title per channel; a channel without one is absent.
+    titles: Mapping[int, str]
     # Stored `about` text per channel; a channel without one is absent.
     descriptions: Mapping[int, str]
     # (source, destination) -> edge count, already filtered to the edge
@@ -89,6 +93,11 @@ class Candidate:
     about_direction: AboutDirection | None = None
     shared_token: str | None = None
     shared_token_channels: int | None = None
+    # Which name the shared token sat in, how many rare tokens the two
+    # names share there, and how much of each name the recorded one is.
+    shared_token_field: TokenField | None = None
+    shared_token_shared: int | None = None
+    shared_token_coverage: float | None = None
     handle_token: str | None = None
     handle_token_channels: int | None = None
     out_share: float | None = None
@@ -119,15 +128,21 @@ def validate_parameters(
 ) -> None:
     """Refuse a parameter that cannot mean anything, before any work.
 
-    A share is a ratio and lives in ``[0, 1]``; a minimum below one
-    admits everything; a negative weight would rank a signal's absence
-    above its presence. Each is named in the error, because a run that
-    fails silently on a typo is worse than one that never started.
+    A share is a ratio and lives in ``[0, 1]``, and a minimum coverage of
+    nothing would admit every shared token; a minimum below one admits
+    everything; a negative weight would rank a signal's absence above its
+    presence. Each is named in the error, because a run that fails
+    silently on a typo is worse than one that never started.
     """
     if not 0.0 <= thresholds.max_share_min <= 1.0:
         raise InvalidParameterError(
             f"max_share_min must be between 0 and 1, "
             f"got {thresholds.max_share_min}"
+        )
+    if not 0.0 < thresholds.min_token_coverage <= 1.0:
+        raise InvalidParameterError(
+            "min_token_coverage must be above 0 and at most 1 — it is a "
+            f"share of a name, got {thresholds.min_token_coverage}"
         )
     for name in ("min_out_edges", "min_token_length", "min_mutual_edges"):
         value = getattr(thresholds, name)
@@ -176,8 +191,11 @@ def detect(
 
     about = description_references(
         inventory.descriptions,
+        # Lowercased here, where the lookup is built: a handle parsed out
+        # of a description is lowercase, while the shared token signal
+        # needs the username as the platform stores it.
         channel_by_username={
-            username: channel_id
+            username.lower(): channel_id
             for channel_id, username in inventory.usernames.items()
         },
         known_channels=inventory.known_channels,
@@ -187,8 +205,8 @@ def detect(
         entry.score += weights.about * about_signal.strength
         entry.about_direction = about_signal.direction
 
-    # Before the rarity signal, because what it fires on is what the
-    # rarity signal must not read a second time.
+    # Before the shared token signal, because what it fires on is what
+    # that signal must not read a second time.
     handle_signals = named_handle_tokens(
         inventory.usernames, inventory.descriptions, thresholds=thresholds
     )
@@ -198,26 +216,28 @@ def detect(
         entry.handle_token = handle_signal.token
         entry.handle_token_channels = handle_signal.token_channels
 
-    # A signed handle and a rare token are two readings of *one*
-    # observation — these usernames share this token — so the handle
-    # signal's tokens are withheld from the rarity signal and the
+    # A signed handle and a shared token are two readings of *one*
+    # observation — these names share this token — so the handle
+    # signal's tokens are withheld from the shared token signal and the
     # observation contributes once. Summing both would rank a pair whose
     # token happens to be signed above a pair carrying a token plus an
     # independent edge signal, and the score orders a reading list.
-    #
-    # Measured when the rule was written: it changes no shown pair. The
-    # seven signed groups small enough for both signals to fire had every
-    # pair already excluded as one family or as a chat with its parent,
-    # and the two that produce anything sit above the rarity cap. Settled
-    # on principle while it was still free.
     signed = frozenset(signal.token for signal in handle_signals)
-    for token_signal in shared_username_tokens(
-        inventory.usernames, thresholds=thresholds, excluding=signed
+    for token_signal in shared_tokens(
+        inventory.usernames,
+        inventory.titles,
+        thresholds=thresholds,
+        # A discussion chat carries no token, as `shared_tokens` says.
+        chats=frozenset(inventory.linked_to),
+        excluding=signed,
     ):
         entry = entry_for(token_signal.pair)
         entry.score += weights.token * token_signal.strength
         entry.shared_token = token_signal.token
         entry.shared_token_channels = token_signal.token_channels
+        entry.shared_token_field = token_signal.field
+        entry.shared_token_shared = token_signal.shared
+        entry.shared_token_coverage = token_signal.coverage
 
     for share_signal in outgoing_concentration(
         inventory.edges, thresholds=thresholds

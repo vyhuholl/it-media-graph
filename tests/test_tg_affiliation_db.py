@@ -2,7 +2,8 @@
 
 The load-bearing property here is that re-running detection refreshes the
 measurement and never the decision — that is what lets a threshold be
-re-tried as often as the operator likes.
+re-tried as often as the operator likes — and that a run takes back only
+the hidden pairs no signal of it proposes.
 """
 
 from datetime import UTC, datetime
@@ -17,9 +18,11 @@ from itgraph.db.models import (
     AffiliationRun,
     DiscoverySource,
     EdgeKind,
+    TokenField,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_affiliation import (
+    CandidateRow,
     list_candidates,
     load_inventory,
     record_run,
@@ -34,14 +37,26 @@ from itgraph.db.tg_channels import (
     upsert_channels,
 )
 from itgraph.tg.affiliation.detect import Candidate, Detection
+from itgraph.tg.affiliation.run import run_detection
 from itgraph.tg.affiliation.signals import Thresholds, Weights
 
 A = 1001
 B = 1002
 C = 1003
 D = 1004
+E = 1005
 
 BOTH_KINDS = [EdgeKind.FORWARD, EdgeKind.MENTION]
+
+# Five channels whose usernames share nothing; the first two share a
+# token in their titles, and no other pair does.
+NAMED = {
+    A: "Fakey One",
+    B: "Fakey Two",
+    C: "Kindred Hub",
+    D: "Lonely Words",
+    E: "Quiet Notes",
+}
 
 
 async def seed(database: Database, *, in_scope: bool = True) -> None:
@@ -70,6 +85,43 @@ async def seed(database: Database, *, in_scope: bool = True) -> None:
             await session.execute(
                 text("UPDATE tg_channels SET status = 'seed'")
             )
+
+
+async def seed_named(
+    database: Database, *, seeds: tuple[int, ...] = ()
+) -> None:
+    """The named channels, none in scope unless ``seeds`` names it."""
+    async with database.session() as session:
+        await upsert_channels(
+            session,
+            [
+                DiscoveredChannel(
+                    tg_id=tg_id,
+                    username=f"channel{tg_id}",
+                    title=title,
+                    is_chat=False,
+                )
+                for tg_id, title in NAMED.items()
+            ],
+            discovered_via=DiscoverySource.OWN_SUBSCRIPTIONS,
+        )
+        if seeds:
+            await session.execute(
+                text(
+                    "UPDATE tg_channels SET status = 'seed' WHERE tg_id = :one"
+                ),
+                [{"one": tg_id} for tg_id in seeds],
+            )
+
+
+async def detect(database: Database) -> None:
+    """A run over the stored inventory, on the defaults."""
+    await run_detection(
+        database,
+        thresholds=Thresholds(),
+        weights=Weights(),
+        edge_kinds=BOTH_KINDS,
+    )
 
 
 def a_detection(refs_outside: int = 0) -> Detection:
@@ -106,7 +158,7 @@ async def test_a_run_records_its_parameters_and_coverage(
         await record_run(
             session,
             a_detection(refs_outside=134),
-            thresholds=Thresholds(max_share_min=0.55),
+            thresholds=Thresholds(max_share_min=0.55, min_token_coverage=0.55),
             weights=Weights(about=2.0),
             edge_kinds=[EdgeKind.FORWARD],
         )
@@ -115,13 +167,14 @@ async def test_a_run_records_its_parameters_and_coverage(
         row = (
             await session.execute(
                 text(
-                    "SELECT max_share_min, weight_about, edge_kinds, "
-                    "refs_outside_inventory FROM tg_affiliation_runs"
+                    "SELECT max_share_min, min_token_coverage, weight_about, "
+                    "edge_kinds, refs_outside_inventory "
+                    "FROM tg_affiliation_runs"
                 )
             )
         ).one()
 
-    assert row == (0.55, 2.0, ["forward"], 134)
+    assert row == (0.55, 0.55, 2.0, ["forward"], 134)
 
 
 async def test_a_candidate_is_stored_with_its_evidence(
@@ -137,6 +190,9 @@ async def test_a_candidate_is_stored_with_its_evidence(
                 about_direction=AboutDirection.MUTUAL,
                 shared_token="gonzo",
                 shared_token_channels=2,
+                shared_token_field=TokenField.TITLE,
+                shared_token_shared=1,
+                shared_token_coverage=5 / 7,
             )
         ],
     )
@@ -148,7 +204,81 @@ async def test_a_candidate_is_stored_with_its_evidence(
     assert rows[0].channel_a == A
     assert rows[0].about_direction == "mutual"
     assert rows[0].shared_token == "gonzo"
+    assert rows[0].shared_token_field == "title"
+    assert rows[0].shared_token_shared == 1
+    assert rows[0].shared_token_coverage == pytest.approx(5 / 7)
     assert rows[0].username_a == f"example_{A}"
+
+
+async def test_a_row_decided_before_the_gate_keeps_its_nulls(
+    database: Database,
+) -> None:
+    """The three columns are the gate's. A row measured before it keeps
+    its token and its carrier count with nothing in them — the values it
+    was computed under stay as they were — which the check allows.
+
+    Inserted the way such a row exists on disk: without the three.
+    """
+    await seed(database)
+    run_id = await store(database, [])
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO tg_affiliation_candidates "
+                "(channel_a, channel_b, score, run_id, shared_token, "
+                "shared_token_channels, decision, decided_at) "
+                "VALUES (:a, :b, 0.6, :run, 'example', 2, 'rejected', now())"
+            ),
+            {"a": A, "b": B, "run": run_id},
+        )
+
+    async with database.session() as session:
+        rows = await list_candidates(session, include_decided=True)
+
+    assert (rows[0].shared_token, rows[0].shared_token_channels) == (
+        "example",
+        2,
+    )
+    assert (
+        rows[0].shared_token_field,
+        rows[0].shared_token_shared,
+        rows[0].shared_token_coverage,
+    ) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        # Never without the token.
+        ("NULL", "'title'", "1", "0.5"),
+        # The three together.
+        ("'example'", "'title'", "NULL", "0.5"),
+        # A count, and a share.
+        ("'example'", "'title'", "0", "0.5"),
+        ("'example'", "'title'", "1", "1.5"),
+        ("'example'", "'title'", "1", "0"),
+    ],
+)
+async def test_shared_token_evidence_that_breaks_its_rules_is_refused(
+    database: Database, evidence: tuple[str, str, str, str]
+) -> None:
+    """The check holds a row written by hand to what the signal writes:
+    the token, its field, the count and the coverage, in that order."""
+    await seed(database)
+    run_id = await store(database, [])
+
+    with pytest.raises(IntegrityError):
+        async with database.session() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO tg_affiliation_candidates "
+                    "(channel_a, channel_b, score, run_id, shared_token, "
+                    "shared_token_field, shared_token_shared, "
+                    "shared_token_coverage) "
+                    f"VALUES (:a, :b, 1.0, :run, {', '.join(evidence)})"
+                ),
+                {"a": A, "b": B, "run": run_id},
+            )
 
 
 async def test_a_second_identical_run_writes_no_second_row(
@@ -419,10 +549,11 @@ async def test_the_inventory_load_sees_a_group_of_three(
     assert len(set(inventory.family_of.values())) == 1
 
 
-async def test_the_inventory_load_lowercases_usernames(
+async def test_the_inventory_load_keeps_a_username_as_the_platform_stores_it(
     database: Database,
 ) -> None:
-    """So a handle parsed out of a description matches a stored one."""
+    """A camel-case boundary is read off the spelling, and a title is
+    read as it stands: both reach the signals unmoved."""
     await seed(database)
     async with database.session() as session:
         await session.execute(
@@ -435,7 +566,68 @@ async def test_the_inventory_load_lowercases_usernames(
     async with database.session() as session:
         inventory = await load_inventory(session, edge_kinds=BOTH_KINDS)
 
-    assert inventory.usernames[A] == "mixedcase"
+    assert inventory.usernames[A] == "MixedCase"
+    assert inventory.titles[A] == "Example 1001"
+
+
+async def test_a_description_handle_resolves_against_a_capitalised_username(
+    database: Database,
+) -> None:
+    """The description signal lowercases the stored username where it
+    builds its lookup, so a handle read out of a description still
+    reaches the channel."""
+    await seed(database)
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "UPDATE tg_channels SET username = 'MixedCase' WHERE tg_id = :a"
+            ),
+            {"a": A},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO tg_raw_channels (channel_id, payload) "
+                "VALUES (:b, :payload)"
+            ),
+            {"b": B, "payload": '{"full_chat": {"about": "@mixedcase"}}'},
+        )
+
+    summary = await run_detection(
+        database,
+        thresholds=Thresholds(),
+        weights=Weights(),
+        edge_kinds=BOTH_KINDS,
+    )
+
+    assert [
+        (row.channel_a, row.channel_b, row.about_direction)
+        for row in summary.rows
+        if row.about_direction is not None
+    ] == [(A, B, "b_to_a")]
+
+
+async def test_a_channel_with_no_username_is_paired_by_its_title(
+    database: Database,
+) -> None:
+    await seed(database)
+    async with database.session() as session:
+        await session.execute(
+            text("UPDATE tg_channels SET username = NULL WHERE tg_id = :a"),
+            {"a": A},
+        )
+
+    summary = await run_detection(
+        database,
+        thresholds=Thresholds(),
+        weights=Weights(),
+        edge_kinds=BOTH_KINDS,
+    )
+
+    assert [
+        (row.channel_a, row.channel_b, row.shared_token_field)
+        for row in summary.rows
+        if row.channel_a == A
+    ] == [(A, B, "title"), (A, C, "title")]
 
 
 async def test_a_pair_with_no_seed_in_it_is_not_shown(
@@ -515,6 +707,8 @@ async def test_a_run_from_before_the_handle_signal_reads_back(
         ).scalar_one()
         assert run.max_handle_token_channels is None
         assert run.weight_handle is None
+        # Nor had it a minimum coverage: the gate is younger still.
+        assert run.min_token_coverage is None
 
 
 async def test_a_lower_handle_cap_clears_the_evidence_it_no_longer_supports(
@@ -580,3 +774,130 @@ async def test_a_run_records_the_handle_parameters(
 
     assert run.max_handle_token_channels == 7
     assert run.weight_handle == 1.5
+
+
+async def test_a_run_records_the_minimum_coverage_it_ran_under(
+    database: Database,
+) -> None:
+    await seed(database)
+    async with database.session() as session:
+        await record_run(
+            session,
+            a_detection(),
+            thresholds=Thresholds(min_token_coverage=0.5),
+            weights=Weights(),
+            edge_kinds=BOTH_KINDS,
+        )
+
+    async with database.session() as session:
+        run = (await session.execute(select(AffiliationRun))).scalar_one()
+
+    assert run.min_token_coverage == 0.5
+
+
+# --- a hidden pair no longer proposed is removed ------------------------
+
+
+async def stored(
+    database: Database, *, review_list: bool = False
+) -> list[CandidateRow]:
+    """Every stored pair with its decision, by pair; with
+    ``review_list``, only what the operator's list shows."""
+    async with database.session() as session:
+        rows = await list_candidates(
+            session, seeds_only=review_list, include_decided=True
+        )
+    return sorted(rows, key=lambda row: (row.channel_a, row.channel_b))
+
+
+def decided(
+    rows: list[CandidateRow],
+) -> list[tuple[int, int, AffiliationDecision]]:
+    return [(row.channel_a, row.channel_b, row.decision) for row in rows]
+
+
+async def test_a_hidden_question_nobody_asks_any_more_is_removed(
+    database: Database,
+) -> None:
+    """The run proposes one hidden pair of its own, which stays; no
+    signal proposes the stored one, which goes."""
+    await seed_named(database)
+    await store(database, [Candidate(pair=(C, D), score=0.9)])
+    await detect(database)
+
+    assert decided(await stored(database)) == [
+        (A, B, AffiliationDecision.PENDING)
+    ]
+
+
+async def test_a_run_that_proposes_nothing_removes_every_hidden_pair(
+    database: Database,
+) -> None:
+    """A run with nothing to propose ends with no hidden question left
+    over from older rules."""
+    await seed_named(database)
+    await store(
+        database,
+        [Candidate(pair=(C, D), score=0.9), Candidate(pair=(C, E), score=0.8)],
+    )
+    async with database.session() as session:
+        # The one pair the inventory could propose loses its shared
+        # token.
+        await session.execute(
+            text(
+                "UPDATE tg_channels SET title = 'Other Name' WHERE tg_id = :a"
+            ),
+            {"a": A},
+        )
+
+    await detect(database)
+
+    assert await stored(database) == []
+
+
+async def test_a_decided_pair_is_kept(database: Database) -> None:
+    """Confirmed or rejected and proposed by nobody: both stay stored,
+    with their decision."""
+    await seed_named(database)
+    await store(
+        database,
+        [Candidate(pair=(C, D), score=0.9), Candidate(pair=(C, E), score=0.8)],
+    )
+    async with database.session() as session:
+        await confirm_affiliation(session, [C, D])
+        await reject_affiliation(session, C, E)
+    await detect(database)
+
+    assert decided(await stored(database)) == [
+        (A, B, AffiliationDecision.PENDING),
+        (C, D, AffiliationDecision.CONFIRMED),
+        (C, E, AffiliationDecision.REJECTED),
+    ]
+
+
+async def test_a_shown_pair_is_left_to_the_operator(
+    database: Database,
+) -> None:
+    """A seed on a side keeps a pair no signal proposes on the review
+    list, awaiting review."""
+    await seed_named(database, seeds=(C,))
+    await store(database, [Candidate(pair=(C, D), score=0.9)])
+    await detect(database)
+
+    assert decided(await stored(database, review_list=True)) == [
+        (C, D, AffiliationDecision.PENDING)
+    ]
+
+
+async def test_a_hidden_pair_still_proposed_is_kept(
+    database: Database,
+) -> None:
+    """Stored by an older run and measured again by this one."""
+    await seed_named(database)
+    await store(database, [Candidate(pair=(A, B), score=0.1)])
+    await detect(database)
+
+    rows = await stored(database)
+    assert decided(rows) == [(A, B, AffiliationDecision.PENDING)]
+    assert rows[0].score == pytest.approx(Weights().token * 5 / 8)
+    assert rows[0].shared_token_field == "title"

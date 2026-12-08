@@ -353,14 +353,18 @@ Channels referenced by ≥ `rising_min_families` (`2`) unaffiliated seed familie
 ## Affiliated channels
 
 ```bash
-uv run itgraph tg affiliates [--any-status]
-uv run itgraph yt affiliates [--any-status]
+uv run itgraph tg affiliates [--any-status] [--min-token-coverage 0.6]
+uv run itgraph yt affiliates [--any-status] [--min-token-coverage 0.6]
 uv run itgraph tg family @main @podcast [--reject | --withdraw]
 uv run itgraph yt family @a @b @c [--reject-token TOK | --reject-all]
 uv run itgraph offer-families [--source tg|yt|all]
 ```
 
-Proposes same-author pairs across **Telegram** (description link, signed handle in bio, rare shared username token, outgoing edge concentration, mutual edge density) and **YouTube** (description link, shared title token, corroborated token). Confirmations write pairwise edges via `family`; `tg_channel_families` and `yt_channel_families` views expose connected components (`family_key` = smallest ID in component, no canonical channel). Subtract intra-family reposts in analytics via `COALESCE(f.family_key, c.tg_id)`.
+Proposes same-author pairs across **Telegram** (description link, signed handle in bio, shared token, outgoing edge concentration, mutual edge density) and **YouTube** (description link, shared token, corroborated token). Confirmations write pairwise edges via `family`; `tg_channel_families` and `yt_channel_families` views expose connected components (`family_key` = smallest ID in component, no canonical channel). Subtract intra-family reposts in analytics via `COALESCE(f.family_key, c.tg_id)`.
+
+A shared token is read from both of a channel's names — its username and title on Telegram, its handle and title on YouTube — and proposes a pair in one name at a time: two usernames or two titles, two handles or two titles, never one name against the other. It proposes when the two names share two tokens, or when one token is at least `--min-token-coverage` (`0.6`) of each name; a word inside two longer names proposes nothing. A token on more than `--max-token-channels` (`3`) channels is a subject and proposes nothing, and on Telegram a channel's own discussion chat carries no token. The report's evidence says where the token sat: `token:username:x/2`, `token:title:x/2`, `token:handle:x/2`.
+
+Only pairs with a seed on a side are shown and offered; `--any-status` lists the rest while a signal proposes them. A hidden pair no signal proposes any more is removed by the run that left it out, and a decided pair is never removed.
 
 Unattended `offer-families` sends **«🌳 Возможно, семья»** cards to the bot (never scheduled with reports); confirming a pair containing a `candidate` immediately sends a rising-style review card for it, and `apply-reviews` applies pair decisions before candidate reviews.
 

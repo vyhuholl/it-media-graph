@@ -1620,7 +1620,12 @@ def _evidence(row: CandidateRow) -> str:
     if row.about_direction is not None:
         parts.append(f"about:{row.about_direction}")
     if row.shared_token is not None:
-        parts.append(f"token:{row.shared_token}/{row.shared_token_channels}")
+        # The name the token sat in, where the run that measured the pair
+        # said so; a pair measured before it was said keeps its old form.
+        field = f"{row.shared_token_field}:" if row.shared_token_field else ""
+        parts.append(
+            f"token:{field}{row.shared_token}/{row.shared_token_channels}"
+        )
     if row.handle_token is not None:
         parts.append(f"handle:{row.handle_token}/{row.handle_token_channels}")
     if row.out_share is not None:
@@ -1711,7 +1716,10 @@ def affiliates(
     ] = DEFAULT_THRESHOLDS.max_share_min,
     min_token_length: Annotated[
         int,
-        typer.Option("--min-token-length", help="Shortest username token."),
+        typer.Option(
+            "--min-token-length",
+            help="Shortest token, in a username or a title.",
+        ),
     ] = DEFAULT_THRESHOLDS.min_token_length,
     max_token_channels: Annotated[
         int,
@@ -1723,6 +1731,16 @@ def affiliates(
             ),
         ),
     ] = DEFAULT_THRESHOLDS.max_token_channels,
+    min_token_coverage: Annotated[
+        float,
+        typer.Option(
+            "--min-token-coverage",
+            help=(
+                "How much of each of the two names one shared token must "
+                "be to propose a pair."
+            ),
+        ),
+    ] = DEFAULT_THRESHOLDS.min_token_coverage,
     min_mutual_edges: Annotated[
         int,
         typer.Option(
@@ -1785,17 +1803,23 @@ def affiliates(
 
     Five signals, and they rarely agree with each other, so any one of
     them is enough to propose a pair and the weights mostly decide which
-    list you read first.
+    list you read first. A shared token is read from the channels'
+    usernames or from their titles, never one against the other, and
+    proposes a pair when the two names share two tokens or when one is
+    at least `--min-token-coverage` of each name. A channel's own
+    discussion chat carries none.
 
     The pairs one signed handle proposed are printed as a block with the
     `itgraph tg family` line that would confirm them: an author's five
     channels are nine pairs and one decision.
 
     Only pairs with at least one seed in them are shown; the rest are
-    still computed and stored, and `--any-status` shows them. Nothing is
-    lost by the default — edges and descriptions exist only for channels
-    the collector walked, and it walks seeds, so three of the four
-    signals always have a seed on one side anyway.
+    still computed and stored while a signal proposes them, and
+    `--any-status` shows them. A hidden pair no signal proposes any more
+    is removed by the run that left it out: nothing shown depends on it.
+    Nothing is lost by the default — edges and descriptions exist only
+    for channels the collector walked, and it walks seeds, so three of
+    the other four signals always have a seed on one side anyway.
     """
     from itgraph.db.session import Database
     from itgraph.tg.affiliation.detect import InvalidParameterError
@@ -1807,6 +1831,7 @@ def affiliates(
         max_share_min=max_share,
         min_token_length=min_token_length,
         max_token_channels=max_token_channels,
+        min_token_coverage=min_token_coverage,
         min_mutual_edges=min_mutual_edges,
         max_handle_token_channels=max_handle_token_channels,
     )
@@ -4244,7 +4269,12 @@ def _yt_evidence(row: YtCandidateRow) -> str:
     if row.ref_direction is not None:
         parts.append(f"ref:{row.ref_direction}")
     if row.shared_token is not None:
-        parts.append(f"token:{row.shared_token}/{row.shared_token_channels}")
+        # The name the token sat in, where the run that measured the pair
+        # said so; a pair measured before it was said keeps its old form.
+        field = f"{row.shared_token_field}:" if row.shared_token_field else ""
+        parts.append(
+            f"token:{field}{row.shared_token}/{row.shared_token_channels}"
+        )
     if row.corroborated_token is not None:
         parts.append(
             f"group:{row.corroborated_token}/{row.corroborated_token_channels}"
@@ -4340,7 +4370,7 @@ def yt_affiliates(
         int,
         typer.Option(
             "--min-token-length",
-            help="Shortest title token, in characters of any script.",
+            help="Shortest token, in a title or a handle, of any script.",
         ),
     ] = YT_DEFAULT_THRESHOLDS.min_token_length,
     max_token_channels: Annotated[
@@ -4348,11 +4378,21 @@ def yt_affiliates(
         typer.Option(
             "--max-token-channels",
             help=(
-                "A title token on more channels than this is a subject, "
+                "A token on more channels than this is a subject, "
                 "not an owner."
             ),
         ),
     ] = YT_DEFAULT_THRESHOLDS.max_token_channels,
+    min_token_coverage: Annotated[
+        float,
+        typer.Option(
+            "--min-token-coverage",
+            help=(
+                "How much of each of the two names one shared token must "
+                "be to propose a pair."
+            ),
+        ),
+    ] = YT_DEFAULT_THRESHOLDS.min_token_coverage,
     max_corroborated_channels: Annotated[
         int,
         typer.Option(
@@ -4401,10 +4441,13 @@ def yt_affiliates(
     every score and evidence column and never touches a decision you
     have already made.
 
-    Three signals — title tokens shared rarely enough to mean something,
-    description references, and token groups a reference between
-    carriers corroborates — and any one of them is enough to propose a
-    pair. The weights order the list you read; they are not calibration.
+    Three signals — tokens the titles or the handles share, gated by how
+    much of the two names they are; description references; and token
+    groups a reference between carriers corroborates — and any one of
+    them is enough to propose a pair. The weights order the list you
+    read; they are not calibration. A shared token proposes a pair when
+    the two names share two tokens or when one is at least
+    `--min-token-coverage` of each name.
 
     A corroborated group is printed as one block with the
     `itgraph yt family` line that would confirm it: an organisation's
@@ -4412,9 +4455,11 @@ def yt_affiliates(
     one decision. A noisy block is one `--reject-token` away.
 
     Only pairs with at least one seed in them are shown; the rest are
-    still computed and stored, and `--any-status` shows them. Nothing is
-    lost by the default — a channel accepted later turns its stored
-    pairs into reviewable ones without recomputation.
+    still computed and stored while a signal proposes them, and
+    `--any-status` shows them. A hidden pair no signal proposes any more
+    is removed by the run that left it out: nothing shown depends on it.
+    Nothing is lost by the default — a channel accepted later turns a
+    stored pair into a reviewable one without recomputation.
 
     It proposes and never decides: no run of this command writes a
     family link. Confirm a pair with `itgraph yt family`.
@@ -4427,6 +4472,7 @@ def yt_affiliates(
     thresholds = Thresholds(
         min_token_length=min_token_length,
         max_token_channels=max_token_channels,
+        min_token_coverage=min_token_coverage,
         max_corroborated_channels=max_corroborated_channels,
     )
     weights = Weights(

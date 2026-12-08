@@ -2,7 +2,8 @@
 
 ``tg/affiliation/run.py``'s shape, over the YouTube signals. It reads the
 inventory and the stored payloads, runs the signals over them in memory,
-and writes the proposals back. It makes no request to YouTube and spends
+writes the proposals back, and takes back the hidden pairs no signal of
+the run proposes. It makes no request to YouTube and spends
 no quota — every input was collected by an earlier refresh, which is
 what makes a threshold cheap enough to re-try on a whim.
 
@@ -21,6 +22,7 @@ from itgraph.db.yt_affiliation import (
     list_candidates,
     load_inventory,
     record_run,
+    remove_unproposed,
     upsert_candidates,
 )
 from itgraph.yt.affiliation.detect import detect, validate_parameters
@@ -142,7 +144,9 @@ async def run_detection(
 
     ``seeds_only`` narrows what is *shown*, never what is computed or
     stored: a pair between two channels neither of which is in scope yet
-    is still worth having on disk for the week one of them is accepted.
+    is still worth having on disk for the week one of them is accepted —
+    while a signal proposes it. One no signal proposes any more is
+    removed by the run, hidden as it is and never to be raised.
     """
     validate_parameters(thresholds, weights)
 
@@ -161,6 +165,9 @@ async def run_detection(
             session, detection, thresholds=thresholds, weights=weights
         )
         await upsert_candidates(session, detection.candidates, run_id=run_id)
+        # After the upsert, in its transaction: what a run proposes is
+        # what it leaves standing.
+        await remove_unproposed(session, run_id=run_id)
 
     async with database.session() as session:
         # Unbounded first, so the count reported is what is reviewable

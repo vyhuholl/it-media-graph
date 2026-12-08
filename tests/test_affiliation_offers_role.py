@@ -1,10 +1,11 @@
-"""The affiliation offers' revision, on a database the migrations built.
+"""The affiliation offers' revisions, on a database the migrations built.
 
 The bot sends a pair as a card, records the decision pressed on it, sends
 a candidate's card and records its decision, and retires a card that lost
-its question. What is under test here is what the revision grants for
-that: under its role the bot reads what a card shows and writes only the
-offer table's own columns — and writes no candidate's decision, no family
+its question. What is under test here is what the revisions grant for
+that: under its role the bot reads what a card shows — the name a shared
+token sat in among it — and writes only the offer table's own columns;
+and it writes no candidate's decision, removes no pair, writes no family
 and no channel's review, which the detection pass and the family commands
 write under the owner's role.
 
@@ -30,15 +31,20 @@ from itgraph.db.models import (
     AffiliationDecision,
     ChannelKind,
     ChannelStatus,
+    TokenField,
     YtAlertRoute,
     YtChannelKind,
     YtLang,
+    YtTokenField,
 )
 
 BOT = "itgraph_bot"
 READER = "itgraph_reader"
 # The head before the offers: one step down takes both tables.
 BEFORE = "c7d38e697506"
+# The head before the shared token's evidence: one step down takes its
+# columns.
+BEFORE_TOKENS = "4486245a0bf3"
 # The moment the bot would record one.
 AT = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
@@ -57,12 +63,13 @@ VALUES (2000000001, 'fake_family_a', 'Fake A', 'seed', 'manual', now()),
        (2000000004, 'fake_family_d', 'Fake D', 'candidate', 'forward', now());
 INSERT INTO tg_affiliation_candidates
     (channel_a, channel_b, score, about_direction, shared_token,
-     shared_token_channels, handle_token, handle_token_channels, out_share,
+     shared_token_channels, shared_token_field, shared_token_shared,
+     shared_token_coverage, handle_token, handle_token_channels, out_share,
      out_share_edges, out_share_src, edges_a_to_b, edges_b_to_a)
-VALUES (2000000001, 2000000002, 0.5, 'mutual', 'fake', 2, 'fake', 2, 0.6,
-        5, 2000000001, 3, 2),
-       (2000000001, 2000000004, 0.3, 'a_to_b', 'fake', 2, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL);
+VALUES (2000000001, 2000000002, 0.5, 'mutual', 'fake', 2, 'username', 2, 0.36,
+        'fake', 2, 0.6, 5, 2000000001, 3, 2),
+       (2000000001, 2000000004, 0.3, 'a_to_b', 'fake', 2, 'username', 2, 0.36,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 INSERT INTO tg_affiliation_candidates (channel_a, channel_b, score, decision, decided_at)
 VALUES (2000000001, 2000000003, 0.4, 'confirmed', now()),
        (2000000002, 2000000004, 0.2, 'rejected', now());
@@ -85,11 +92,12 @@ VALUES ('UCfakeFamilyA00000000000',
         '{"snippet": {"title": "Fake B", "defaultLanguage": "en"}}', now());
 INSERT INTO yt_affiliation_candidates
     (channel_a, channel_b, score, ref_direction, shared_token, shared_token_channels,
+     shared_token_field, shared_token_shared, shared_token_coverage,
      corroborated_token, corroborated_token_channels)
 VALUES ('UCfakeFamilyA00000000000', 'UCfakeFamilyB00000000000', 0.5, 'a_to_b',
-        'fake', 2, 'fake', 2),
+        'fake', 2, 'title', 1, 0.8, 'fake', 2),
        ('UCfakeFamilyA00000000000', 'UCfakeFamilyD00000000000', 0.3, NULL,
-        NULL, NULL, NULL, NULL);
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 INSERT INTO yt_affiliation_candidates (channel_a, channel_b, score, decision, decided_at)
 VALUES ('UCfakeFamilyA00000000000', 'UCfakeFamilyC00000000000', 0.4, 'confirmed', now()),
        ('UCfakeFamilyB00000000000', 'UCfakeFamilyD00000000000', 0.2, 'rejected', now());
@@ -116,6 +124,9 @@ EVIDENCE = {
         "about_direction",
         "shared_token",
         "shared_token_channels",
+        "shared_token_field",
+        "shared_token_shared",
+        "shared_token_coverage",
         "handle_token",
         "handle_token_channels",
         "out_share",
@@ -132,11 +143,22 @@ EVIDENCE = {
         "ref_direction",
         "shared_token",
         "shared_token_channels",
+        "shared_token_field",
+        "shared_token_shared",
+        "shared_token_coverage",
         "corroborated_token",
         "corroborated_token_channels",
         "decision",
     ),
 }
+# Of that, what the shared token's evidence's revision added: its
+# downgrade drops the columns, and a grant on what is gone is nothing to
+# take back.
+TOKEN_EVIDENCE = (
+    "shared_token_field",
+    "shared_token_shared",
+    "shared_token_coverage",
+)
 # What the candidates table holds beside that: the operator's note, and
 # when and by which run the pair was measured.
 UNSHOWN = "decision_note, run_id, decided_at, detected_at, origin"
@@ -196,7 +218,12 @@ class Side:
     def taken_back(self) -> list[str]:
         """The reads this revision grants on tables that stay, which its
         downgrade takes back."""
-        return [self.evidence()] + (
+        staying = [
+            column
+            for column in EVIDENCE[self.candidates]
+            if column not in TOKEN_EVIDENCE
+        ]
+        return [f"SELECT {', '.join(staying)} FROM {self.candidates}"] + (
             [self.families()] if self.families_granted_here else []
         )
 
@@ -346,9 +373,19 @@ async def _telegram_pass(session: AsyncSession) -> tuple[object, ...]:
     return (
         [one.id for one in claimed],
         pressed,
-        (drawn.id, drawn.decision, drawn.evidence.about_direction)
-        if drawn
-        else None,
+        # The card as the bot draws it: which name the shared token sat in.
+        (
+            (
+                drawn.id,
+                drawn.decision,
+                drawn.evidence.about_direction,
+                drawn.evidence.shared_token,
+                drawn.evidence.shared_token_field,
+                drawn.evidence.shared_token_shared,
+            )
+            if drawn
+            else None
+        ),
         recorded,
         taken,
         started,
@@ -394,7 +431,19 @@ async def _youtube_pass(session: AsyncSession) -> tuple[object, ...]:
         [one.id for one in english],
         [one.id for one in russian],
         pressed,
-        (drawn.id, drawn.decision, drawn.a.payload) if drawn else None,
+        # The card as the bot draws it: which name the shared token sat in.
+        (
+            (
+                drawn.id,
+                drawn.decision,
+                drawn.a.payload,
+                drawn.evidence.shared_token,
+                drawn.evidence.shared_token_field,
+                drawn.evidence.shared_token_shared,
+            )
+            if drawn
+            else None
+        ),
         recorded,
         taken,
         started,
@@ -410,7 +459,14 @@ def test_the_bot_makes_telegram_s_whole_way(migrated: URL) -> None:
     assert asyncio.run(as_role(migrated, BOT, _telegram_pass)) == (
         [3],
         _undecided(tg_families.OfferState),
-        (1, AffiliationDecision.PENDING, AboutDirection.MUTUAL),
+        (
+            1,
+            AffiliationDecision.PENDING,
+            AboutDirection.MUTUAL,
+            "fake",
+            TokenField.USERNAME,
+            2,
+        ),
         True,
         False,
         True,
@@ -430,6 +486,9 @@ def test_the_bot_makes_youtube_s_whole_way(migrated: URL) -> None:
             1,
             AffiliationDecision.PENDING,
             {"snippet": {"title": "Fake A", "customUrl": "@fake_family_a"}},
+            "fake",
+            YtTokenField.TITLE,
+            1,
         ),
         True,
         False,
@@ -482,14 +541,17 @@ def test_the_bot_writes_no_other_column_of_an_offer(
         "UPDATE {candidates} SET decision = 'confirmed', decided_at = now()",
         "UPDATE {candidates} SET decision = 'rejected', decided_at = now()",
         "UPDATE {candidates} SET decision = 'pending', decided_at = NULL",
+        # Raised by the detection, and taken back by it when no signal
+        # proposes the pair: none of it is the bot's to write.
+        "DELETE FROM {candidates}",
         f"SELECT {UNSHOWN} FROM {{candidates}}",
     ],
 )
 def test_the_bot_cannot_decide_a_pair(
     migrated: URL, side: Side, statement: str
 ) -> None:
-    """The write a leaked token must not have: what makes a family, and
-    what the operator wrote beside it."""
+    """The write a leaked token must not have: what makes a family, what
+    removes a pair's question, and what the operator wrote beside it."""
     with pytest.raises(DBAPIError, match="permission denied"):
         asyncio.run(
             run_as(
@@ -543,3 +605,30 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     for side in (TELEGRAM, YOUTUBE):
         for statement in side.reads():
             asyncio.run(run_as(migrated, statement, role=BOT))
+
+
+def test_the_token_s_evidence_goes_down_and_up_again(migrated: URL) -> None:
+    """One step: the columns go, and with them what the bot was granted
+    on them; back at head, the bot reads each of the three again."""
+    evidence = [
+        f"SELECT {column} FROM {side.candidates}"
+        for side in (TELEGRAM, YOUTUBE)
+        for column in TOKEN_EVIDENCE
+    ]
+    minimums = [
+        f"SELECT min_token_coverage FROM {runs}"
+        for runs in ("tg_affiliation_runs", "yt_affiliation_runs")
+    ]
+
+    down = alembic(migrated, "downgrade", BEFORE_TOKENS)
+    assert down.returncode == 0, down.stdout + down.stderr
+    for statement in evidence + minimums:
+        with pytest.raises(DBAPIError, match="does not exist"):
+            asyncio.run(run_as(migrated, statement))
+
+    up = alembic(migrated, "upgrade", "head")
+    assert up.returncode == 0, up.stdout + up.stderr
+    for statement in evidence:
+        asyncio.run(run_as(migrated, statement, role=BOT))
+    for statement in minimums:
+        asyncio.run(run_as(migrated, statement))

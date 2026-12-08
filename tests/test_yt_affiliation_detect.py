@@ -3,11 +3,13 @@
 Pure functions over an in-memory inventory: no database, no network.
 What is tested here is the shape of the merge — one candidate per pair,
 any one signal enough to propose, corroboration ranking above a lone
-token — and the refusal of parameters that cannot mean anything.
+token — the refusal of parameters that cannot mean anything, and the two
+title-reading signals reading a title alike.
 """
 
 import pytest
 
+from itgraph.db.models import YtRefDirection, YtTokenField
 from itgraph.yt.affiliation.detect import (
     Detection,
     InvalidParameterError,
@@ -20,7 +22,6 @@ from itgraph.yt.affiliation.signals import (
     DEFAULT_WEIGHTS,
     Thresholds,
     Weights,
-    YtRefDirection,
 )
 
 A = "UCfake_detect_0000000001"
@@ -33,6 +34,7 @@ def inventory(
     *,
     titles: dict[str, str] | None = None,
     descriptions: dict[str, str] | None = None,
+    channel_handles: dict[str, str] | None = None,
     handles: dict[str, frozenset[str]] | None = None,
     known: set[str] | None = None,
     family_of: dict[str, str] | None = None,
@@ -43,6 +45,7 @@ def inventory(
         titles=titles,
         descriptions=descriptions or {},
         handles=handles or {},
+        channel_handles=channel_handles or {},
         known_channels=frozenset(known),
         family_of=family_of or {},
     )
@@ -68,7 +71,29 @@ def test_one_signal_is_enough_to_propose() -> None:
     assert [candidate.pair for candidate in run.candidates] == [(A, B)]
 
 
-def test_a_pair_two_signals_reached_appears_once_and_ranks_higher() -> None:
+def test_a_lone_shared_token_is_recorded_with_where_it_sat() -> None:
+    run = detection(
+        titles={A: "Shared Words Show", B: "Shared Words Blog"},
+        known={A, B},
+    )
+
+    assert [
+        (
+            c.pair,
+            c.shared_token,
+            c.shared_token_field,
+            c.shared_token_shared,
+        )
+        for c in run.candidates
+    ] == [((A, B), "shared", YtTokenField.TITLE, 2)]
+
+
+def test_a_corroborated_pair_ranks_above_a_lone_token_and_appears_once() -> (
+    None
+):
+    """A reference between two carriers of a token takes the token for
+    its own signal: the pair carries the group's evidence and the
+    reference's, once, above what the lone token proposes."""
     lone = detection(
         titles={A: "Shared Words Show", B: "Shared Words Blog"},
         known={A, B},
@@ -82,9 +107,83 @@ def test_a_pair_two_signals_reached_appears_once_and_ranks_higher() -> None:
     assert len(both.candidates) == 1
     candidate = both.candidates[0]
     assert candidate.pair == (A, B)
-    assert candidate.shared_token == "words"
+    assert candidate.corroborated_token == "shared"
+    assert candidate.shared_token is None
     assert candidate.ref_direction is YtRefDirection.A_TO_B
     assert candidate.score > lone.candidates[0].score
+
+
+def test_a_pair_proposed_in_both_fields_is_recorded_once() -> None:
+    """On the field where the names share more tokens; where they share
+    as many, on the one whose token covers more of them."""
+    more_tokens = detection(
+        titles={A: "Gonzo Main Talk", B: "Gonzo Main Pod"},
+        channel_handles={A: "gonzo_one", B: "gonzo_two"},
+        known={A, B},
+    )
+    more_coverage = detection(
+        titles={A: "Kindred AI", B: "Kindred AI"},
+        channel_handles={A: "kindred_one", B: "kindred_two"},
+        known={A, B},
+    )
+
+    assert [
+        (c.pair, c.shared_token_field, c.shared_token_shared)
+        for c in more_tokens.candidates
+    ] == [((A, B), YtTokenField.TITLE, 2)]
+    assert [
+        (c.pair, c.shared_token_field, c.shared_token_coverage)
+        for c in more_coverage.candidates
+    ] == [((A, B), YtTokenField.TITLE, pytest.approx(7 / 9))]
+
+
+def test_a_token_in_the_handles_is_recorded_where_it_sat() -> None:
+    run = detection(
+        channel_handles={A: "fakey_one", B: "fakey_two"}, known={A, B}
+    )
+
+    assert [
+        (
+            c.pair,
+            c.shared_token,
+            c.shared_token_field,
+            c.shared_token_shared,
+        )
+        for c in run.candidates
+    ] == [((A, B), "fakey", YtTokenField.HANDLE, 1)]
+
+
+def test_a_channel_with_no_stored_payload() -> None:
+    """It produces and receives no candidate on the shared token signal,
+    and a reference naming its id still pairs it."""
+    run = detection(
+        titles={A: "Lonely Words Show", B: "Lonely Words Blog"},
+        channel_handles={A: "lonelyshow", B: "lonelyblog"},
+        descriptions={A: f"Sibling: youtube.com/channel/{C}"},
+        known={A, B, C},
+    )
+
+    by_pair = {candidate.pair: candidate for candidate in run.candidates}
+    assert set(by_pair) == {(A, B), (A, C)}
+    assert by_pair[(A, B)].shared_token is not None
+    assert by_pair[(A, C)].shared_token is None
+    assert by_pair[(A, C)].ref_direction is YtRefDirection.A_TO_B
+
+
+def test_both_signals_read_a_hyphenated_word_the_same_way() -> None:
+    """The corroborated ``Fake-Notes`` is the token the shared token
+    signal would read too, so it is withheld there. Were one signal to
+    split the word, ``Fake Notes`` would also be proposed."""
+    run = detection(
+        titles={A: "Fake-Notes Hub", B: "Fake-Notes Pod", C: "Fake Notes"},
+        descriptions={A: f"See youtube.com/channel/{B}"},
+        known={A, B, C},
+    )
+
+    by_pair = {candidate.pair: candidate for candidate in run.candidates}
+    assert set(by_pair) == {(A, B)}
+    assert by_pair[(A, B)].corroborated_token == "fake-notes"
+    assert by_pair[(A, B)].shared_token is None
 
 
 def test_a_pair_proposed_from_both_directions_is_one_candidate() -> None:
@@ -211,3 +310,17 @@ def test_a_negative_weight_is_refused() -> None:
 
 def test_the_defaults_validate() -> None:
     validate_parameters(DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS)
+
+
+def test_a_minimum_coverage_outside_the_range_of_a_share_is_refused() -> None:
+    """A share is at most the whole name, and a minimum of nothing admits
+    every shared token."""
+    for outside in (1.5, 0.0, -0.5):
+        with pytest.raises(InvalidParameterError, match="min_token_coverage"):
+            validate_parameters(
+                Thresholds(min_token_coverage=outside), DEFAULT_WEIGHTS
+            )
+
+
+def test_the_default_minimum_coverage_is_six_tenths() -> None:
+    assert Thresholds().min_token_coverage == 0.6

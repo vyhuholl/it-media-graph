@@ -210,7 +210,7 @@ Tokens SHALL be read from a channel's handle — its custom URL without the lead
 
 #### Scenario: A fused handle is one token
 
-- **GIVEN** one channel whose handle is `fake_notes` and another whose handle is `FakeNotes`
+- **GIVEN** one channel whose handle is `fakenotes` and another whose handle is `FakeNotes`
 - **WHEN** detection runs
 - **THEN** the two share no token
 

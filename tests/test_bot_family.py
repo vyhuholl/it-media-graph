@@ -5,6 +5,7 @@ Names and ids are fake and spelled so.
 
 import string
 from collections.abc import Callable
+from dataclasses import fields, replace
 
 import pytest
 
@@ -36,9 +37,11 @@ from itgraph.db.models import (
     AboutDirection,
     AffiliationDecision,
     RejectReason,
+    TokenField,
     YtChannelKind,
     YtLang,
     YtRefDirection,
+    YtTokenField,
 )
 from itgraph.db.tg_affiliation_offers import Evidence as TgEvidence
 from itgraph.db.yt_affiliation_offers import Evidence as YtEvidence
@@ -55,6 +58,15 @@ BLOG = Named(
     "UCfake_family_0000000002",
     "https://www.youtube.com/@fakeblog",
 )
+
+
+def evidence[Kind: (TgEvidence, YtEvidence)](
+    kind: type[Kind], **said: object
+) -> Kind:
+    """An evidence of the platform's holding nothing but what the test
+    names."""
+    blank = kind(**{field.name: None for field in fields(kind)})
+    return replace(blank, **said)
 
 
 def tg(
@@ -88,7 +100,7 @@ def buttons(keyboard: Keyboard) -> list[tuple[str, str]]:
 
 
 def test_one_signal_says_whose_description_names_whom() -> None:
-    text = tg(TgEvidence(AboutDirection.A_TO_B, *([None] * 9)))
+    text = tg(evidence(TgEvidence, about_direction=AboutDirection.A_TO_B))
 
     assert text == (
         "🌳 Возможно, семья: "
@@ -100,12 +112,14 @@ def test_one_signal_says_whose_description_names_whom() -> None:
 
 def test_several_signals_each_with_what_they_measured() -> None:
     text = tg(
-        TgEvidence(
+        evidence(
+            TgEvidence,
             about_direction=AboutDirection.B_TO_A,
             shared_token="kindred",
             shared_token_channels=3,
-            handle_token=None,
-            handle_token_channels=None,
+            shared_token_field=TokenField.USERNAME,
+            shared_token_shared=1,
+            shared_token_coverage=0.7,
             out_share=0.62,
             out_share_edges=40,
             out_share_src=PODCAST.channel_id,
@@ -124,68 +138,157 @@ def test_several_signals_each_with_what_they_measured() -> None:
     assert len(text.splitlines()) == 2
 
 
+def a_token(
+    kind: type[TgEvidence | YtEvidence],
+    field: TokenField | YtTokenField,
+    **said: object,
+) -> TgEvidence | YtEvidence:
+    """A shared token's evidence: ``kindred``, carried by the pair's own
+    two and by one more channel, unless the test says otherwise."""
+    return replace(
+        evidence(
+            kind,
+            shared_token="kindred",
+            shared_token_channels=3,
+            shared_token_field=field,
+            shared_token_shared=1,
+        ),
+        **said,
+    )
+
+
 @pytest.mark.parametrize(
     ("evidence", "clause"),
     [
         (
-            TgEvidence(AboutDirection.A_TO_B, *([None] * 9)),
+            evidence(TgEvidence, about_direction=AboutDirection.A_TO_B),
             "В описании @fake_podcast есть ссылка на @fake_notes.",
         ),
         (
-            TgEvidence(AboutDirection.B_TO_A, *([None] * 9)),
+            evidence(TgEvidence, about_direction=AboutDirection.B_TO_A),
             "В описании @fake_notes есть ссылка на @fake_podcast.",
         ),
         (
-            TgEvidence(AboutDirection.MUTUAL, *([None] * 9)),
+            evidence(TgEvidence, about_direction=AboutDirection.MUTUAL),
             "В описаниях ссылаются друг на друга.",
         ),
         (
-            TgEvidence(None, "kindred", 3, *([None] * 7)),
+            a_token(TgEvidence, TokenField.USERNAME),
             "В юзернеймах общее слово „kindred“ — оно ещё у 1 канала.",
         ),
         (
-            TgEvidence(None, "kindred", 2, *([None] * 7)),
+            a_token(TgEvidence, TokenField.USERNAME, shared_token_channels=2),
             "В юзернеймах общее слово „kindred“ — больше ни у кого.",
         ),
         (
-            TgEvidence(None, "kindred", 5, *([None] * 7)),
+            a_token(TgEvidence, TokenField.USERNAME, shared_token_channels=5),
             "В юзернеймах общее слово „kindred“ — оно ещё у 3 каналов.",
         ),
         (
-            TgEvidence(None, None, None, "kindred", 4, *([None] * 5)),
+            a_token(TgEvidence, TokenField.TITLE),
+            "В названиях общее слово „kindred“ — оно ещё у 1 канала.",
+        ),
+        (
+            a_token(TgEvidence, TokenField.USERNAME, shared_token_shared=2),
+            (
+                "В юзернеймах два общих слова, среди них „kindred“ — оно ещё "
+                "у 1 канала."
+            ),
+        ),
+        (
+            a_token(TgEvidence, TokenField.TITLE, shared_token_shared=2),
+            (
+                "В названиях два общих слова, среди них „kindred“ — оно ещё "
+                "у 1 канала."
+            ),
+        ),
+        (
+            a_token(TgEvidence, TokenField.TITLE, shared_token_shared=3),
+            (
+                "В названиях три общих слова, среди них „kindred“ — оно ещё "
+                "у 1 канала."
+            ),
+        ),
+        (
+            a_token(TgEvidence, TokenField.USERNAME, shared_token_shared=4),
+            (
+                "В юзернеймах четыре общих слова, среди них „kindred“ — оно "
+                "ещё у 1 канала."
+            ),
+        ),
+        (
+            a_token(TgEvidence, TokenField.TITLE, shared_token_shared=5),
+            (
+                "В названиях 5 общих слов, среди них „kindred“ — оно ещё "
+                "у 1 канала."
+            ),
+        ),
+        (
+            # A pair measured before the token said which name it sat in.
+            evidence(
+                TgEvidence, shared_token="kindred", shared_token_channels=3
+            ),
+            "В юзернеймах общее слово „kindred“ — оно ещё у 1 канала.",
+        ),
+        (
+            evidence(
+                TgEvidence, handle_token="kindred", handle_token_channels=4
+            ),
             "@kindred подписан в описании одного из них; это слово носят 4 канала.",
         ),
         (
-            TgEvidence(None, None, None, "kindred", 1, *([None] * 5)),
+            evidence(
+                TgEvidence, handle_token="kindred", handle_token_channels=1
+            ),
             "@kindred подписан в описании одного из них; это слово носят 1 канал.",
         ),
         (
-            TgEvidence(
-                None,
-                None,
-                None,
-                None,
-                None,
-                0.25,
-                40,
-                NOTES.channel_id,
-                None,
-                None,
+            evidence(
+                TgEvidence,
+                out_share=0.25,
+                out_share_edges=40,
+                out_share_src=NOTES.channel_id,
             ),
             "@fake_notes делает 25% своих репостов из @fake_podcast.",
         ),
         (
-            TgEvidence(*([None] * 8), 21, 1),
+            evidence(TgEvidence, edges_a_to_b=21, edges_b_to_a=1),
             "Репостят друг в друга: 21 и 1 раз.",
         ),
         (
-            TgEvidence(*([None] * 8), 3, 2),
+            evidence(TgEvidence, edges_a_to_b=3, edges_b_to_a=2),
             "Репостят друг в друга: 3 и 2 раза.",
         ),
     ],
 )
 def test_each_telegram_clause(evidence: TgEvidence, clause: str) -> None:
     assert said(tg(evidence)) == clause
+
+
+def test_a_token_read_from_titles_is_named_and_the_titles_are_not() -> None:
+    """A Telegram card heads with usernames alone, so the titles the
+    token sat in are said by the clause and nowhere else."""
+    talks = Named("@fake_talks", 2000000003, "https://t.me/fake_talks")
+
+    text = render_tg_pair(
+        NOTES,
+        talks,
+        evidence(
+            TgEvidence,
+            shared_token="fakey",
+            shared_token_channels=2,
+            shared_token_field=TokenField.TITLE,
+            shared_token_shared=1,
+            shared_token_coverage=1.0,
+        ),
+    )
+
+    assert text == (
+        "🌳 Возможно, семья: "
+        '<a href="https://t.me/fake_notes">@fake_notes</a> и '
+        '<a href="https://t.me/fake_talks">@fake_talks</a>\n'
+        "В названиях общее слово „fakey“ — больше ни у кого."
+    )
 
 
 CORROBORATED = (
@@ -198,31 +301,69 @@ CORROBORATED = (
     ("evidence", "clause"),
     [
         (
-            YtEvidence(YtRefDirection.A_TO_B, *([None] * 4)),
+            evidence(YtEvidence, ref_direction=YtRefDirection.A_TO_B),
             "В описании Fake Hub есть ссылка на Fake Blog.",
         ),
         (
-            YtEvidence(YtRefDirection.B_TO_A, *([None] * 4)),
+            evidence(YtEvidence, ref_direction=YtRefDirection.B_TO_A),
             "В описании Fake Blog есть ссылка на Fake Hub.",
         ),
         (
-            YtEvidence(YtRefDirection.MUTUAL, *([None] * 4)),
+            evidence(YtEvidence, ref_direction=YtRefDirection.MUTUAL),
             "В описаниях ссылаются друг на друга.",
         ),
         (
-            YtEvidence(None, "kindred", 3, *([None] * 2)),
-            "В названиях общее редкое слово „kindred“ — оно ещё у 1 канала.",
+            a_token(YtEvidence, YtTokenField.TITLE),
+            "В названиях общее слово „kindred“ — оно ещё у 1 канала.",
         ),
         (
-            YtEvidence(None, "kindred", 2, *([None] * 2)),
-            "В названиях общее редкое слово „kindred“ — больше ни у кого.",
+            a_token(YtEvidence, YtTokenField.TITLE, shared_token_channels=2),
+            "В названиях общее слово „kindred“ — больше ни у кого.",
         ),
         (
-            YtEvidence(None, None, None, "kindred", 5),
+            a_token(YtEvidence, YtTokenField.HANDLE),
+            "В хэндлах общее слово „kindred“ — оно ещё у 1 канала.",
+        ),
+        (
+            a_token(
+                YtEvidence,
+                YtTokenField.TITLE,
+                shared_token_shared=2,
+                shared_token_channels=2,
+            ),
+            (
+                "В названиях два общих слова, среди них „kindred“ — больше "
+                "ни у кого."
+            ),
+        ),
+        (
+            a_token(YtEvidence, YtTokenField.HANDLE, shared_token_shared=2),
+            (
+                "В хэндлах два общих слова, среди них „kindred“ — оно ещё "
+                "у 1 канала."
+            ),
+        ),
+        (
+            # A pair measured before the token said which name it sat in.
+            evidence(
+                YtEvidence, shared_token="kindred", shared_token_channels=3
+            ),
+            "В названиях общее слово „kindred“ — оно ещё у 1 канала.",
+        ),
+        (
+            evidence(
+                YtEvidence,
+                corroborated_token="kindred",
+                corroborated_token_channels=5,
+            ),
             CORROBORATED.format(channels="5 каналов"),
         ),
         (
-            YtEvidence(None, None, None, "kindred", 21),
+            evidence(
+                YtEvidence,
+                corroborated_token="kindred",
+                corroborated_token_channels=21,
+            ),
             CORROBORATED.format(channels="21 канал"),
         ),
     ],
@@ -238,7 +379,9 @@ def test_a_youtube_channel_with_no_handle_is_linked_by_its_id() -> None:
         "https://www.youtube.com/channel/UCfake_family_0000000003",
     )
 
-    text = yt(YtEvidence(YtRefDirection.A_TO_B, *([None] * 4)), HUB, lone)
+    text = yt(
+        evidence(YtEvidence, ref_direction=YtRefDirection.A_TO_B), HUB, lone
+    )
 
     assert text.splitlines()[0] == (
         "🌳 Возможно, семья: "
@@ -255,7 +398,7 @@ def test_a_title_that_looks_like_markup_is_shown_as_written() -> None:
         "https://www.youtube.com/@fakeandco?a=1&b=2",
     )
 
-    text = yt(YtEvidence(YtRefDirection.A_TO_B, *([None] * 4)), loud)
+    text = yt(evidence(YtEvidence, ref_direction=YtRefDirection.A_TO_B), loud)
 
     assert text.splitlines()[0] == (
         "🌳 Возможно, семья: "
@@ -273,7 +416,9 @@ def test_a_telegram_channel_with_no_username_is_said_by_its_id() -> None:
     nameless = Named(None, 2000000003, None)
 
     text = tg(
-        TgEvidence(AboutDirection.A_TO_B, *([None] * 9)), PODCAST, nameless
+        evidence(TgEvidence, about_direction=AboutDirection.A_TO_B),
+        PODCAST,
+        nameless,
     )
 
     assert text == (

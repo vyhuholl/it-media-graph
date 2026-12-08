@@ -330,6 +330,18 @@ class AboutDirection(enum.StrEnum):
     MUTUAL = "mutual"
 
 
+class TokenField(enum.StrEnum):
+    """Which of a Telegram channel's two names a shared token sat in.
+
+    A token proposes a pair only between two usernames or between two
+    titles, never one against the other, so the evidence of a pair names
+    the field it was read in.
+    """
+
+    USERNAME = "username"
+    TITLE = "title"
+
+
 class YtRefDirection(enum.StrEnum):
     """Which way a description reference was found, between two channels.
 
@@ -341,6 +353,30 @@ class YtRefDirection(enum.StrEnum):
     A_TO_B = "a_to_b"
     B_TO_A = "b_to_a"
     MUTUAL = "mutual"
+
+
+class YtTokenField(enum.StrEnum):
+    """Which of a YouTube channel's two names a shared token sat in.
+
+    ``TokenField``'s rule for YouTube, where the username is the handle.
+    """
+
+    TITLE = "title"
+    HANDLE = "handle"
+
+
+# The shared token's evidence, the same on both candidates tables: its
+# three columns are null together, are never set without the token, and
+# hold what a count and a share can. A row measured before the columns
+# existed keeps its token with nulls in them.
+SHARED_TOKEN_EVIDENCE = (
+    "(shared_token_field IS NULL) = (shared_token_shared IS NULL)"
+    " AND (shared_token_field IS NULL) = (shared_token_coverage IS NULL)"
+    " AND (shared_token_field IS NULL OR shared_token IS NOT NULL)"
+    " AND (shared_token_shared IS NULL OR shared_token_shared >= 1)"
+    " AND (shared_token_coverage IS NULL"
+    " OR (shared_token_coverage > 0 AND shared_token_coverage <= 1))"
+)
 
 
 class YtChannelKind(enum.StrEnum):
@@ -1373,7 +1409,7 @@ class AffiliationRun(Base):
 
     Every threshold and weight is a column here rather than on each
     candidate, because a run produces on the order of a hundred pairs and
-    copying eleven numbers onto each of them stores the same fact a
+    copying twelve numbers onto each of them stores the same fact a
     hundred times. A candidate points back at the run it was last
     measured by, which is what makes "under which thresholds was this
     proposed" answerable without re-running detection — and what
@@ -1406,6 +1442,9 @@ class AffiliationRun(Base):
     # signal existed genuinely had no such parameter, and a server
     # default would claim it ran under one it never saw.
     max_handle_token_channels: Mapped[int | None] = mapped_column(Integer)
+    # Nullable for the same reason: a run recorded before the shared
+    # token was gated by its coverage of the names had no such minimum.
+    min_token_coverage: Mapped[float | None] = mapped_column(Float)
 
     # Which edge kinds the two edge-based signals counted. Text rather
     # than the enum: an array of a Postgres enum is awkward to migrate,
@@ -1479,6 +1518,11 @@ class AffiliationCandidate(Base):
             "(decision = 'pending') = (decided_at IS NULL)",
             name="decided_has_timestamp",
         ),
+        # The shared token's three columns are one piece of evidence:
+        # null together, never set without the token, and within what a
+        # count and a share can be. A row measured before they existed
+        # keeps its token with nulls here.
+        CheckConstraint(SHARED_TOKEN_EVIDENCE, name="shared_token_evidence"),
         # The ranking is the table's one access path.
         Index("ix_tg_affiliation_candidates_score", "score"),
     )
@@ -1510,11 +1554,19 @@ class AffiliationCandidate(Base):
         _pg_enum(AboutDirection, "tg_about_direction")
     )
 
-    # The shared username token and how many channels carry it. The count
-    # travels with the token because it is what decides the strength: a
-    # token on two channels is an author, on eleven it is a subject.
+    # The token the two names share — in their usernames or in their
+    # titles, never one against the other — how many rare tokens they
+    # share there, and how much of each name the recorded one is. How
+    # many channels carry it travels with it as what the cap admitted,
+    # and weighs nothing: measured on 2026-12-08, a token on two channels
+    # was decided 15 : 25 and one on three 20 : 49.
     shared_token: Mapped[str | None] = mapped_column(Text)
     shared_token_channels: Mapped[int | None] = mapped_column(Integer)
+    shared_token_field: Mapped[TokenField | None] = mapped_column(
+        _pg_enum(TokenField, "tg_token_field")
+    )
+    shared_token_shared: Mapped[int | None] = mapped_column(Integer)
+    shared_token_coverage: Mapped[float | None] = mapped_column(Float)
 
     # The handle a channel signed its own work with, and how many
     # channels carry it as a username token. Both values repeat across
@@ -2874,6 +2926,9 @@ class YtAffiliationRun(Base):
     min_token_length: Mapped[int] = mapped_column(Integer)
     max_token_channels: Mapped[int] = mapped_column(Integer)
     max_corroborated_channels: Mapped[int] = mapped_column(Integer)
+    # Nullable as Telegram's: a run recorded before the shared token was
+    # gated by its coverage of the names had no such minimum.
+    min_token_coverage: Mapped[float | None] = mapped_column(Float)
 
     weight_reference: Mapped[float] = mapped_column(Float)
     weight_group: Mapped[float] = mapped_column(Float)
@@ -2903,8 +2958,9 @@ class YtAffiliationCandidate(Base):
     read time, so no title, handle or description text is copied here.
 
     Three signals, three evidence groups: which way a description
-    reference was found, the rarity-capped shared title token, and the
-    token a reference between carriers corroborated.
+    reference was found, the shared token — read in the titles or in the
+    handles, and gated by how much of each name it is — and the token a
+    reference between carriers corroborated.
     """
 
     __tablename__ = "yt_affiliation_candidates"
@@ -2925,6 +2981,8 @@ class YtAffiliationCandidate(Base):
             "(decision = 'pending') = (decided_at IS NULL)",
             name="decided_has_timestamp",
         ),
+        # Telegram's rule, on the same three columns.
+        CheckConstraint(SHARED_TOKEN_EVIDENCE, name="shared_token_evidence"),
         # The ranking is the table's one access path.
         Index("ix_yt_affiliation_candidates_score", "score"),
     )
@@ -2948,8 +3006,15 @@ class YtAffiliationCandidate(Base):
     ref_direction: Mapped[YtRefDirection | None] = mapped_column(
         _pg_enum(YtRefDirection, "yt_ref_direction")
     )
+    # ``tg_affiliation_candidates``'s shared token, the handle standing
+    # for the username.
     shared_token: Mapped[str | None] = mapped_column(Text)
     shared_token_channels: Mapped[int | None] = mapped_column(Integer)
+    shared_token_field: Mapped[YtTokenField | None] = mapped_column(
+        _pg_enum(YtTokenField, "yt_token_field")
+    )
+    shared_token_shared: Mapped[int | None] = mapped_column(Integer)
+    shared_token_coverage: Mapped[float | None] = mapped_column(Float)
     corroborated_token: Mapped[str | None] = mapped_column(Text)
     corroborated_token_channels: Mapped[int | None] = mapped_column(Integer)
 

@@ -108,7 +108,7 @@ def seed_undescribed_fixture(url: str) -> None:
                 for channel, number, handle, title in (
                     (A, 1, "kindredshow", "Kindred Show"),
                     (B, 2, "kindredblog", "Kindred Blog"),
-                    (C, 3, "kindredextra", "Kindred Extra"),
+                    (C, 3, "kindredpod", "Kindred Pod"),
                 ):
                     payload = channel_resource(number, handle=handle)
                     payload["snippet"]["title"] = title
@@ -143,6 +143,61 @@ def scalar(url: str, statement: str) -> Any:
             await database.dispose()
 
     return asyncio.run(read())
+
+
+def seed_titled(url: str, *named: tuple[int, str, str]) -> None:
+    """Seed channels given as ``(number, handle, title)``, each a seed
+    whose description names nobody: what is left to read is the names."""
+
+    async def build() -> None:
+        database = Database(url)
+        try:
+            async with database.session() as session:
+                ids = [channel_id(number) for number, _, _ in named]
+                await create_channels(session, ids)
+                await store_payloads(
+                    session,
+                    {
+                        channel_id(number): channel_resource(
+                            number, handle=handle, title=title
+                        )
+                        for number, handle, title in named
+                    },
+                    fetched_at=datetime.now(UTC),
+                )
+                for channel in ids:
+                    record = await session.get(YtChannel, channel)
+                    assert record is not None
+                    record.status = ChannelStatus.SEED
+                    record.kind = YtChannelKind.PERSONAL
+                    record.lang = YtLang.EN
+        finally:
+            await database.dispose()
+
+    asyncio.run(build())
+
+
+def seed_a_pair_rejected_under_the_old_rule(url: str) -> None:
+    """Between ``A`` and ``B`` a pair the old rule measured and the
+    operator rejected: its token stored and no field beside it."""
+
+    async def build() -> None:
+        database = Database(url)
+        try:
+            async with database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO yt_affiliation_candidates "
+                        "(channel_a, channel_b, score, shared_token, "
+                        "shared_token_channels, decision, decided_at) "
+                        "VALUES (:a, :b, 0.4, 'kindred', 2, 'rejected', now())"
+                    ),
+                    {"a": A, "b": B},
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(build())
 
 
 # --- the list -----------------------------------------------------------
@@ -210,12 +265,74 @@ def test_affiliates_group_weight_reaches_the_score(
     assert " 2.500  " in heavier.output
 
 
+def test_affiliates_reads_a_token_from_handles(
+    cli_database: str, offline: None
+) -> None:
+    """A handle is a name of its own: the titles share nothing."""
+    seed_titled(
+        cli_database,
+        (1, "fakey_one", "Alpha One"),
+        (2, "fakey_two", "Beta Two"),
+    )
+
+    result = runner.invoke(app, ["yt", "affiliates"])
+
+    assert result.exit_code == 0, result.output
+    assert "1 candidate pairs proposed over 2 channels" in result.output
+    assert "token:handle:fakey/2" in result.output
+
+
+def test_affiliates_minimum_coverage_gates_the_token_signal(
+    cli_database: str, offline: None
+) -> None:
+    """One word in each of three titles, too little of each of them: under
+    the default minimum nothing is proposed on it, and under a lower one
+    the three pairs."""
+    seed_titled(
+        cli_database,
+        (1, "acmeshow", "Acme Show"),
+        (2, "acmeblog", "Acme Blog"),
+        (3, "acmepod", "Acme Pod"),
+    )
+
+    default = runner.invoke(app, ["yt", "affiliates"])
+    lowered = runner.invoke(
+        app, ["yt", "affiliates", "--min-token-coverage", "0.4"]
+    )
+
+    assert default.exit_code == 0, default.output
+    assert "0 candidate pairs proposed over 3 channels" in default.output
+    assert lowered.exit_code == 0, lowered.output
+    assert "3 candidate pairs proposed over 3 channels" in lowered.output
+    assert lowered.output.count("token:title:acme/3") == 3
+
+
+def test_affiliates_reports_a_pair_measured_before_the_token_named_its_name(
+    cli_database: str, offline: None
+) -> None:
+    """Titles sharing one token under the gate: the run proposes nothing
+    on them, and the pair stays as the old rule left it."""
+    seed_titled(
+        cli_database,
+        (1, "kindreddaily", "Kindred Daily"),
+        (2, "kindredshow", "Kindred Show"),
+    )
+    seed_a_pair_rejected_under_the_old_rule(cli_database)
+
+    result = runner.invoke(app, ["yt", "affiliates", "--all"])
+
+    assert result.exit_code == 0, result.output
+    # Said as it was before the token said which name it sat in.
+    assert "token:kindred/2" in result.output
+    assert "token:title:" not in result.output
+
+
 def test_affiliates_says_when_a_signal_could_not_run(
     cli_database: str, offline: None
 ) -> None:
     """No descriptions anywhere: the two signals that read them have
     looked nowhere, and the report must not read as their having found
-    nothing — the title token signal still has work to show."""
+    nothing — the token signal still has work to show."""
     seed_undescribed_fixture(cli_database)
 
     result = runner.invoke(app, ["yt", "affiliates"])
@@ -228,7 +345,8 @@ def test_affiliates_says_when_a_signal_could_not_run(
     # What could run, did: the run found something, so the lack-of-data
     # line cannot be read as an empty result.
     assert "3 candidate pairs proposed over 3 channels" in result.output
-    assert "token:kindred/3" in result.output
+    # Said by the name it was read from: the handles are single words.
+    assert result.output.count("token:title:kindred/3") == 3
 
 
 def test_affiliates_writes_no_family_link(
@@ -277,6 +395,24 @@ def test_affiliates_refuses_a_parameter_and_writes_nothing(
     )
 
 
+def test_affiliates_refuses_a_minimum_coverage_outside_its_range(
+    cli_database: str, offline: None
+) -> None:
+    seed_affiliation_fixture(cli_database)
+
+    for outside in ("0", "1.5"):
+        result = runner.invoke(
+            app, ["yt", "affiliates", "--min-token-coverage", outside]
+        )
+
+        assert result.exit_code != 0
+        assert "min_token_coverage" in result.output
+
+    assert (
+        scalar(cli_database, "SELECT count(*) FROM yt_affiliation_runs") == 0
+    )
+
+
 def test_affiliates_states_what_awaits_review(
     cli_database: str, offline: None
 ) -> None:
@@ -299,8 +435,8 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(
     seed_affiliation_fixture(cli_database)
 
     async def kindred_and_unreviewed() -> None:
-        """Give D and E a shared token to pair on, then take both out of
-        scope: the pair is computed and stored either way, and hidden
+        """Give D and E two shared tokens to pair on, then take both out
+        of scope: the pair is computed and stored either way, and hidden
         only from the reading."""
         database = Database(cli_database)
         try:
@@ -309,10 +445,10 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(
                     session,
                     {
                         D: channel_resource(
-                            4, handle="deltadiary", title="Kindred Diary"
+                            4, handle="deltadiary", title="Kindred Diary Show"
                         ),
                         E: channel_resource(
-                            5, handle="echoessays", title="Kindred Essays"
+                            5, handle="echoessays", title="Kindred Diary Talks"
                         ),
                     },
                     fetched_at=datetime.now(UTC),

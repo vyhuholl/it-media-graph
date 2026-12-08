@@ -8,7 +8,7 @@ and that the exclusions hold.
 
 import pytest
 
-from itgraph.db.models import AboutDirection
+from itgraph.db.models import AboutDirection, TokenField
 from itgraph.tg.affiliation.detect import (
     InvalidParameterError,
     Inventory,
@@ -20,6 +20,8 @@ from itgraph.tg.affiliation.signals import Thresholds, Weights
 A = 1001
 B = 1002
 C = 1003
+# A discussion chat of A's.
+X = 1004
 
 BOTH_KINDS = ["forward", "mention"]
 
@@ -27,6 +29,7 @@ BOTH_KINDS = ["forward", "mention"]
 def inventory(
     *,
     usernames: dict[int, str] | None = None,
+    titles: dict[int, str] | None = None,
     descriptions: dict[int, str] | None = None,
     edges: dict[tuple[int, int], int] | None = None,
     known: set[int] | None = None,
@@ -35,6 +38,7 @@ def inventory(
 ) -> Inventory:
     return Inventory(
         usernames=usernames or {},
+        titles=titles or {},
         descriptions=descriptions or {},
         edges=edges or {},
         known_channels=frozenset(known or {A, B, C}),
@@ -53,7 +57,11 @@ def test_one_signal_is_enough_to_propose() -> None:
     )
 
     assert [candidate.pair for candidate in result.candidates] == [(A, B)]
-    assert result.candidates[0].shared_token == "gonzo"
+    candidate = result.candidates[0]
+    assert candidate.shared_token == "gonzo"
+    assert candidate.shared_token_field is TokenField.USERNAME
+    assert candidate.shared_token_shared == 1
+    assert candidate.shared_token_coverage == pytest.approx(5 / 8)
 
 
 def test_a_corroborated_pair_ranks_above_a_single_signal() -> None:
@@ -223,6 +231,118 @@ def test_the_defaults_are_valid() -> None:
     validate_parameters(Thresholds(), Weights(), BOTH_KINDS)
 
 
+def test_a_minimum_coverage_outside_the_range_of_a_share_is_refused() -> None:
+    """A share is at most the whole name, and a minimum of nothing admits
+    every shared token."""
+    for outside in (1.5, 0.0, -0.5):
+        with pytest.raises(InvalidParameterError, match="min_token_coverage"):
+            validate_parameters(
+                Thresholds(min_token_coverage=outside), Weights(), BOTH_KINDS
+            )
+
+
+def test_the_default_minimum_coverage_is_six_tenths() -> None:
+    assert Thresholds().min_token_coverage == 0.6
+
+
+# --- the shared token's evidence ----------------------------------------
+
+
+def test_a_pair_proposed_in_both_fields_is_recorded_once() -> None:
+    """On the field where the names share more tokens; where they share
+    as many, on the one whose token covers more of them."""
+    more_tokens = detect(
+        inventory(
+            usernames={A: "gonzo_one", B: "gonzo_two"},
+            titles={A: "Gonzo Main Talk", B: "Gonzo Main Pod"},
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+    more_coverage = detect(
+        inventory(
+            usernames={A: "gonzo_one", B: "gonzo_two"},
+            titles={A: "Gonzo AI", B: "Gonzo AI"},
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    assert [
+        (c.pair, c.shared_token_field, c.shared_token_shared)
+        for c in more_tokens.candidates
+    ] == [((A, B), TokenField.TITLE, 2)]
+    assert [
+        (c.pair, c.shared_token_field, c.shared_token_coverage)
+        for c in more_coverage.candidates
+    ] == [((A, B), TokenField.TITLE, pytest.approx(5 / 7))]
+
+
+def test_a_channel_with_neither_a_username_nor_a_title_is_still_eligible() -> (
+    None
+):
+    """It takes no part in the shared token signal, and every other
+    signal still reads it."""
+    result = detect(
+        inventory(
+            usernames={A: "gonzo_one", B: "gonzo_two"},
+            descriptions={C: "Основной: @gonzo_one"},
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    by_pair = {candidate.pair: candidate for candidate in result.candidates}
+    assert set(by_pair) == {(A, B), (A, C)}
+    assert by_pair[(A, C)].about_direction is AboutDirection.B_TO_A
+    assert by_pair[(A, C)].shared_token is None
+
+
+def test_a_common_named_handle_is_the_handle_signal_s_alone() -> None:
+    """Over the shared token signal's cap and signed by a carrier: the
+    candidate carries the named handle signal's evidence, not a second
+    reading of the same token."""
+    result = detect(
+        inventory(
+            usernames={
+                A: "tg_gonzo",
+                B: "tv_gonzo",
+                C: "io_gonzo",
+                X: "go_gonzo",
+            },
+            descriptions={A: "@gonzo"},
+            known={A, B, C, X},
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    assert len(result.candidates) == 6
+    assert all(
+        candidate.handle_token == "gonzo" and candidate.shared_token is None
+        for candidate in result.candidates
+    )
+
+
+def test_a_chat_is_still_proposed_by_its_description() -> None:
+    """The chat rule is the shared token signal's alone."""
+    result = detect(
+        inventory(
+            usernames={A: "gonzo_one", C: "gonzo_two"},
+            descriptions={X: "Подкаст @gonzo_two"},
+            linked_to={X: A},
+            known={A, B, C, X},
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    by_pair = {candidate.pair: candidate for candidate in result.candidates}
+    assert set(by_pair) == {(A, C), (C, X)}
+    # The chat is the pair's second, so its naming the first reads B_TO_A.
+    assert by_pair[(C, X)].about_direction is AboutDirection.B_TO_A
+
+
 def test_a_named_handle_proposes_every_pair_in_its_group() -> None:
     """The whole group, from one channel's description signing it."""
     result = detect(
@@ -262,7 +382,7 @@ def test_a_signed_token_contributes_once() -> None:
     assert len(signed.candidates) == 1
     candidate = signed.candidates[0]
     assert candidate.handle_token == "gonzo"
-    # The rarity signal was withheld, so it claims nothing here.
+    # The shared token signal was withheld, so it claims nothing here.
     assert candidate.shared_token is None
     assert candidate.score == pytest.approx(Weights().handle)
 

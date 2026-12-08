@@ -17,7 +17,6 @@ from sqlalchemy import (
     column,
     func,
     literal_column,
-    or_,
     select,
     table,
     update,
@@ -37,7 +36,11 @@ from itgraph.db.models import (
     DiscoverySource,
     RejectReason,
 )
-from itgraph.db.tg_affiliation import family_keys, family_of
+from itgraph.db.tg_affiliation import (
+    a_seed_on_a_side,
+    family_keys,
+    family_of,
+)
 from itgraph.tg.affiliation.signals import Pair, ordered
 
 __all__ = [
@@ -593,19 +596,17 @@ def shown_pending(
     answers the list the operator reads, and this helper is what keeps
     "what the list shows", "what one statement rejects" and "what the bot
     is offered" (``db/tg_affiliation_offers.py``) the same set — written
-    once instead of imitated. The joins live in the predicate rather than
-    the query because the UPDATE side has no ``join()``: ``UPDATE ...
-    FROM`` arrives through the WHERE clause, and a predicate without them
-    would cross-join.
+    once instead of imitated. Its seed rule is ``a_seed_on_a_side``'s,
+    which the removal of a hidden pair no run proposes negates. The joins
+    live in the predicate rather than in the query because the UPDATE
+    side has no ``join()``: ``UPDATE ... FROM`` arrives through the WHERE
+    clause, and a predicate without them would cross-join.
     """
     return and_(
         side_a.tg_id == AffiliationCandidate.channel_a,
         side_b.tg_id == AffiliationCandidate.channel_b,
         AffiliationCandidate.decision == AffiliationDecision.PENDING,
-        or_(
-            side_a.status == ChannelStatus.SEED,
-            side_b.status == ChannelStatus.SEED,
-        ),
+        a_seed_on_a_side(side_a, side_b),
     )
 
 

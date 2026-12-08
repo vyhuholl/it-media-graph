@@ -9,13 +9,23 @@ proposed" answerable without re-running anything.
 
 Nothing here records that two channels share an author — that is a review
 decision and lives in ``db/tg_channels.py``. This module may only ever
-propose, and read back what the confirmations imply.
+propose, and read back what the confirmations imply — and take back a
+proposal no signal makes any more, where nothing shown depends on it.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import BigInteger, column, func, or_, select, table
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    column,
+    delete,
+    func,
+    or_,
+    select,
+    table,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -35,11 +45,13 @@ from itgraph.tg.affiliation.signals import Thresholds, Weights
 
 __all__ = [
     "CandidateRow",
+    "a_seed_on_a_side",
     "family_keys",
     "family_of",
     "list_candidates",
     "load_inventory",
     "record_run",
+    "remove_unproposed",
     "upsert_candidates",
 ]
 
@@ -67,6 +79,9 @@ class CandidateRow:
     about_direction: str | None
     shared_token: str | None
     shared_token_channels: int | None
+    shared_token_field: str | None
+    shared_token_shared: int | None
+    shared_token_coverage: float | None
     handle_token: str | None
     handle_token_channels: int | None
     out_share: float | None
@@ -74,6 +89,22 @@ class CandidateRow:
     out_share_src: int | None
     edges_a_to_b: int | None
     edges_b_to_a: int | None
+
+
+def a_seed_on_a_side(
+    side_a: type[Channel], side_b: type[Channel]
+) -> ColumnElement[bool]:
+    """Whether a pair has a seed on at least one side: what puts it on
+    the review list.
+
+    Read by ``list_candidates``, by ``shown_pending`` and by the removal
+    of the pairs the list hides, so that the three cannot disagree about
+    which pairs are shown.
+    """
+    return or_(
+        side_a.status == ChannelStatus.SEED,
+        side_b.status == ChannelStatus.SEED,
+    )
 
 
 async def family_keys(session: AsyncSession) -> dict[int, int]:
@@ -129,19 +160,29 @@ async def load_inventory(
     """
     channel_rows = (
         await session.execute(
-            select(Channel.tg_id, Channel.username, Channel.linked_to)
+            select(
+                Channel.tg_id,
+                Channel.username,
+                Channel.title,
+                Channel.linked_to,
+            )
         )
     ).all()
 
     usernames: dict[int, str] = {}
+    titles: dict[int, str] = {}
     linked_to: dict[int, int] = {}
     known: set[int] = set()
-    for tg_id, username, linked in channel_rows:
+    for tg_id, username, title, linked in channel_rows:
         known.add(tg_id)
+        # Both as the platform stores them: a camel-case boundary is read
+        # off the spelling, so the username is not lowercased here. The
+        # one reader that needs the lowercase form, the description
+        # signal, lowercases it where it builds its lookup.
         if username:
-            # Lowercased to agree with `normalize_username`, so a handle
-            # parsed out of a description and a stored username match.
-            usernames[tg_id] = username.lower()
+            usernames[tg_id] = username
+        if title:
+            titles[tg_id] = title
         if linked is not None:
             linked_to[tg_id] = linked
 
@@ -174,6 +215,7 @@ async def load_inventory(
 
     return Inventory(
         usernames=usernames,
+        titles=titles,
         descriptions=descriptions,
         edges=edges,
         known_channels=frozenset(known),
@@ -205,6 +247,7 @@ async def record_run(
         max_token_channels=thresholds.max_token_channels,
         min_mutual_edges=thresholds.min_mutual_edges,
         max_handle_token_channels=thresholds.max_handle_token_channels,
+        min_token_coverage=thresholds.min_token_coverage,
         edge_kinds=[kind.value for kind in edge_kinds],
         weight_about=weights.about,
         weight_token=weights.token,
@@ -246,6 +289,9 @@ async def upsert_candidates(
             "about_direction": candidate.about_direction,
             "shared_token": candidate.shared_token,
             "shared_token_channels": candidate.shared_token_channels,
+            "shared_token_field": candidate.shared_token_field,
+            "shared_token_shared": candidate.shared_token_shared,
+            "shared_token_coverage": candidate.shared_token_coverage,
             "handle_token": candidate.handle_token,
             "handle_token_channels": candidate.handle_token_channels,
             "out_share": candidate.out_share,
@@ -274,6 +320,11 @@ async def upsert_candidates(
                 "shared_token_channels": (
                     statement.excluded.shared_token_channels
                 ),
+                "shared_token_field": statement.excluded.shared_token_field,
+                "shared_token_shared": statement.excluded.shared_token_shared,
+                "shared_token_coverage": (
+                    statement.excluded.shared_token_coverage
+                ),
                 "handle_token": statement.excluded.handle_token,
                 "handle_token_channels": (
                     statement.excluded.handle_token_channels
@@ -287,6 +338,36 @@ async def upsert_candidates(
         )
     )
     return len(rows)
+
+
+async def remove_unproposed(session: AsyncSession, *, run_id: int) -> None:
+    """Remove the pairs that await review, are hidden and the run did not
+    propose.
+
+    A hidden pair — no channel of it in scope — is never raised, and is
+    stored for the day a side becomes a seed. A pair no signal proposes
+    any more would have nothing to show that day, so the run that did
+    not propose it takes it back. What the run proposed is what
+    :func:`upsert_candidates` measured for it: every proposed pair
+    carries the run's id.
+
+    A shown pair stays on the review list for the operator to decide,
+    and a decided row is never removed: a rejection is the record that
+    stops the same pair being proposed again.
+    """
+    side_a = aliased(Channel)
+    side_b = aliased(Channel)
+    await session.execute(
+        # DELETE ... USING: the sides arrive in the WHERE clause, as
+        # `reject_all`'s do.
+        delete(AffiliationCandidate).where(
+            side_a.tg_id == AffiliationCandidate.channel_a,
+            side_b.tg_id == AffiliationCandidate.channel_b,
+            AffiliationCandidate.decision == AffiliationDecision.PENDING,
+            ~a_seed_on_a_side(side_a, side_b),
+            AffiliationCandidate.run_id.is_distinct_from(run_id),
+        )
+    )
 
 
 async def list_candidates(
@@ -303,20 +384,22 @@ async def list_candidates(
     again, and it is only useful while it can still be read.
 
     ``seeds_only`` hides a pair in which neither channel is a seed. It
-    filters the *reading*, not the detection: the pairs are still
-    computed and still stored, because a channel accepted next week turns
-    its pair into one worth reviewing without anything needing to be
-    recomputed.
+    filters the *reading*, not the detection: a hidden pair a signal
+    proposes is computed and stored all the same, because a channel
+    accepted next week turns its pair into one worth reviewing without
+    anything needing to be recomputed. One no signal proposes any more
+    is removed by the run that left it out
+    (:func:`remove_unproposed`).
 
-    It costs three of the four signals nothing at all, and that is
-    structural rather than lucky. Edges exist only for channels backfill
-    walked, and backfill walks seeds; descriptions exist only for
-    channels the metadata pass fetched, and it runs on seeds. So
-    concentration, mutual density and description references always have
-    a seed on at least one side already. Measured on the real inventory,
-    every one of the 72 pairs this hides came from the shared-token
-    signal alone — 24 of them naming a channel already rejected, which
-    is the least actionable row the ranking can produce.
+    The hidden pairs cost three of the four other signals nothing at
+    all, and that is structural rather than lucky. Edges exist only for
+    channels backfill walked, and backfill walks seeds; descriptions
+    exist only for channels the metadata pass fetched, and it runs on
+    seeds. So concentration, mutual density and description references
+    always have a seed on at least one side already. On the real
+    inventory on 2026-12-08 every pair awaiting review was one of them —
+    69, each proposed by the shared token signal alone — and the first
+    run under the gate removes every one.
     """
     side_a = aliased(Channel)
     side_b = aliased(Channel)
@@ -330,12 +413,7 @@ async def list_candidates(
             AffiliationCandidate.decision == AffiliationDecision.PENDING
         )
     if seeds_only:
-        query = query.where(
-            or_(
-                side_a.status == ChannelStatus.SEED,
-                side_b.status == ChannelStatus.SEED,
-            )
-        )
+        query = query.where(a_seed_on_a_side(side_a, side_b))
     # Ties break on the pair, so a bounded run is reproducible rather
     # than dependent on physical row order.
     query = query.order_by(
@@ -365,6 +443,13 @@ async def list_candidates(
             ),
             shared_token=candidate.shared_token,
             shared_token_channels=candidate.shared_token_channels,
+            shared_token_field=(
+                candidate.shared_token_field.value
+                if candidate.shared_token_field is not None
+                else None
+            ),
+            shared_token_shared=candidate.shared_token_shared,
+            shared_token_coverage=candidate.shared_token_coverage,
             handle_token=candidate.handle_token,
             handle_token_channels=candidate.handle_token_channels,
             out_share=candidate.out_share,

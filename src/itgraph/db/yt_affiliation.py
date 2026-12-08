@@ -19,7 +19,16 @@ so a candidate whose payload is gone prints ids and statuses only.
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from sqlalchemy import Text, column, func, or_, select, table
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    column,
+    delete,
+    func,
+    or_,
+    select,
+    table,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -37,11 +46,13 @@ from itgraph.yt.affiliation.signals import Thresholds, Weights
 
 __all__ = [
     "CandidateRow",
+    "a_seed_on_a_side",
     "family_keys",
     "family_of",
     "list_candidates",
     "load_inventory",
     "record_run",
+    "remove_unproposed",
     "upsert_candidates",
 ]
 
@@ -70,8 +81,27 @@ class CandidateRow:
     ref_direction: str | None
     shared_token: str | None
     shared_token_channels: int | None
+    shared_token_field: str | None
+    shared_token_shared: int | None
+    shared_token_coverage: float | None
     corroborated_token: str | None
     corroborated_token_channels: int | None
+
+
+def a_seed_on_a_side(
+    side_a: type[YtChannel], side_b: type[YtChannel]
+) -> ColumnElement[bool]:
+    """Whether a pair has a seed on at least one side: what puts it on
+    the review list.
+
+    Read by ``list_candidates``, by ``shown_pending`` and by the removal
+    of the pairs the list hides, so that the three cannot disagree about
+    which pairs are shown.
+    """
+    return or_(
+        side_a.status == ChannelStatus.SEED,
+        side_b.status == ChannelStatus.SEED,
+    )
 
 
 async def family_keys(session: AsyncSession) -> dict[str, str]:
@@ -127,12 +157,7 @@ async def load_inventory(session: AsyncSession) -> Inventory:
                 YtRawChannel.channel_id,
                 YtRawChannel.payload["snippet"]["title"].astext,
                 YtRawChannel.payload["snippet"]["description"].astext,
-                func.lower(
-                    func.ltrim(
-                        YtRawChannel.payload["snippet"]["customUrl"].astext,
-                        "@",
-                    )
-                ),
+                YtRawChannel.payload["snippet"]["customUrl"].astext,
             )
         )
     ).all()
@@ -140,6 +165,7 @@ async def load_inventory(session: AsyncSession) -> Inventory:
     titles: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     handles: dict[str, set[str]] = {}
+    channel_handles: dict[str, str] = {}
     for channel_id, title, description, handle in payload_rows:
         # customUrl is the only field the collector always gets back;
         # title and description can be absent, and a channel without a
@@ -149,7 +175,13 @@ async def load_inventory(session: AsyncSession) -> Inventory:
         if description:
             descriptions[channel_id] = description
         if handle:
-            handles.setdefault(handle, set()).add(channel_id)
+            # Without its leading `@`: as the platform stores it, for the
+            # shared token signal, which reads a camel-case boundary off
+            # the spelling; and lowercased, for the lookup a reference in
+            # a description resolves through.
+            stored = handle.removeprefix("@")
+            channel_handles[channel_id] = stored
+            handles.setdefault(stored.lower(), set()).add(channel_id)
 
     return Inventory(
         titles=titles,
@@ -157,6 +189,7 @@ async def load_inventory(session: AsyncSession) -> Inventory:
         handles={
             handle: frozenset(carriers) for handle, carriers in handles.items()
         },
+        channel_handles=channel_handles,
         known_channels=frozenset(known),
         family_of=families,
     )
@@ -180,6 +213,7 @@ async def record_run(
         min_token_length=thresholds.min_token_length,
         max_token_channels=thresholds.max_token_channels,
         max_corroborated_channels=thresholds.max_corroborated_channels,
+        min_token_coverage=thresholds.min_token_coverage,
         weight_reference=weights.reference,
         weight_group=weights.group,
         weight_token=weights.token,
@@ -217,6 +251,9 @@ async def upsert_candidates(
             "ref_direction": candidate.ref_direction,
             "shared_token": candidate.shared_token,
             "shared_token_channels": candidate.shared_token_channels,
+            "shared_token_field": candidate.shared_token_field,
+            "shared_token_shared": candidate.shared_token_shared,
+            "shared_token_coverage": candidate.shared_token_coverage,
             "corroborated_token": candidate.corroborated_token,
             "corroborated_token_channels": candidate.corroborated_token_channels,
         }
@@ -240,6 +277,11 @@ async def upsert_candidates(
                 "shared_token_channels": (
                     statement.excluded.shared_token_channels
                 ),
+                "shared_token_field": statement.excluded.shared_token_field,
+                "shared_token_shared": statement.excluded.shared_token_shared,
+                "shared_token_coverage": (
+                    statement.excluded.shared_token_coverage
+                ),
                 "corroborated_token": statement.excluded.corroborated_token,
                 "corroborated_token_channels": (
                     statement.excluded.corroborated_token_channels
@@ -248,6 +290,34 @@ async def upsert_candidates(
         )
     )
     return len(rows)
+
+
+async def remove_unproposed(session: AsyncSession, *, run_id: int) -> None:
+    """Remove the pairs that await review, are hidden and the run did not
+    propose.
+
+    ``db/tg_affiliation.py``'s rule, pair for pair. A hidden pair — no
+    channel of it a seed — is never raised, and is stored for the day a
+    side becomes one; a pair no signal proposes any more would have
+    nothing to show that day, so the run that did not propose it takes
+    it back. What the run proposed is what :func:`upsert_candidates`
+    measured for it: every proposed pair carries the run's id. A shown
+    pair stays on the review list for the operator to decide, and a
+    decided row is never removed.
+    """
+    side_a = aliased(YtChannel)
+    side_b = aliased(YtChannel)
+    await session.execute(
+        # DELETE ... USING: the sides arrive in the WHERE clause, as
+        # `reject_all`'s do.
+        delete(YtAffiliationCandidate).where(
+            side_a.channel_id == YtAffiliationCandidate.channel_a,
+            side_b.channel_id == YtAffiliationCandidate.channel_b,
+            YtAffiliationCandidate.decision == AffiliationDecision.PENDING,
+            ~a_seed_on_a_side(side_a, side_b),
+            YtAffiliationCandidate.run_id.is_distinct_from(run_id),
+        )
+    )
 
 
 async def list_candidates(
@@ -264,10 +334,12 @@ async def list_candidates(
     again, and it is only useful while it can still be read.
 
     ``seeds_only`` hides a pair in which neither channel is a seed. It
-    filters the *reading*, not the detection: the pairs are still
-    computed and still stored, because a channel accepted next week turns
-    its pair into one worth reviewing without anything needing to be
-    recomputed.
+    filters the *reading*, not the detection: a hidden pair a signal
+    proposes is computed and stored all the same, because a channel
+    accepted next week turns its pair into one worth reviewing without
+    anything needing to be recomputed. One no signal proposes any more
+    is removed by the run that left it out
+    (:func:`remove_unproposed`).
     """
     side_a = aliased(YtChannel)
     side_b = aliased(YtChannel)
@@ -296,12 +368,7 @@ async def list_candidates(
             YtAffiliationCandidate.decision == AffiliationDecision.PENDING
         )
     if seeds_only:
-        query = query.where(
-            or_(
-                side_a.status == ChannelStatus.SEED,
-                side_b.status == ChannelStatus.SEED,
-            )
-        )
+        query = query.where(a_seed_on_a_side(side_a, side_b))
     # Ties break on the pair, so a bounded run is reproducible rather
     # than dependent on physical row order.
     query = query.order_by(
@@ -331,6 +398,13 @@ async def list_candidates(
             ),
             shared_token=candidate.shared_token,
             shared_token_channels=candidate.shared_token_channels,
+            shared_token_field=(
+                candidate.shared_token_field.value
+                if candidate.shared_token_field is not None
+                else None
+            ),
+            shared_token_shared=candidate.shared_token_shared,
+            shared_token_coverage=candidate.shared_token_coverage,
             corroborated_token=candidate.corroborated_token,
             corroborated_token_channels=candidate.corroborated_token_channels,
         )

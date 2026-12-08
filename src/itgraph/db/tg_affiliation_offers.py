@@ -45,6 +45,7 @@ from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     RejectReason,
+    TokenField,
 )
 from itgraph.db.tg_channels import (
     confirm_affiliation,
@@ -230,11 +231,16 @@ class Side:
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """The signals that proposed a pair, as the candidates table measured
-    them; ``None`` for one that did not fire."""
+    them; ``None`` for one that did not fire. The shared token comes with
+    the name it sat in, how many rare tokens the two names share there
+    and how much of each name the recorded one is."""
 
     about_direction: AboutDirection | None
     shared_token: str | None
     shared_token_channels: int | None
+    shared_token_field: TokenField | None
+    shared_token_shared: int | None
+    shared_token_coverage: float | None
     handle_token: str | None
     handle_token_channels: int | None
     out_share: float | None
@@ -323,6 +329,9 @@ async def _cards(
                 AffiliationCandidate.about_direction,
                 AffiliationCandidate.shared_token,
                 AffiliationCandidate.shared_token_channels,
+                AffiliationCandidate.shared_token_field,
+                AffiliationCandidate.shared_token_shared,
+                AffiliationCandidate.shared_token_coverage,
                 AffiliationCandidate.handle_token,
                 AffiliationCandidate.handle_token_channels,
                 AffiliationCandidate.out_share,

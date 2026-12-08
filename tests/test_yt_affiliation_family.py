@@ -512,8 +512,8 @@ async def test_a_confirmation_of_a_proposed_pair_leaves_the_signal_origin(
         await store_payloads(
             session,
             {
-                A: channel_resource(1, handle="example1", title="Acme Show"),
-                B: channel_resource(2, handle="example2", title="Acme Blog"),
+                A: channel_resource(1, handle="example1", title="Acme"),
+                B: channel_resource(2, handle="example2", title="Acme AI"),
             },
             fetched_at=datetime.now(UTC),
         )

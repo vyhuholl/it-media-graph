@@ -11,22 +11,27 @@ and sums them. The signals were measured against the inventory this was
 written for (887 seeds, 1127 payloads, 795 descriptions) on 2026-11-18,
 before any of them was implemented:
 
-* **Shared title tokens are mostly subjects.** At a cap of 3 channels
-  the corpus yields 198 pairs; the tokens beyond it are ``pyladies``
-  (45), ``google`` (27), ``code`` (14), ``data`` (14) — subjects and
-  organisations, not authors. The cap does the discriminating.
+* **Shared tokens are mostly subjects — unless they are most of both
+  names.** The tokens many channels carry are ``pyladies``, ``google``,
+  ``code`` and ``data`` — organisations and subjects, not owners — and
+  how rare a token is does not separate one from the other: measured on
+  2026-12-08, a token on two channels was decided 36 : 79 and one on
+  three 34 : 63. What does is how much of the two names it is — two or
+  more shared tokens 5 : 1, one token covering at least 0.6 of each name
+  22 : 2, everything below 42 : 137. So the cap stays as the bound on a
+  subject, and the coverage is the parameter worth tuning.
 * **Descriptions barely link siblings.** 26 references resolve into the
   inventory (bare ``@``, ``@handle`` links and ``/channel/`` id links
   together); ~37 more name channels outside it, and each of those is a
   lead for the inventory rather than a failure of the signal.
 * **An explicit reference turns a subject into a family.** Of the
   tokens many channels carry, the ones corroborated by a reference
-  between two of their carriers are ``google`` (28), ``jetbrains`` (9),
-  ``bombal`` (6), ``unity`` (3) — organisations and authors whose
-  channels link each other. That is the discriminator the rarity cap
-  cannot be on YouTube, where an organisation's product channels are a
-  family by the operator's decision, the opposite reading from
-  Telegram's "a token on many channels is a subject".
+  between two of their carriers are ``google``, ``jetbrains``,
+  ``bombal``, ``unity`` — organisations and authors whose channels link
+  each other. That is the discriminator the carrier cap cannot be on
+  YouTube, where an organisation's product channels are a family by the
+  operator's decision, the opposite reading from Telegram's "a token on
+  many channels is a subject".
 
 Two of Telegram's five signals are deliberately absent. Outgoing
 concentration needs sources with tens of distinct reference targets and
@@ -37,12 +42,13 @@ settable precisely so that a corpus that grows into them can turn them
 on, in a change of their own.
 """
 
-import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from itgraph.db.models import YtRefDirection
+from itgraph import affiliation_tokens
+from itgraph.affiliation_tokens import read_name, shared_token_pairs
+from itgraph.db.models import YtRefDirection, YtTokenField
 from itgraph.derive.yt_references import read_text
 
 __all__ = [
@@ -59,7 +65,7 @@ __all__ = [
     "corroborated_token_groups",
     "description_references",
     "ordered",
-    "shared_title_tokens",
+    "shared_tokens",
 ]
 
 # A pair, always stored with the lexicographically smaller id first.
@@ -74,6 +80,10 @@ Pair = tuple[str, str]
 # mapping for every reader.
 Handles = Mapping[str, frozenset[str]]
 
+# A channel's handle, as the platform stores it: what a shared token is
+# read from beside the title.
+ChannelHandles = Mapping[str, str]
+
 
 @dataclass(frozen=True, slots=True)
 class Thresholds:
@@ -84,12 +94,18 @@ class Thresholds:
     for tuning — every one is settable per run.
     """
 
-    # Length in characters, of any script; a shorter run is a fragment.
-    # 198 pairs at the cap below, 352 with the cap at 5.
+    # Length in characters, of any script; a shorter word is a fragment.
     min_token_length: int = 4
     # A token on more channels than this is a subject, not an owner —
     # unless a reference corroborates it, which has its own cap below.
+    # It bounds the pairs one token can produce and weighs nothing;
+    # three is the operator's decision of 2026-12-08.
     max_token_channels: int = 3
+    # How much of each of the two names one shared token has to be to
+    # propose a pair. Measured on the decided pairs on 2026-12-08: one
+    # token at it is 22 : 2 confirmed to rejected and everything below it
+    # 42 : 137; the whole rule at 0.5 decides 36 : 16 and at 0.4 46 : 45.
+    min_token_coverage: float = 0.6
     # The corroborated-group signal's own bound, and not a rarity
     # threshold: an organisation's channels are not weaker evidence for
     # being many. This bounds the d(d−1)/2 pairs one token can produce
@@ -106,8 +122,8 @@ class Weights:
 
     The weights order a reading list, they do not measure confidence:
     corroborated groups and mutual references interleave at the top
-    because both are near-certain, title tokens below because the cap
-    is what carries their precision.
+    because both are near-certain, shared tokens below because how much
+    of the two names they are is what carries their precision.
     """
 
     reference: float = 1.0
@@ -123,12 +139,21 @@ DEFAULT_WEIGHTS = Weights()
 
 @dataclass(frozen=True, slots=True)
 class TokenSignal:
-    """Two titles sharing a token, and how rare that token is."""
+    """Two names sharing a token, and how much of them it is.
+
+    ``field`` is the name the token sat in — both titles or both
+    handles; ``shared`` how many rare tokens the two names share there;
+    ``coverage`` how much of each name ``token`` is. ``token_channels``
+    counts the channels carrying it in either name.
+    """
 
     pair: Pair
     strength: float
     token: str
     token_channels: int
+    field: YtTokenField
+    shared: int
+    coverage: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,66 +202,52 @@ def ordered(first: str, second: str) -> Pair:
     return (first, second) if first < second else (second, first)
 
 
-def _token_char(char: str) -> bool:
-    """A letter, a digit or a combining mark, of any script.
-
-    The same rule ``_handle_char`` applies to handles, for the same
-    reason: a title in Devanagari is a title, and a token that a vowel
-    sign splits in half is not two tokens.
-    """
-    return char.isalnum() or unicodedata.category(char).startswith("M")
-
-
-def _tokens(title: str, min_length: int) -> set[str]:
-    """The parts of a title long enough to carry a claim.
-
-    Maximal runs of letters, digits and marks, lowercased: punctuation
-    is not a word boundary anyone agreed on, and a hyphen in
-    ``JetBrains-TV`` separates one claim, not two. The custom URL is
-    never read for tokens — YouTube handles are single fused words
-    (``@microsoftazure``), and looking for tokens in them was measured
-    to give nothing.
-    """
-    tokens: set[str] = set()
-    current: list[str] = []
-    for char in title:
-        if _token_char(char):
-            current.append(char)
-            continue
-        if len(current) >= min_length:
-            tokens.add("".join(current).lower())
-        current = []
-    if len(current) >= min_length:
-        tokens.add("".join(current).lower())
-    return tokens
-
-
 def title_tokens(
     titles: Mapping[str, str], min_length: int
 ) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     """Every channel's tokens, and the carriers of each token.
 
-    Shared by both title-reading signals so they cannot disagree about
-    what a token is. Carriers are lists because the group signal counts
-    them; they are deduplicated per channel by the set on the left.
+    Read through :func:`itgraph.affiliation_tokens.title_tokens`, as the
+    shared token signal reads a title — one function, so the two cannot
+    disagree about what a token is. Carriers are lists because the group
+    signal counts them; they are deduplicated per channel by the set on
+    the left.
     """
     carried: dict[str, set[str]] = {}
     by_token: dict[str, list[str]] = defaultdict(list)
     for channel_id, title in titles.items():
-        tokens = _tokens(title, min_length)
+        tokens = affiliation_tokens.title_tokens(title, min_length)
         carried[channel_id] = tokens
         for token in tokens:
             by_token[token].append(channel_id)
     return carried, by_token
 
 
-def shared_title_tokens(
+# The fields of a name in the order `read_name` numbers them: the handle
+# stands for the username.
+_FIELDS = (YtTokenField.HANDLE, YtTokenField.TITLE)
+
+
+def shared_tokens(
     titles: Mapping[str, str],
+    channel_handles: ChannelHandles,
     *,
     thresholds: Thresholds,
     excluding: frozenset[str] = frozenset(),
 ) -> list[TokenSignal]:
-    """Pairs proposed by a title token rare enough to mean something.
+    """Pairs proposed by a token two names share, in the same field.
+
+    A channel carries a token from its title or from its handle — its
+    custom URL without the leading ``@`` — and the token proposes a pair
+    only where it sits in the same field of both names. What a shared
+    token is worth is
+    :func:`itgraph.affiliation_tokens.shared_token_pairs`'s, read by
+    both platforms: two or more shared tokens, or one covering at least
+    ``min_token_coverage`` of each name.
+
+    ``channel_handles`` maps each channel to its handle as the platform
+    stores it. A channel without a stored payload is in neither mapping,
+    carries nothing and is paired by no token here.
 
     ``excluding`` names tokens already read by the corroborated-group
     signal. They are skipped rather than filtered afterwards, so a pair
@@ -244,42 +255,32 @@ def shared_title_tokens(
     on a weaker one it also shares. Reading one shared token twice would
     count a single observation twice and rank the pair above one
     carrying a token plus an independent reference.
-
-    Strength is ``(M + 1 − d) / M`` for a token carried by ``d``
-    channels under a cap of ``M``: rarest scores highest, and a token at
-    the cap still scores above nothing. Telegram's formula, carried over
-    unchanged, because the corpus behaves the same way — without the cap
-    the titles yield 2730 pairs, most of them from ``pyladies``,
-    ``google``, ``code`` and ``data``; with it, 198.
-
-    Where two channels share several tokens the rarest one wins, ties
-    break on the longer token and then alphabetically — a total order,
-    so the same input reports the same token from run to run whatever
-    order a set happened to iterate in.
     """
-    _, by_token = title_tokens(titles, thresholds.min_token_length)
-
-    strongest: dict[Pair, TokenSignal] = {}
-    cap = thresholds.max_token_channels
-    for token, channels in by_token.items():
-        count = len(channels)
-        if count < 2 or count > cap or token in excluding:
-            continue
-        strength = (cap + 1 - count) / cap
-        for index, first in enumerate(channels):
-            for second in channels[index + 1 :]:
-                pair = ordered(first, second)
-                current = strongest.get(pair)
-                if current is None or _beats(
-                    strength, token, current.strength, current.token
-                ):
-                    strongest[pair] = TokenSignal(
-                        pair=pair,
-                        strength=strength,
-                        token=token,
-                        token_channels=count,
-                    )
-    return list(strongest.values())
+    names = {
+        channel: read_name(
+            channel_handles.get(channel),
+            titles.get(channel),
+            thresholds.min_token_length,
+        )
+        for channel in titles.keys() | channel_handles.keys()
+    }
+    return [
+        TokenSignal(
+            pair=ordered(found.first, found.second),
+            strength=found.strength,
+            token=found.token,
+            token_channels=found.channels,
+            field=_FIELDS[found.field],
+            shared=found.shared,
+            coverage=found.coverage,
+        )
+        for found in shared_token_pairs(
+            names,
+            max_channels=thresholds.max_token_channels,
+            min_coverage=thresholds.min_token_coverage,
+            excluding=excluding,
+        )
+    ]
 
 
 def _beats(
@@ -287,9 +288,10 @@ def _beats(
 ) -> bool:
     """Whether this token is the better claim about the pair.
 
-    Rarer first, then longer, then alphabetical. The last two are
-    arbitrary as claims and essential as an ordering: they make the
-    result independent of the set iteration order that produced it.
+    The stronger claim first, then the longer token, then alphabetical.
+    The last two are arbitrary as claims and essential as an ordering:
+    they make the result independent of the set iteration order that
+    produced it.
     """
     return (strength, len(token), other_token) > (
         other_strength,
@@ -416,12 +418,11 @@ def corroborated_token_groups(
     ``david`` (8 — a name several channels carry, corroborated by their
     cross-links; the price of the rule, paid once through a token
     rejection), ``bombal`` (6), while ``pyladies`` and ``code`` wait
-    uncorroborated under the rarity cap.
+    uncorroborated under the carrier cap.
 
-    **Strength is a flat ``1.0``, whatever ``d``.** The rarity formula
-    is deliberately not reused: it exists to say "a token on many
-    channels is a subject", and the reference between carriers is
-    precisely the observation that here it is not.
+    **Strength is a flat ``1.0``, whatever ``d``.** A cap exists to say
+    "a token on many channels is a subject", and the reference between
+    carriers is precisely the observation that here it is not.
 
     Returns the signals together with the description reading they were
     corroboration over, so the caller runs :func:`read_text` over each

@@ -44,7 +44,11 @@ from itgraph.db.models import (
     YtRawChannel,
     YtRejectReason,
 )
-from itgraph.db.yt_affiliation import family_keys, family_of
+from itgraph.db.yt_affiliation import (
+    a_seed_on_a_side,
+    family_keys,
+    family_of,
+)
 from itgraph.db.yt_backfill import forget_walks
 from itgraph.yt.affiliation.signals import Pair, ordered
 from itgraph.yt_entries import CHANNEL_ID as CHANNEL_ID_SHAPE
@@ -763,19 +767,17 @@ def shown_pending(
     bulk rejection answers the list the operator reads, and this helper
     is what keeps "what the list shows", "what one statement rejects" and
     "what the bot is offered" (``db/yt_affiliation_offers.py``) the same
-    set. The joins live in the predicate rather than the query because
-    the UPDATE side has no ``join()``: ``UPDATE ... FROM`` arrives
-    through the WHERE clause, and a predicate without them would
-    cross-join.
+    set. Its seed rule is ``a_seed_on_a_side``'s, which the removal of a
+    hidden pair no run proposes negates. The joins live in the predicate
+    rather than the query because the UPDATE side has no ``join()``:
+    ``UPDATE ... FROM`` arrives through the WHERE clause, and a predicate
+    without them would cross-join.
     """
     return and_(
         side_a.channel_id == YtAffiliationCandidate.channel_a,
         side_b.channel_id == YtAffiliationCandidate.channel_b,
         YtAffiliationCandidate.decision == AffiliationDecision.PENDING,
-        or_(
-            side_a.status == ChannelStatus.SEED,
-            side_b.status == ChannelStatus.SEED,
-        ),
+        a_seed_on_a_side(side_a, side_b),
     )
 
 

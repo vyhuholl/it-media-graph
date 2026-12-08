@@ -2,10 +2,11 @@
 
 The union of what the signals found, not the intersection. One signal is
 enough to propose a pair, and that is a measurement rather than a
-preference: on the corpus this was written for, the rarity-capped title
-tokens, the description references and the corroborated groups are three
-nearly disjoint lists — the groups carry their own token, a reference
-between strangers shares no token, and a shared token needs no reference.
+preference: on the corpus this was written for, the shared tokens the
+gate admits, the description references and the corroborated groups are
+three nearly disjoint lists — the groups carry their own token, a
+reference between strangers shares no token, and a shared token needs no
+reference.
 
 So the score orders a reading list, it does not measure confidence.
 Nothing here decides that two channels share an owner — the ranking
@@ -16,15 +17,17 @@ only place a family is ever recorded.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from itgraph.db.models import YtTokenField
 from itgraph.yt.affiliation.signals import (
     DEFAULT_THRESHOLDS,
     DEFAULT_WEIGHTS,
+    ChannelHandles,
     Pair,
     Thresholds,
     Weights,
     YtRefDirection,
     corroborated_token_groups,
-    shared_title_tokens,
+    shared_tokens,
 )
 
 __all__ = [
@@ -66,6 +69,10 @@ class Inventory:
     # handle (normalized, no ``@``) -> the channels carrying it in
     # `snippet.customUrl`. More than one is an ambiguity, not a choice.
     handles: Mapping[str, frozenset[str]]
+    # Each channel's handle from `snippet.customUrl`, without the ``@``
+    # and as the platform stores it — a camel-case boundary is read off
+    # the spelling. What the shared token signal reads beside the title.
+    channel_handles: ChannelHandles
     # Every channel id the inventory holds.
     known_channels: frozenset[str]
     # Channel -> the family key it already has. Two channels already in
@@ -89,6 +96,11 @@ class Candidate:
     ref_direction: YtRefDirection | None = None
     shared_token: str | None = None
     shared_token_channels: int | None = None
+    # Which name the shared token sat in, how many rare tokens the two
+    # names share there, and how much of each name the recorded one is.
+    shared_token_field: YtTokenField | None = None
+    shared_token_shared: int | None = None
+    shared_token_coverage: float | None = None
     corroborated_token: str | None = None
     corroborated_token_channels: int | None = None
 
@@ -115,15 +127,21 @@ class Detection:
 def validate_parameters(thresholds: Thresholds, weights: Weights) -> None:
     """Refuse a parameter that cannot mean anything, before any work.
 
-    A minimum below one admits everything; a cap below two can hold no
-    pair; a negative weight would rank a signal's absence above its
-    presence. Each is named in the error, because a run that fails
-    silently on a typo is worse than one that never started.
+    A minimum below one admits everything, and a minimum coverage of
+    nothing every shared token; a cap below two can hold no pair; a
+    negative weight would rank a signal's absence above its presence.
+    Each is named in the error, because a run that fails silently on a
+    typo is worse than one that never started.
     """
     if thresholds.min_token_length < 1:
         raise InvalidParameterError(
             f"min_token_length must be at least 1, "
             f"got {thresholds.min_token_length}"
+        )
+    if not 0.0 < thresholds.min_token_coverage <= 1.0:
+        raise InvalidParameterError(
+            "min_token_coverage must be above 0 and at most 1 — it is a "
+            f"share of a name, got {thresholds.min_token_coverage}"
         )
     for name in ("max_token_channels", "max_corroborated_channels"):
         value = getattr(thresholds, name)
@@ -158,9 +176,9 @@ def detect(
     def entry_for(pair: Pair) -> Candidate:
         return merged.setdefault(pair, Candidate(pair=pair))
 
-    # First, because what it corroborates is what the rarity signal must
-    # not read a second time — one shared token named by a reference is
-    # one observation, counted once.
+    # First, because what it corroborates is what the shared token
+    # signal must not read a second time — one shared token named by a
+    # reference is one observation, counted once.
     group_signals, description = corroborated_token_groups(
         inventory.titles,
         inventory.descriptions,
@@ -180,13 +198,19 @@ def detect(
         entry.score += weights.reference * reference_signal.strength
         entry.ref_direction = reference_signal.direction
 
-    for token_signal in shared_title_tokens(
-        inventory.titles, thresholds=thresholds, excluding=corroborated
+    for token_signal in shared_tokens(
+        inventory.titles,
+        inventory.channel_handles,
+        thresholds=thresholds,
+        excluding=corroborated,
     ):
         entry = entry_for(token_signal.pair)
         entry.score += weights.token * token_signal.strength
         entry.shared_token = token_signal.token
         entry.shared_token_channels = token_signal.token_channels
+        entry.shared_token_field = token_signal.field
+        entry.shared_token_shared = token_signal.shared
+        entry.shared_token_coverage = token_signal.coverage
 
     candidates = [
         candidate

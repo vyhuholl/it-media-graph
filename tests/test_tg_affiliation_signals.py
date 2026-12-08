@@ -6,20 +6,26 @@ and at the boundary between the two — the boundary is the part that
 decides how much noise reaches the operator.
 """
 
-from itgraph.db.models import AboutDirection
+import pytest
+
+from itgraph.db.models import AboutDirection, TokenField
 from itgraph.tg.affiliation.signals import (
     Thresholds,
     description_references,
     mutual_density,
     named_handle_tokens,
     outgoing_concentration,
-    shared_username_tokens,
+    shared_tokens,
 )
 
 A = 1001
 B = 1002
 C = 1003
 D = 1004
+E = 1005
+# Two discussion chats, for the tests of the chat rule.
+X = 1006
+Y = 1007
 
 
 # --- description references -------------------------------------------
@@ -117,91 +123,253 @@ def test_an_invite_link_in_a_description_proposes_nothing() -> None:
     assert result.refs_outside_inventory == 0
 
 
-# --- shared username tokens -------------------------------------------
+# --- shared tokens ------------------------------------------------------
 
 
-def test_a_rare_token_proposes_a_pair() -> None:
-    signals = shared_username_tokens(
-        {A: "gonzo_reviews", B: "gonzo_podcast"},
+def test_a_distinctive_token_in_the_usernames_proposes_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "gonzo_one", B: "gonzo_two"}, {}, thresholds=Thresholds()
+    )
+
+    assert [(s.pair, s.token, s.token_channels) for s in signals] == [
+        ((A, B), "gonzo", 2)
+    ]
+    assert signals[0].field is TokenField.USERNAME
+
+
+def test_a_distinctive_token_in_the_titles_proposes_the_pair() -> None:
+    signals = shared_tokens(
+        {}, {A: "Fakey", B: "Fakey AI"}, thresholds=Thresholds()
+    )
+
+    assert [(s.pair, s.token, s.token_channels) for s in signals] == [
+        ((A, B), "fakey", 2)
+    ]
+    assert signals[0].field is TokenField.TITLE
+
+
+def test_a_common_token_is_not_evidence() -> None:
+    """`tech`, `news`, `data` are subjects, not authors, however much of
+    a name each is."""
+    signals = shared_tokens(
+        {A: "tech_one", B: "tech_two", C: "tech_six", D: "tech_ten"},
+        {},
+        thresholds=Thresholds(max_token_channels=3),
+    )
+
+    assert signals == []
+
+
+def test_a_short_token_is_not_evidence() -> None:
+    signals = shared_tokens(
+        {A: "ml_one", B: "ml_two"},
+        {},
+        thresholds=Thresholds(min_token_length=4),
+    )
+
+    assert signals == []
+
+
+def test_a_channel_without_a_username_is_read_by_its_title() -> None:
+    signals = shared_tokens(
+        {B: "unrelated_name"},
+        {A: "Fakey", B: "Fakey AI"},
+        thresholds=Thresholds(),
+    )
+
+    assert [(s.pair, s.field) for s in signals] == [((A, B), TokenField.TITLE)]
+
+
+def test_separators_camel_case_and_an_acronym_each_share_two_tokens() -> None:
+    """The username rule's three shapes, each read as the two tokens the
+    two names share."""
+    for first, second in (
+        ("fake_notes_daily", "fake_notes_hub"),
+        ("FakeNotesDaily", "fake_notes"),
+        ("FAKENetworkDaily", "fake_network"),
+    ):
+        signals = shared_tokens(
+            {A: first, B: second}, {}, thresholds=Thresholds()
+        )
+
+        assert [(s.shared, s.strength) for s in signals] == [(2, 1.0)], (
+            first,
+            second,
+        )
+
+
+def test_a_digit_stays_with_what_precedes_it() -> None:
+    """`Fake4NotesHub` and `fake_notes` share `notes` alone, a third of
+    the longer name: no pair."""
+    signals = shared_tokens(
+        {A: "Fake4NotesHub", B: "fake_notes"}, {}, thresholds=Thresholds()
+    )
+
+    assert signals == []
+
+
+# --- one field ----------------------------------------------------------
+
+
+def test_a_username_against_a_title_proposes_nothing() -> None:
+    """A brand written in one channel's title is not matched against
+    another channel's username."""
+    signals = shared_tokens(
+        {A: "gonzo_one"}, {A: "Main", B: "Gonzo"}, thresholds=Thresholds()
+    )
+
+    assert signals == []
+
+
+def test_the_token_in_both_fields_of_both_proposes_the_pair_once() -> None:
+    signals = shared_tokens(
+        {A: "gonzo_one", B: "gonzo_two"},
+        {A: "Gonzo One", B: "Gonzo Two"},
         thresholds=Thresholds(),
     )
 
     assert len(signals) == 1
     assert signals[0].pair == (A, B)
-    assert signals[0].token == "gonzo"
-    assert signals[0].token_channels == 2
+    assert signals[0].field is TokenField.USERNAME
 
 
-def test_a_token_on_too_many_channels_proposes_nothing() -> None:
-    """`tech`, `news`, `data` are subjects, not authors."""
-    signals = shared_username_tokens(
-        {A: "some_tech", B: "other_tech", C: "third_tech", D: "fourth_tech"},
-        thresholds=Thresholds(max_token_channels=3),
+# --- coverage -----------------------------------------------------------
+
+
+def test_two_shared_tokens_propose_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "fake_gonzo_main", B: "fake_gonzo_pod"},
+        {},
+        thresholds=Thresholds(),
+    )
+
+    assert [(s.pair, s.shared, s.strength) for s in signals] == [
+        ((A, B), 2, 1.0)
+    ]
+
+
+def test_one_token_most_of_both_names_proposes_the_pair() -> None:
+    signals = shared_tokens(
+        {}, {A: "Kindred", B: "Kindred AI"}, thresholds=Thresholds()
+    )
+
+    assert [(s.pair, s.strength, s.coverage) for s in signals] == [
+        ((A, B), pytest.approx(7 / 9), pytest.approx(7 / 9))
+    ]
+
+
+def test_a_word_too_short_to_be_a_token_still_counts_in_its_name() -> None:
+    """`AI` is no token, and the token is a share of a name seven long,
+    not of one five long."""
+    signals = shared_tokens(
+        {}, {A: "Fakey AI", B: "Fakey"}, thresholds=Thresholds()
+    )
+
+    assert signals[0].coverage == pytest.approx(5 / 7)
+
+
+def test_one_token_inside_longer_names_proposes_nothing() -> None:
+    signals = shared_tokens(
+        {A: "gonzo_alpha_beta", B: "gonzo_gamma_delta"},
+        {},
+        thresholds=Thresholds(),
     )
 
     assert signals == []
 
 
-def test_a_token_exactly_at_the_cap_still_proposes() -> None:
-    signals = shared_username_tokens(
-        {A: "some_tech", B: "other_tech", C: "third_tech"},
-        thresholds=Thresholds(max_token_channels=3),
+def test_a_lower_minimum_admits_the_pair() -> None:
+    signals = shared_tokens(
+        {A: "gonzo_alpha_beta", B: "gonzo_gamma_delta"},
+        {},
+        thresholds=Thresholds(min_token_coverage=1 / 3),
     )
 
-    assert len(signals) == 3
-    assert all(signal.token_channels == 3 for signal in signals)
+    assert [s.strength for s in signals] == [pytest.approx(1 / 3)]
 
 
-def test_a_rarer_token_scores_above_a_commoner_one() -> None:
-    rare = shared_username_tokens(
-        {A: "gonzo_one", B: "gonzo_two"},
-        thresholds=Thresholds(max_token_channels=3),
-    )
-    common = shared_username_tokens(
-        {A: "some_tech", B: "other_tech", C: "third_tech"},
-        thresholds=Thresholds(max_token_channels=3),
-    )
-
-    assert rare[0].strength > common[0].strength
-
-
-def test_a_token_below_the_length_floor_proposes_nothing() -> None:
-    signals = shared_username_tokens(
-        {A: "ml_one", B: "ml_two"}, thresholds=Thresholds(min_token_length=4)
-    )
-
-    assert signals == []
-
-
-def test_the_rarest_shared_token_is_the_one_recorded() -> None:
-    signals = shared_username_tokens(
+def test_rarity_does_not_weigh() -> None:
+    """A token on two channels and one on three, each most of both names
+    it proposes: the same strength."""
+    signals = shared_tokens(
+        {},
         {
-            A: "gonzo_tech_one",
-            B: "gonzo_tech_two",
-            C: "third_tech",
-            D: "fourth_tech",
+            A: "Podcast",
+            B: "Podcast AI",
+            C: "Kindred",
+            D: "Kindred AI",
+            E: "Kindred Hub",
         },
-        thresholds=Thresholds(max_token_channels=4),
+        thresholds=Thresholds(),
     )
 
-    pair = next(signal for signal in signals if signal.pair == (A, B))
-    assert pair.token == "gonzo"
-    assert pair.token_channels == 2
+    by_pair = {s.pair: s for s in signals}
+    assert by_pair[(A, B)].token_channels == 2
+    assert by_pair[(C, D)].token_channels == 3
+    assert by_pair[(A, B)].strength == by_pair[(C, D)].strength
 
 
-def test_a_username_without_a_separator_is_one_token() -> None:
-    """Which is what makes a bare name and its suffixed sibling reachable."""
-    signals = shared_username_tokens(
-        {A: "gonzoml", B: "gonzoml_podcast"}, thresholds=Thresholds()
+def test_a_share_is_never_more_than_the_whole_name() -> None:
+    """`İ` lowercases to two characters, so the token would be longer
+    than the name it is the whole of. The stored coverage is a share: at
+    most 1."""
+    signals = shared_tokens(
+        {}, {A: "İstanbul", B: "İstanbul"}, thresholds=Thresholds()
     )
 
-    assert len(signals) == 1
-    assert signals[0].token == "gonzoml"
+    assert signals[0].coverage == 1.0
 
 
-def test_two_unsplittable_usernames_sharing_nothing_propose_nothing() -> None:
-    signals = shared_username_tokens(
-        {A: "gonzoml", B: "otherchannel"}, thresholds=Thresholds()
+def test_the_best_covered_token_is_the_one_recorded() -> None:
+    signals = shared_tokens(
+        {A: "fake_gonzo_main", B: "fake_gonzo_pod"},
+        {},
+        thresholds=Thresholds(),
+    )
+
+    assert signals[0].token == "gonzo"
+
+
+def test_a_tie_between_two_shared_tokens_is_broken_the_same_way_always() -> (
+    None
+):
+    """`gonzo` and `notes` cover the same share of both names and are as
+    long: the alphabetically first is recorded, whatever order the
+    mapping came in."""
+    usernames = {A: "fake_gonzo_notes", B: "fake_notes_gonzo"}
+
+    first = shared_tokens(usernames, {}, thresholds=Thresholds())
+    again = shared_tokens(
+        dict(reversed(list(usernames.items()))), {}, thresholds=Thresholds()
+    )
+
+    assert [s.token for s in first] == ["gonzo"]
+    assert [s.token for s in again] == ["gonzo"]
+
+
+# --- a discussion chat carries no token ---------------------------------
+
+
+def test_its_own_chat_does_not_make_a_token_common() -> None:
+    """Three channels and one of their chats carry the token: the cap of
+    three admits it, because the chat is no carrier."""
+    signals = shared_tokens(
+        {},
+        {A: "Gonzo One", B: "Gonzo Two", C: "Gonzo Ten", X: "Gonzo Chat"},
+        thresholds=Thresholds(max_token_channels=3),
+        chats=frozenset({X}),
+    )
+
+    assert [s.pair for s in signals] == [(A, B), (A, C), (B, C)]
+    assert all(s.token_channels == 3 for s in signals)
+
+
+def test_a_chat_is_paired_by_no_token() -> None:
+    signals = shared_tokens(
+        {},
+        {X: "Fakey", Y: "Fakey AI"},
+        thresholds=Thresholds(),
+        chats=frozenset({X, Y}),
     )
 
     assert signals == []
@@ -318,21 +486,6 @@ def test_counts_are_reported_against_the_stored_order() -> None:
     assert signals[0].edges_b_to_a == 9
 
 
-def test_a_tie_between_two_shared_tokens_is_broken_the_same_way_always() -> (
-    None
-):
-    """`_tokens` returns a set, and set iteration order for strings moves
-    with the hash seed. Two equally rare shared tokens must still report
-    the same one every run."""
-    signals = shared_username_tokens(
-        {A: "fake_gonzo_main", B: "fake_gonzo_pod"}, thresholds=Thresholds()
-    )
-
-    assert len(signals) == 1
-    # `gonzo` over `fake`: same rarity, longer token.
-    assert signals[0].token == "gonzo"
-
-
 # --- named handle tokens ----------------------------------------------
 
 
@@ -379,7 +532,8 @@ def test_a_handle_named_by_a_channel_that_does_not_carry_it() -> None:
 
 
 def test_a_larger_group_is_not_weaker_evidence() -> None:
-    """The rarity formula collapses at its cap; this one must not."""
+    """The shared token signal leaves a handle on many channels out; this
+    one must not."""
     two = named_handle_tokens(
         {A: "tg_alpha", B: "logs_alpha"},
         {A: "@alpha"},
@@ -488,33 +642,48 @@ def test_a_tie_between_two_signed_handles_is_broken_the_same_way_always() -> (
         thresholds=Thresholds(),
     )
 
-    # `gonzo` over `fake`, the same total order the rarity signal uses:
-    # equal claim, longer token.
+    # `gonzo` over `fake`, the same total order the shared token signal
+    # uses: equal claim, longer token.
     assert [signal.token for signal in first] == ["gonzo"]
     assert [signal.token for signal in again] == ["gonzo"]
 
 
-def test_a_signed_token_is_withheld_from_the_rarity_signal() -> None:
+def test_a_camel_case_boundary_is_not_read_here() -> None:
+    """A fused username is one part for this signal: `@notes` is not the
+    handle `FakeNotesHub` carries, so it signs nothing."""
+    signals = named_handle_tokens(
+        {A: "FakeNotesHub", B: "fake_notes"},
+        {A: "@notes"},
+        thresholds=Thresholds(),
+    )
+
+    assert signals == []
+
+
+def test_a_signed_token_is_withheld_from_the_shared_token_signal() -> None:
     """One observation, one contribution — the exclusion is what keeps a
     shared token from being read twice."""
-    usernames = {A: "tg_gonzo", B: "logs_gonzo"}
+    usernames = {A: "tg_gonzo", B: "tv_gonzo"}
 
-    unfiltered = shared_username_tokens(usernames, thresholds=Thresholds())
-    filtered = shared_username_tokens(
-        usernames, thresholds=Thresholds(), excluding=frozenset({"gonzo"})
+    unfiltered = shared_tokens(usernames, {}, thresholds=Thresholds())
+    filtered = shared_tokens(
+        usernames, {}, thresholds=Thresholds(), excluding=frozenset({"gonzo"})
     )
 
     assert [signal.token for signal in unfiltered] == ["gonzo"]
     assert filtered == []
 
 
-def test_excluding_a_token_leaves_a_weaker_one_standing() -> None:
-    """Excluding the strongest token must not drop the pair, only demote
-    it to the next claim the two usernames actually share."""
-    usernames = {A: "fake_gonzo_main", B: "fake_gonzo_pod"}
-
-    filtered = shared_username_tokens(
-        usernames, thresholds=Thresholds(), excluding=frozenset({"gonzo"})
+def test_excluding_a_token_leaves_the_weaker_ones_standing() -> None:
+    """Excluding a token must not drop the pair that still shares two,
+    only move its evidence to them."""
+    signals = shared_tokens(
+        {A: "fake_gonzo_notes", B: "fake_gonzo_notes_daily"},
+        {},
+        thresholds=Thresholds(),
+        excluding=frozenset({"gonzo"}),
     )
 
-    assert [signal.token for signal in filtered] == ["fake"]
+    assert [(signal.token, signal.shared) for signal in signals] == [
+        ("notes", 2)
+    ]

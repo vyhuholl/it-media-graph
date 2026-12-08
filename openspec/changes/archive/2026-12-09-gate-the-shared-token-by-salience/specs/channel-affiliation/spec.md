@@ -276,7 +276,7 @@ Tokens SHALL be read from a username as the platform stores it: split on undersc
 
 #### Scenario: A fused username is one token
 
-- **GIVEN** one channel whose username is `fake_notes` and another whose username is `FakeNotes`
+- **GIVEN** one channel whose username is `fakenotes` and another whose username is `FakeNotes`
 - **WHEN** detection runs
 - **THEN** the two share no token
 

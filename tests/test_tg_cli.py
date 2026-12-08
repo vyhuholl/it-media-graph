@@ -899,8 +899,8 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
     assert "candidate pairs proposed" in result.output
     assert "@fake_gonzo_main" in result.output
     # The evidence is on screen, not folded into the score: the operator
-    # is being asked which signal said so.
-    assert "token:gonzo" in result.output
+    # is being asked which signal said so, and out of which name.
+    assert "token:username:gonzo/2" in result.output
     assert "about:a_to_b" in result.output
     assert "share:a=1.00 of 25" in result.output
 
@@ -1012,6 +1012,176 @@ def test_affiliates_refuses_a_token_cap_below_two(cli_database: str) -> None:
 
     assert result.exit_code != 0
     assert "max_token_channels" in result.output
+
+
+def seed_title_pair_fixture(url: str) -> None:
+    """Two channels whose titles share a word their usernames do not.
+
+    The titles are `Fakey` and `Fakey AI`: one word, most of both titles,
+    on the pair's own two channels alone — the design's own card.
+    """
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    async def build() -> None:
+        engine = create_async_engine(url)
+        try:
+            async with (
+                async_sessionmaker(engine)() as session,
+                session.begin(),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO tg_channels "
+                        "(tg_id, username, title, discovered_via, status) "
+                        "VALUES "
+                        "(:a, 'fake_notes', 'Fakey', 'manual', 'seed'), "
+                        "(:b, 'fake_talks', 'Fakey AI', 'manual', 'seed')"
+                    ),
+                    {"a": KNOWN, "b": KNOWN + 1},
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(build())
+
+
+def test_affiliates_reads_a_token_from_titles(cli_database: str) -> None:
+    seed_title_pair_fixture(cli_database)
+
+    result = runner.invoke(app, ["tg", "affiliates"])
+
+    assert result.exit_code == 0, result.output
+    assert "1 candidate pairs proposed over 2 channels" in result.output
+    # Said by the name it was read from: the usernames share nothing.
+    assert "token:title:fakey/2" in result.output
+
+
+def test_affiliates_minimum_coverage_gates_the_token_signal(
+    cli_database: str,
+) -> None:
+    """Three usernames share one word that is too little of each of them:
+    under the default minimum nothing is proposed on it, and under a lower
+    one the three pairs."""
+    seed_handle_group_fixture(cli_database)
+
+    def affiliates(minimum: str) -> Any:
+        return runner.invoke(
+            app,
+            [
+                "tg",
+                "affiliates",
+                "--max-handle-token-channels",
+                "2",
+                "--min-token-coverage",
+                minimum,
+            ],
+        )
+
+    default = affiliates("0.6")
+    lowered = affiliates("0.5")
+
+    assert default.exit_code == 0, default.output
+    assert "0 candidate pairs proposed" in default.output
+    assert lowered.exit_code == 0, lowered.output
+    assert "3 candidate pairs proposed" in lowered.output
+    assert lowered.output.count("token:username:gonzo/3") == 3
+
+
+def test_affiliates_refuses_a_minimum_coverage_outside_its_range(
+    cli_database: str,
+) -> None:
+    import asyncio
+
+    from sqlalchemy import text
+
+    from itgraph.db.session import Database
+
+    seed_affiliation_fixture(cli_database)
+
+    for outside in ("0", "1.5"):
+        result = runner.invoke(
+            app, ["tg", "affiliates", "--min-token-coverage", outside]
+        )
+
+        assert result.exit_code != 0
+        assert "min_token_coverage" in result.output
+
+    async def runs() -> int:
+        database = Database(cli_database)
+        try:
+            async with database.session() as session:
+                return (
+                    await session.execute(
+                        text("SELECT count(*) FROM tg_affiliation_runs")
+                    )
+                ).scalar_one()
+        finally:
+            await database.dispose()
+
+    # Refused before any work: not a run was recorded.
+    assert asyncio.run(runs()) == 0
+
+
+def seed_ungated_pair_fixture(url: str) -> None:
+    """Two channels whose usernames share one token the gate refuses,
+    and a pair between them rejected under the old rule: its token stored
+    and no field beside it.
+
+    The run proposes nothing on these names and removes no decided row,
+    so the row stays as the old rule left it.
+    """
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    async def build() -> None:
+        engine = create_async_engine(url)
+        try:
+            async with (
+                async_sessionmaker(engine)() as session,
+                session.begin(),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO tg_channels "
+                        "(tg_id, username, title, discovered_via, status) "
+                        "VALUES "
+                        "(:a, 'kindred_daily', 'Daily', 'manual', 'seed'), "
+                        "(:b, 'kindred_show', 'Show', 'manual', 'seed')"
+                    ),
+                    {"a": KNOWN, "b": KNOWN + 1},
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO tg_affiliation_candidates "
+                        "(channel_a, channel_b, score, shared_token, "
+                        "shared_token_channels, decision, decided_at) "
+                        "VALUES "
+                        "(:a, :b, 0.4, 'kindred', 2, 'rejected', now())"
+                    ),
+                    {"a": KNOWN, "b": KNOWN + 1},
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(build())
+
+
+def test_affiliates_reports_a_pair_measured_before_the_token_named_its_name(
+    cli_database: str,
+) -> None:
+    seed_ungated_pair_fixture(cli_database)
+
+    result = runner.invoke(app, ["tg", "affiliates", "--all"])
+
+    assert result.exit_code == 0, result.output
+    # Said as it was before the token said which name it sat in.
+    assert "token:kindred/2" in result.output
+    assert "token:username:" not in result.output
 
 
 def test_family_confirms_and_the_listing_shows_it(cli_database: str) -> None:
@@ -2018,14 +2188,23 @@ def test_affiliates_handle_cap_reaches_the_signal(cli_database: str) -> None:
     seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(
-        app, ["tg", "affiliates", "--max-handle-token-channels", "2"]
+        app,
+        [
+            "tg",
+            "affiliates",
+            "--max-handle-token-channels",
+            "2",
+            "--min-token-coverage",
+            "0.5",
+        ],
     )
 
     assert result.exit_code == 0, result.output
     assert "handle:" not in result.output
-    # The rarity signal reads the token instead, now that no signed
-    # handle is claiming it.
-    assert "token:gonzo/3" in result.output
+    # The shared token signal reads the token instead, now that no signed
+    # handle is claiming it — under the minimum that lets its one word in
+    # these longer usernames propose, which the default does not.
+    assert "token:username:gonzo/3" in result.output
 
 
 def test_affiliates_handle_weight_reaches_the_score(cli_database: str) -> None:
