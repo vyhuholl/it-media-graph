@@ -31,6 +31,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 
 from itgraph.config import settings
@@ -93,12 +94,11 @@ async def resolve_rising_once(
     """Resolve the channel a pair's card waits for, or else the head of
     the ranking, if the gap, the cap and every recorded wait allow it
     and anything awaits."""
-    if not await _may_resolve(database, now):
-        return ResolutionTurn()
-
-    # A pair's card waits on its channel and on nothing else; the
-    # ranking's head has the gap to wait in.
     async with database.session() as session:
+        if not await _may_resolve(session, now):
+            return ResolutionTurn()
+        # A pair's channel goes ahead of the ranking's head: its card is
+        # waiting for it.
         pair_channel = await channel_awaiting_identity(session)
     if pair_channel is not None:
         logger.info(
@@ -106,6 +106,8 @@ async def resolve_rising_once(
         )
         return await _resolve_by_id(client, database, pair_channel, recorder)
 
+    # Its own transaction: the ranking is read from one snapshot, whose
+    # isolation level `load_rising_rows` sets on it.
     async with database.session() as session:
         rows = await load_rising_rows(session)
     ranking = rank_rising(
@@ -183,15 +185,15 @@ def _done(summary: ResolveSummary) -> ResolutionTurn:
     return ResolutionTurn(asked=True, timed_out=bool(summary.timed_out))
 
 
-async def _may_resolve(database: Database, now: datetime) -> bool:
-    """Whether the gap, the cap and every recorded wait allow a request."""
-    async with database.session() as session:
-        newest = await newest_resolution(session, CollectionCommand.WATCH)
-        gap = timedelta(minutes=settings.rising_resolve_gap_minutes)
-        if newest is not None and now - newest < gap:
-            return False
-        spent = await resolutions_since(session, now - timedelta(hours=24))
-        if sum(spent.values()) >= settings.resolution_cap:
-            return False
-        held = await held_until(session, methods=RESOLUTION_METHODS, now=now)
-        return held is None
+async def _may_resolve(session: AsyncSession, now: datetime) -> bool:
+    """Whether the gap, the cap and every recorded wait allow a request,
+    read in the caller's transaction."""
+    newest = await newest_resolution(session, CollectionCommand.WATCH)
+    gap = timedelta(minutes=settings.rising_resolve_gap_minutes)
+    if newest is not None and now - newest < gap:
+        return False
+    spent = await resolutions_since(session, now - timedelta(hours=24))
+    if sum(spent.values()) >= settings.resolution_cap:
+        return False
+    held = await held_until(session, methods=RESOLUTION_METHODS, now=now)
+    return held is None
