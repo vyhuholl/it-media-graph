@@ -1256,6 +1256,183 @@ until_true 120 'a second press did not send the top comments again: the button d
 ok "the top-comments button is put under an alert's own message by an edit and nothing else, a press sends the top comments under it as a reply, and the button stays"
 psql_in "$namespace" "DELETE FROM tg_raw_messages WHERE channel_id = 9900000003; DELETE FROM tg_channels WHERE tg_id = 9900000003" >/dev/null
 
+# --- possible families offered to the bot ---------------------------------------------
+
+say 'three pairs of one group are offered to the bot, a press confirms one and seeds its candidate, and the other two cards are closed'
+# Four channels of the suite's own: two seeds and two candidates, each candidate joined to a
+# seed by a pair confirmed already, and two descriptions naming a candidate. The job raises the
+# three pairs that await review with a seed on a side, and the bot sends each as a card into
+# the Telegram topic. «Да» on the first sends the candidate's card under it, where a kind is
+# pressed; `apply-reviews`, run by hand, lands both in the inventory, which makes the four one
+# family — and the two cards whose pair that decided are closed by an edit.
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO tg_channels (tg_id, username, title, discovered_via, status, kind, resolved_at) VALUES
+	  (9900000011, 'fake_e2e_kern_hub', 'Kernel Hub', 'manual', 'seed', 'personal', now()),
+	  (9900000012, 'fake_e2e_kern_notes', 'Kernel Notes', 'manual', 'seed', 'personal', now()),
+	  (9900000013, 'fake_e2e_acme_talks', 'Acme Talks', 'manual', 'candidate', NULL, now()),
+	  (9900000014, 'fake_e2e_acme_radio', 'Acme Radio', 'manual', 'seed', 'personal', now());
+	INSERT INTO tg_raw_channels (channel_id, payload) VALUES
+	  (9900000011, '{\"full_chat\": {\"about\": \"Our talks: @fake_e2e_acme_talks, and our radio: @fake_e2e_acme_radio\"}}'),
+	  (9900000012, '{\"full_chat\": {\"about\": \"Talks by the team: @fake_e2e_acme_talks\"}}');
+	INSERT INTO tg_affiliation_candidates (channel_a, channel_b, score, decision, decided_at) VALUES
+	  (9900000011, 9900000012, 0.5, 'confirmed', now()),
+	  (9900000013, 9900000014, 0.5, 'confirmed', now())" >/dev/null
+kubectl -n "$namespace" create job e2e-families --from=cronjob/itgraph-offer-families >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-families --timeout=180s >/dev/null || fail 'the job that offers possible families failed'
+kubectl -n "$namespace" delete job e2e-families >/dev/null
+raised="$(read_rows "SELECT string_agg(channel_a::text || '+' || channel_b::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
+[ "$raised" = '9900000011+9900000013 9900000011+9900000014 9900000012+9900000013' ] || fail "the job raised: ${raised:-nothing}"
+ok 'the job run by hand raises the three pairs that await review with a seed on a side, and neither pair confirmed already'
+family_cards_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 3 ]; }
+until_true 120 'the bot did not send the three cards' family_cards_in_topic
+read -r family_hub family_radio family_notes <<<"$(read_rows "SELECT string_agg(id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
+read -r family_hub_message family_radio_message family_notes_message <<<"$(read_rows "SELECT string_agg(message_id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
+
+# What a card says, as `bot/family.py` spells it.
+family_pair_text() { # <the channel whose description names the other> <the other>: a pair's card
+	printf '🌳 Возможно, семья: <a href="https://t.me/%s">@%s</a> и <a href="https://t.me/%s">@%s</a>\nВ описании @%s есть ссылка на @%s.' "$1" "$1" "$2" "$2" "$1" "$2"
+}
+family_message() { # <a button the card was sent with> <the recording>: that card as Telegram gives a bot its own message back — its text with the links as entities, not as markup
+	jq -c -s --arg chat -100000003 --arg held "$1" '
+		def units: explode | map(if . > 65535 then 2 else 1 end) | add;
+		def before($at): .[0:$at] | units;
+		def given: .fields.text as $html
+			| [$html | scan("<a href=\"([^\"]*)\">([^<]*)</a>")] as $links
+			| ($html | gsub("<a href=\"[^\"]*\">(?<name>[^<]*)</a>"; "\(.name)")) as $text
+			| $links[0][1] as $first_name | $links[1][1] as $second_name
+			| ($text | index($first_name)) as $first
+			| ($text[$first + ($first_name | length):] | index($second_name)) as $second
+			| {text: $text, link_preview_options: (.fields.link_preview_options | fromjson), entities: [
+				{type: "text_link", offset: ($text | before($first)), length: ($first_name | units), url: $links[0][0]},
+				{type: "text_link", offset: ($text | before($first + ($first_name | length) + $second)), length: ($second_name | units), url: $links[1][0]}]};
+		first(.[] | select(.method == "sendMessage" and .fields.chat_id == $chat
+			and ((.fields.reply_markup // "") | contains($held))) | given)' "$2"
+}
+family_press() { # <callback data> <the message it is on> <a button its card was sent with>: a press, as Telegram delivers one
+	local message
+	message="$(family_message "$3" <(telegram_calls) || true)"
+	[ -n "$message" ] && [ "$message" != null ] || fail "no card the stand-in was asked for holds a button $3"
+	telegram_control enqueue "$(jq -c -n --argjson at "$(date +%s)" --arg data "$1" --argjson id "$2" --argjson message "$message" '
+		{callback_query: {id: ("fake-" + ($data | gsub(":"; "-"))), from: {id: 7, is_bot: false, first_name: "fake"},
+			message: ({message_id: $id, date: $at, chat: {id: -100000003, type: "supergroup", is_forum: true},
+				message_thread_id: 7303, is_topic_message: true} + $message),
+			chat_instance: "fake-instance", data: $data}}')"
+}
+family_hub_talks="$(family_pair_text fake_e2e_kern_hub fake_e2e_acme_talks)"
+family_hub_radio="$(family_pair_text fake_e2e_kern_hub fake_e2e_acme_radio)"
+family_notes_talks="$(family_pair_text fake_e2e_kern_notes fake_e2e_acme_talks)"
+family_talks_card='🌱 Канал из новой семьи
+<a href="https://t.me/fake_e2e_acme_talks">@fake_e2e_acme_talks</a> — «Acme Talks»
+Теперь в одной семье с <a href="https://t.me/fake_e2e_kern_hub">@fake_e2e_kern_hub</a>. Разметить?'
+family_known() { # <a jq program> <the recording>: jq over the recording, told what the database holds of the offers
+	local known=(--arg chat -100000003 --arg hub "$family_hub" --arg radio "$family_radio" --arg notes "$family_notes"
+		--arg hub_message "$family_hub_message" --arg radio_message "$family_radio_message" --arg notes_message "$family_notes_message"
+		--arg talks_message "$family_talks_message" --arg hub_talks "$family_hub_talks" --arg hub_radio "$family_hub_radio"
+		--arg notes_talks "$family_notes_talks" --arg talks_card "$family_talks_card")
+	jq -s -e "${known[@]}" "$@"
+}
+# Every call the block asserts, read from a recording of the stand-in: the same checks can be
+# replayed on it off the cluster, with a call missing or altered.
+family_pressed() { # <the recording>: three cards in the topic; the first decided by a press, and the candidate's card sent under it; a kind pressed there
+	local answered
+	family_known '
+		def card($text; $offer): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
+			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and ((.fields.reply_markup | fromjson | .inline_keyboard) == [[
+				{text: "✅ Да", callback_data: "tf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "tf:" + $offer + ":no"}]]));
+		([card($hub_talks; $hub)] | length == 1) and ([card($hub_radio; $radio)] | length == 1) and ([card($notes_talks; $notes)] | length == 1)
+		and ([.[] | select(.method == "sendMessage" and (.fields.text | test("^🌳 Возможно, семья: ")))] | map(.fields.text)
+			== [$hub_talks, $hub_radio, $notes_talks])' "$1" >/dev/null ||
+		fail 'the three cards did not go into the Telegram topic, strongest first, each naming its pair and its evidence with the two buttons of its own offer and no preview'
+	family_known '
+		def edit($message; $text): .[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $message
+			and (.fields | has("reply_markup") | not) and .fields.text == $text);
+		([edit($hub_message; $hub_talks + "\n\n✅ Семья")] | length == 1)
+		and ([.[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $hub_message)] | length == 1)
+		and ([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and (.fields.text | test("^🌱 Канал из новой семьи")))]
+			| length == 1 and .[0].fields.message_thread_id == "7303" and .[0].fields.text == $talks_card
+			and ((.[0].fields.reply_parameters // "") | test("\"message_id\": ?" + $hub_message))
+			and ((.[0].fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and ((.[0].fields.reply_markup | fromjson | .inline_keyboard) == [[
+				{text: "🌱 В сиды", callback_data: "tr:" + $hub + ":seed"}, {text: "🤔 Может быть", callback_data: "tr:" + $hub + ":maybe"},
+				{text: "🚫 Отклонить", callback_data: "tr:" + $hub + ":reject"}]]))' "$1" >/dev/null ||
+		fail '«Да» did not turn the first card to its decision without buttons and send the candidate'"'"'s card once into the topic, as a reply to it, with the review'"'"'s buttons and no preview'
+	family_known '
+		"tr:" + $hub as $prefix
+		| ([.[] | select(.method == "editMessageReplyMarkup")] | length == 1)
+		and ([.[] | select(.method == "editMessageReplyMarkup" and .fields.chat_id == $chat and .fields.message_id == $talks_message)] | length == 1)
+		and ([.[] | select(.method == "editMessageReplyMarkup" and .fields.message_id == $talks_message) | .fields.reply_markup | fromjson | .inline_keyboard]
+			| first == [[{text: "👤 Личный", callback_data: $prefix + ":kind:personal"}, {text: "📰 Агрегатор", callback_data: $prefix + ":kind:aggregator"}],
+				[{text: "🏢 Компания", callback_data: $prefix + ":kind:company"}, {text: "💼 Вакансии", callback_data: $prefix + ":kind:vacancies"}],
+				[{text: "📺 Медиа", callback_data: $prefix + ":kind:media"}, {text: "👥 Сообщество", callback_data: $prefix + ":kind:community"}],
+				[{text: "📅 Событие", callback_data: $prefix + ":kind:event"}],
+				[{text: "↩️ Назад", callback_data: $prefix + ":back"}]])
+		and ([.[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $talks_message
+			and (.fields | has("reply_markup") | not) and .fields.text == ($talks_card + "\n\n✅ В сиды · медиа"))] | length == 1)
+		and ([.[] | select(.method == "editMessageText" and .fields.message_id == $talks_message)] | length == 1)' "$1" >/dev/null ||
+		fail '«В сиды» did not put the kinds under the candidate'"'"'s card once, and the kind did not turn the card to its decision without buttons'
+	answered="$(jq -s '[.[] | select(.method == "answerCallbackQuery")] | length' "$1")"
+	[ "$answered" = 3 ] || fail "the presses were answered $answered time(s), not once each"
+}
+family_closed() { # <the recording>: the other two cards closed, and nothing else asked of their chat
+	family_known '
+		def closed($message; $text): .[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $message
+			and (.fields | has("reply_markup") | not) and .fields.text == $text);
+		([closed($radio_message; $hub_radio + "\n\nУже в одной семье")] | length == 1)
+		and ([closed($notes_message; $notes_talks + "\n\nУже в одной семье")] | length == 1)' "$1" >/dev/null ||
+		fail 'the two cards whose pair became one family were not closed by an edit, saying so and losing their buttons'
+	# The order of it all, each once: an edit is named by the message it edited and the line it put.
+	family_known '
+		def asked:
+			if .method == "answerCallbackQuery" then "answered"
+			elif .method == "sendMessage" and (.fields.text | test("^🌱 Канал из новой семьи")) then "the candidate'"'"'s card"
+			elif .method == "editMessageReplyMarkup" then "the kinds"
+			elif .method == "editMessageText" then "edited " + .fields.message_id + ": " + (.fields.text | capture("\n\n(?<line>[^\n]+)$") | .line)
+			else empty end;
+		[.[] | asked] == ["answered", "edited " + $hub_message + ": ✅ Семья", "the candidate'"'"'s card", "answered", "the kinds", "answered",
+			"edited " + $talks_message + ": ✅ В сиды · медиа", "edited " + $radio_message + ": Уже в одной семье",
+			"edited " + $notes_message + ": Уже в одной семье"]' "$1" >/dev/null ||
+		fail 'the calls the stand-in was asked for are not, in order and each once: three presses answered, the first card decided, the candidate'"'"'s card, the kinds, the candidate seeded, the other two closed'
+}
+
+family_press "tf:$family_hub:yes" "$family_hub_message" "tf:$family_hub:yes"
+family_review_sent() { [ "$(read_rows "SELECT review_delivered_at IS NOT NULL AND review_message_id IS NOT NULL FROM tg_affiliation_offers WHERE id = $family_hub")" = t ]; }
+until_true 120 '«Да» did not record the pair'"'"'s decision and send the candidate'"'"'s card' family_review_sent
+family_talks_message="$(read_rows "SELECT review_message_id FROM tg_affiliation_offers WHERE id = $family_hub")"
+family_press "tr:$family_hub:seed" "$family_talks_message" "tr:$family_hub:seed"
+family_kinds_shown() { [ "$(telegram_calls | jq -s --arg message "$family_talks_message" '[.[] | select(.method == "editMessageReplyMarkup" and .fields.message_id == $message)] | length')" = 1 ]; }
+until_true 120 '«В сиды» did not put the kinds under the candidate'"'"'s card' family_kinds_shown
+family_press "tr:$family_hub:kind:media" "$family_talks_message" "tr:$family_hub:seed"
+family_review_recorded() { [ "$(read_rows "SELECT review_decision::text || ':' || review_kind::text FROM tg_affiliation_offers WHERE id = $family_hub")" = seed:media ]; }
+until_true 120 'the kind pressed did not record the candidate'"'"'s review' family_review_recorded
+telegram_calls >"$work/families.txt"
+family_pressed "$work/families.txt"
+# The offers and the messages of their cards, as the database holds them, kept beside the recording
+# for a replay of the checks off the cluster.
+printf 'family_hub=%s\nfamily_radio=%s\nfamily_notes=%s\nfamily_hub_message=%s\nfamily_radio_message=%s\nfamily_notes_message=%s\nfamily_talks_message=%s\n' \
+	"$family_hub" "$family_radio" "$family_notes" "$family_hub_message" "$family_radio_message" "$family_notes_message" "$family_talks_message" >"$work/families.env"
+ok 'three possible families go to the Telegram topic as cards, «Да» turns the first to its decision and sends the candidate'"'"'s card under it as a reply, and a kind pressed there seeds the candidate'
+
+kubectl -n "$namespace" create job e2e-reviews --from=cronjob/itgraph-detect --dry-run=client -o json |
+	jq '.spec.template.spec.containers = [.spec.template.spec.containers[] | select(.name == "reviews")]' |
+	kubectl -n "$namespace" create -f - >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-reviews --timeout=180s >/dev/null || fail 'apply-reviews failed by hand'
+kubectl -n "$namespace" delete job e2e-reviews >/dev/null
+family_one="$(read_rows "SELECT count(DISTINCT family_key) || ' family of ' || count(*) || ' channels' FROM tg_channel_families WHERE channel_id BETWEEN 9900000011 AND 9900000014")"
+[ "$family_one" = '1 family of 4 channels' ] || fail "after apply-reviews the four channels are: $family_one"
+talks="$(read_rows "SELECT status::text || ':' || kind::text FROM tg_channels WHERE tg_id = 9900000013")"
+[ "$talks" = seed:media ] || fail "after apply-reviews the candidate is: $talks"
+ok 'apply-reviews run by hand lands both decisions: the confirmed pair makes the four channels one family, and the candidate is a seed of the kind pressed'
+family_lost() { [ "$(read_rows "SELECT count(*) FROM tg_affiliation_offers WHERE id IN ($family_radio, $family_notes) AND lost_at IS NOT NULL")" = 2 ]; }
+until_true 120 'the two cards whose pair became one family were not closed' family_lost
+telegram_calls >"$work/families.txt"
+family_pressed "$work/families.txt"
+family_closed "$work/families.txt"
+ok 'the two cards whose pair became one family are closed by an edit that says so and takes their buttons, and nothing else is asked of the chat'
+psql_in "$namespace" "DELETE FROM tg_channels WHERE tg_id BETWEEN 9900000011 AND 9900000014" >/dev/null
+
 # --- a summary written into an alert sent without one ----------------------------------
 
 say 'a summary stored after an alert went is written into the message that carried it on its own'

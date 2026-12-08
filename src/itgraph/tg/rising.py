@@ -1,4 +1,5 @@
-"""The poll loop's turn at resolution: the head of the rising ranking.
+"""The poll loop's turn at resolution: a pair's channel, then the head of
+the rising ranking.
 
 When no poll is due and no walk has a page, the loop asks here for one
 resolution. It asks Telegram nothing when any of these holds:
@@ -9,15 +10,18 @@ resolution. It asks Telegram nothing when any of these holds:
   command, the operator's included;
 - a recorded wait on ``ResolveUsernameRequest`` or ``GetChannelsRequest``
   that has not ended, whichever command met it;
-- nothing rising awaits an identity.
+- neither a pair awaiting its card nor anything rising awaits an
+  identity.
 
-Otherwise it resolves the first candidate awaiting one with the
-resolution pass's own steps — a channel by id, a pending name by name —
-paced as that pass is, journaled under ``watch``. A wait Telegram names
-is recorded and ends the turn at once, never slept off: polls and walks
-go on, and the record holds resolution until the wait is over. A failure
-is recorded where the resolution pass records it, and is not tried
-again.
+Otherwise it resolves, ahead of the ranking, a channel of a raised pair
+that has no identity yet and was never tried — the strongest pair's
+first — and failing that the first candidate of the ranking awaiting
+one, with the resolution pass's own steps — a channel by id, a pending
+name by name — paced as that pass is, journaled under ``watch``. A wait
+Telegram names is recorded and ends the turn at once, never slept off:
+polls and walks go on, and the record holds resolution until the wait
+is over. A failure is recorded where the resolution pass records it, and
+is not tried again; a pair's card then goes naming its channel by id.
 
 A pending name is never logged here: the loop's log is kept, and the name
 may be a person's.
@@ -32,6 +36,7 @@ from telethon import TelegramClient
 from itgraph.config import settings
 from itgraph.db.models import CollectionCommand
 from itgraph.db.session import Database
+from itgraph.db.tg_affiliation_offers import channel_awaiting_identity
 from itgraph.db.tg_floods import held_until
 from itgraph.db.tg_rising import (
     load_rising_rows,
@@ -48,7 +53,11 @@ from itgraph.tg.resolve import (
     resolve_pending,
 )
 
-__all__ = ["RESOLUTION_METHODS", "ResolutionTurn", "resolve_rising_once"]
+__all__ = [
+    "RESOLUTION_METHODS",
+    "ResolutionTurn",
+    "resolve_rising_once",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +90,21 @@ async def resolve_rising_once(
     recorder: FloodRecorder,
     now: datetime,
 ) -> ResolutionTurn:
-    """Resolve the head of the ranking, if the gap, the cap and every
-    recorded wait allow it and anything awaits."""
+    """Resolve the channel a pair's card waits for, or else the head of
+    the ranking, if the gap, the cap and every recorded wait allow it
+    and anything awaits."""
     if not await _may_resolve(database, now):
         return ResolutionTurn()
+
+    # A pair's card waits on its channel and on nothing else; the
+    # ranking's head has the gap to wait in.
+    async with database.session() as session:
+        pair_channel = await channel_awaiting_identity(session)
+    if pair_channel is not None:
+        logger.info(
+            "resolving channel %d of a pair awaiting its card", pair_channel
+        )
+        return await _resolve_by_id(client, database, pair_channel, recorder)
 
     async with database.session() as session:
         rows = await load_rising_rows(session)
@@ -98,25 +118,19 @@ async def resolve_rising_once(
         return ResolutionTurn(nothing_awaits=True)
     head = ranking.awaiting[0]
 
+    if head.tg_id is not None:
+        logger.info(
+            "resolving rising channel %d (%d families)",
+            head.tg_id,
+            head.families,
+        )
+        return await _resolve_by_id(client, database, head.tg_id, recorder)
+
     await pace(settings.backfill_request_delay)
     summary = ResolveSummary()
     async with database.session() as session:
         try:
-            if head.tg_id is not None:
-                logger.info(
-                    "resolving rising channel %d (%d families)",
-                    head.tg_id,
-                    head.families,
-                )
-                await resolve_channel(
-                    client,
-                    session,
-                    head.tg_id,
-                    summary,
-                    recorder,
-                    halt_after=0,
-                )
-            elif head.username is not None:
+            if head.username is not None:
                 logger.info(
                     "resolving a rising name (%d families)", head.families
                 )
@@ -130,13 +144,42 @@ async def resolve_rising_once(
                     log_name=False,
                 )
         except FloodWaitTooLong as exc:
-            logger.warning(
-                "resolution held until %s UTC: Telegram asked for %.0fs",
-                f"{exc.resume_after:%Y-%m-%d %H:%M}",
-                exc.seconds,
+            return _halted(exc)
+    return _done(summary)
+
+
+async def _resolve_by_id(
+    client: TelegramClient,
+    database: Database,
+    tg_id: int,
+    recorder: FloodRecorder,
+) -> ResolutionTurn:
+    """Resolve one channel by its id with the resolution pass's steps,
+    paced as that pass is; what the request amounted to."""
+    await pace(settings.backfill_request_delay)
+    summary = ResolveSummary()
+    async with database.session() as session:
+        try:
+            await resolve_channel(
+                client, session, tg_id, summary, recorder, halt_after=0
             )
-            return ResolutionTurn(asked=True, halt=exc)
-    logger.info("rising resolution: %s", summary.line())
+        except FloodWaitTooLong as exc:
+            return _halted(exc)
+    return _done(summary)
+
+
+def _halted(exc: FloodWaitTooLong) -> ResolutionTurn:
+    """A wait Telegram named, recorded: it holds resolution alone."""
+    logger.warning(
+        "resolution held until %s UTC: Telegram asked for %.0fs",
+        f"{exc.resume_after:%Y-%m-%d %H:%M}",
+        exc.seconds,
+    )
+    return ResolutionTurn(asked=True, halt=exc)
+
+
+def _done(summary: ResolveSummary) -> ResolutionTurn:
+    logger.info("resolution: %s", summary.line())
     return ResolutionTurn(asked=True, timed_out=bool(summary.timed_out))
 
 

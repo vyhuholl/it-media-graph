@@ -66,13 +66,28 @@ chat's YouTube topics, each to the topic of its language — read from
 its payload's `defaultLanguage` when that is one of the two, else the
 English topic — each topic claiming its own, so a topic that refuses
 fails the send and nothing of the offer goes anywhere else.
+
+**And the possible families of both platforms** (`affiliation-offers`),
+raised by the unattended detection: a card per pair with «Да» and «Нет»,
+to Telegram's topic for a Telegram pair and to the Russian topic for a
+YouTube pair with a `ru` seed on a side, else the English one — outside
+quiet hours, with no ceiling on a day, neither capped nor digested,
+strongest first, each marked as it goes with the message that carried
+it. A pair decided some other way, or made one family, before its card
+went is closed unsent; one with no seed on a side any more is left for
+later. A candidate of a pair confirmed in the bot gets a card of its
+own under the pair's — sent at the press whatever the hour, and again
+by a later pass where that send failed — with the rising review's
+buttons. And each pass ends with the sweep: a sent card that lost its
+question is drawn again, says so in a line under it, and loses its
+buttons by one edit, whatever the hour.
 """
 
 import asyncio
 import enum
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -80,6 +95,7 @@ from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from itgraph.bot import family
 from itgraph.bot.destinations import (
     Destination,
     Platform,
@@ -128,8 +144,15 @@ from itgraph.bot.yt_review import (
     first_step as yt_first_step,
 )
 from itgraph.config import settings
+from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db import tg_weekly
-from itgraph.db.models import ChannelStatus, YtVideoFormat
+from itgraph.db import yt_affiliation_offers as yt_families
+from itgraph.db.models import (
+    AffiliationDecision,
+    ChannelStatus,
+    YtAlertRoute,
+    YtVideoFormat,
+)
 from itgraph.db.session import Database
 from itgraph.db.tg_alerts import alert_evidence, digest_is_due
 from itgraph.db.tg_offers import (
@@ -173,6 +196,7 @@ __all__ = [
     "configured_queues",
     "deliver_once",
     "run_bot",
+    "send_family_review",
     "supervise",
 ]
 
@@ -216,13 +240,15 @@ class Sender:
         preview: bool = True,
         preview_url: str | None = None,
         keyboard: Keyboard | None = None,
+        reply_to: int | None = None,
     ) -> int:
         """Send ``text`` to the destination, and return the id of the
         message sent: what an alert's row keeps, to edit its message by.
         ``preview=False`` shows no link preview, for a message of many
         links. ``preview_url`` names the link to preview, and ``keyboard``
         the buttons under the message — a rising offer's card alone has
-        either."""
+        either. ``reply_to`` sends it as a reply to a message of the same
+        topic, which keeps it in that topic."""
         raise NotImplementedError
 
     async def edit_keyboard(
@@ -241,6 +267,13 @@ class Sender:
         and return what Telegram said of it."""
         raise NotImplementedError
 
+    async def close_card(
+        self, destination: Destination, message_id: int, text: str
+    ) -> Edit:
+        """Rewrite the text of a card already sent and take its buttons
+        off — sending nothing — and return what Telegram said of it."""
+        raise NotImplementedError
+
 
 @dataclass(slots=True)
 class BotStats:
@@ -252,6 +285,10 @@ class BotStats:
     failed: int = 0
     lists: int = 0
     offers: int = 0
+    # Possible families offered: a pair's card or a candidate's.
+    families: int = 0
+    # Sent family cards retired: their question gone, their buttons with it.
+    closed: int = 0
     summaries: int = 0
     buttons: int = 0
     # Summaries written into the messages of alerts sent without them.
@@ -272,6 +309,10 @@ class BotStats:
             line += f", {self.lists} weekly list(s)"
         if self.offers:
             line += f", {self.offers} rising offer(s)"
+        if self.families:
+            line += f", {self.families} family card(s)"
+        if self.closed:
+            line += f", {self.closed} family card(s) closed"
         if self.summaries:
             line += f", {self.summaries} day summary(s)"
         if self.buttons:
@@ -363,6 +404,10 @@ async def deliver_once(
             await _deliver_yt_offers(
                 database, destination, sender, stats, now=moment
             )
+            await _deliver_family_cards(
+                database, destination, sender, stats, now=moment
+            )
+            await _close_family_cards(database, destination, sender, stats)
         async with database.session() as session:
             await queue.settle(session, at=datetime.now(UTC))
 
@@ -1299,6 +1344,542 @@ def _yt_card(
         window_days=settings.rising_window_days,
         zone=destination.zone,
     )
+
+
+# What a claimed family card is once drawn, on either platform: ready to
+# go, or closed because its question went before it did.
+@dataclass(frozen=True, slots=True)
+class _Drawn:
+    """A family card the pass drew: its text and its buttons, or nothing
+    to send where it is closed."""
+
+    id: int
+    text: str = ""
+    keyboard: Keyboard | None = None
+    closed: bool = False
+    # A candidate's card goes under its pair's, where that message is
+    # known: a reply, which keeps the topic.
+    reply_to: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Retired:
+    """A sent card that lost its question: drawn again as it would be
+    drawn now, with the line that says so under it."""
+
+    id: int
+    message_id: int
+    text: str
+
+
+type _Mark = Callable[
+    [AsyncSession, int, datetime, int | None], Awaitable[None]
+]
+type _Fail = Callable[[AsyncSession, int, str], Awaitable[None]]
+type _Due = Callable[
+    [AsyncSession, YtAlertRoute | None], Awaitable[Sequence[_Drawn]]
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _Families:
+    """One platform's family offers as the pass reaches them — the cards
+    drawn, the records written — so that the pass is written once."""
+
+    said: str
+    due_reviews: _Due
+    review_sent: _Mark
+    review_failed: _Fail
+    due_cards: _Due
+    card_sent: _Mark
+    card_failed: _Fail
+    retired: Callable[
+        [AsyncSession, YtAlertRoute | None, int], Awaitable[Sequence[_Retired]]
+    ]
+    card_lost: Callable[[AsyncSession, int, datetime], Awaitable[None]]
+
+
+def _tg_named(side: tg_families.Side, channel_id: int) -> family.Named:
+    """A Telegram channel as a family card names it: by its username,
+    linked; by its id where its resolution gave it none."""
+    return family.Named(
+        name=f"@{side.username}" if side.username else None,
+        channel_id=channel_id,
+        link=channel_link(side.username) if side.username else None,
+        also=f"«{side.title}»" if side.title else None,
+    )
+
+
+def _yt_named(side: yt_families.Side, channel_id: str) -> family.Named:
+    """A YouTube channel as a family card names it: by its title, linked
+    to its channel; by its id where no payload holds a title."""
+    view = read_channel(side.payload)
+    return family.Named(
+        name=view.title,
+        channel_id=channel_id,
+        link=yt_channel_link(view, channel_id),
+        also=f"@{view.handle}" if view.handle else None,
+    )
+
+
+async def _tg_due_reviews(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """Telegram's candidate's cards that are due, as the pass sends them:
+    one whose channel was reviewed some other way drawn closed."""
+    return [
+        _Drawn(
+            review.id,
+            family.render_review(
+                _tg_named(review.channel, review.review_channel_id),
+                _tg_named(review.other, review.other_channel_id),
+            ),
+            family.first_step(review.id),
+            reply_to=review.message_id,
+        )
+        if not review.reviewed_elsewhere
+        else _Drawn(review.id, closed=True)
+        for review in await tg_families.claim_reviews(session)
+    ]
+
+
+async def _tg_due_cards(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """Telegram's pairs' cards that are due, as the pass sends them: one
+    whose pair no longer awaits review, or is one family now, drawn
+    closed; one with no seed on a side left out, as the review list
+    leaves it."""
+    return [
+        _tg_pair(card)
+        if card.decision is AffiliationDecision.PENDING and not card.one_family
+        else _Drawn(card.id, closed=True)
+        for card in await tg_families.claim_cards(session)
+        if card.has_seed
+    ]
+
+
+def _tg_pair(card: tg_families.Card) -> _Drawn:
+    """A Telegram pair's card, as the pass sends it."""
+    return _Drawn(
+        card.id,
+        family.render_tg_pair(
+            _tg_named(card.a, card.channel_a),
+            _tg_named(card.b, card.channel_b),
+            card.evidence,
+        ),
+        family.pair_step(card.id),
+    )
+
+
+def _tg_retired(
+    session: AsyncSession, route: YtAlertRoute | None, limit: int
+) -> Awaitable[Sequence[_Retired]]:
+    """Telegram's sent cards that lost their question, strongest first as
+    they were sent, at most ``limit``."""
+    return _retiring(tg_families.stale_cards(session), _tg_pair, limit)
+
+
+async def _yt_due_reviews(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """This topic's YouTube candidate's cards that are due, as the pass
+    sends them: one whose channel was reviewed some other way drawn
+    closed."""
+    assert route is not None
+    return [
+        _Drawn(
+            review.id,
+            family.render_review(
+                _yt_named(review.channel, review.review_channel_id),
+                _yt_named(review.other, review.other_channel_id),
+            ),
+            family.first_step(review.id, youtube=True),
+            reply_to=review.message_id,
+        )
+        if not review.reviewed_elsewhere
+        else _Drawn(review.id, closed=True)
+        for review in await yt_families.claim_reviews(session, route)
+    ]
+
+
+async def _yt_due_cards(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """This topic's YouTube pairs' cards that are due, as the pass sends
+    them: one whose pair no longer awaits review, or is one family now,
+    drawn closed; one with no seed on a side left out, as the review list
+    leaves it."""
+    assert route is not None
+    return [
+        _yt_pair(card)
+        if card.decision is AffiliationDecision.PENDING and not card.one_family
+        else _Drawn(card.id, closed=True)
+        for card in await yt_families.claim_cards(session, route)
+        if card.has_seed
+    ]
+
+
+def _yt_pair(card: yt_families.Card) -> _Drawn:
+    """A YouTube pair's card, as the pass sends it."""
+    return _Drawn(
+        card.id,
+        family.render_yt_pair(
+            _yt_named(card.a, card.channel_a),
+            _yt_named(card.b, card.channel_b),
+            card.evidence,
+        ),
+        family.pair_step(card.id, youtube=True),
+    )
+
+
+def _yt_retired(
+    session: AsyncSession, route: YtAlertRoute | None, limit: int
+) -> Awaitable[Sequence[_Retired]]:
+    """YouTube's sent cards that lost their question, strongest first as
+    they were sent, at most ``limit``."""
+    assert route is not None
+    return _retiring(yt_families.stale_cards(session, route), _yt_pair, limit)
+
+
+async def _retiring(
+    stale: Awaitable[Sequence[tg_families.Card | yt_families.Card]],
+    draw: Callable[[Any], _Drawn],
+    limit: int,
+) -> Sequence[_Retired]:
+    """The cards that lost their question, each drawn again with the line
+    that says so under it. Its own decision's line wins: a pair decided
+    some other way is said so, whatever its channels are."""
+    retired: list[_Retired] = []
+    for card in await stale:
+        line = family.closed_line(card.decision, one_family=card.one_family)
+        if line is None or card.message_id is None:
+            continue
+        retired.append(
+            _Retired(card.id, card.message_id, f"{draw(card).text}\n\n{line}")
+        )
+        if len(retired) >= limit:
+            break
+    return retired
+
+
+# A candidate's card has two senders: the press that asked for it, and a
+# pass retrying a send that failed. Each reads the card as due, then sends
+# it and marks it — so two at once would each read it due, and the
+# candidate would get two cards. They take turns, and the second finds the
+# card marked. The turn belongs to the event loop it is taken on: one, for
+# as long as the bot runs.
+_family_turns: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _family_turn() -> asyncio.Lock:
+    """The turn the candidate's cards are sent on, in the running loop."""
+    loop = asyncio.get_running_loop()
+    if loop not in _family_turns:
+        _family_turns[loop] = asyncio.Lock()
+    return _family_turns[loop]
+
+
+_TELEGRAM_FAMILIES = _Families(
+    said="telegram",
+    due_reviews=_tg_due_reviews,
+    review_sent=lambda session, offer_id, at, message_id: (
+        tg_families.mark_review_sent(
+            session, offer_id, at=at, message_id=message_id
+        )
+    ),
+    review_failed=lambda session, offer_id, error: (
+        tg_families.mark_review_failed(session, offer_id, error=error)
+    ),
+    due_cards=_tg_due_cards,
+    card_sent=lambda session, offer_id, at, message_id: (
+        tg_families.mark_card_sent(
+            session, offer_id, at=at, message_id=message_id
+        )
+    ),
+    card_failed=lambda session, offer_id, error: tg_families.mark_card_failed(
+        session, offer_id, error=error
+    ),
+    retired=_tg_retired,
+    card_lost=lambda session, offer_id, at: tg_families.mark_card_lost(
+        session, offer_id, at=at
+    ),
+)
+
+_YOUTUBE_FAMILIES = _Families(
+    said="youtube",
+    due_reviews=_yt_due_reviews,
+    review_sent=lambda session, offer_id, at, message_id: (
+        yt_families.mark_review_sent(
+            session, offer_id, at=at, message_id=message_id
+        )
+    ),
+    review_failed=lambda session, offer_id, error: (
+        yt_families.mark_review_failed(session, offer_id, error=error)
+    ),
+    due_cards=_yt_due_cards,
+    card_sent=lambda session, offer_id, at, message_id: (
+        yt_families.mark_card_sent(
+            session, offer_id, at=at, message_id=message_id
+        )
+    ),
+    card_failed=lambda session, offer_id, error: yt_families.mark_card_failed(
+        session, offer_id, error=error
+    ),
+    retired=_yt_retired,
+    card_lost=lambda session, offer_id, at: yt_families.mark_card_lost(
+        session, offer_id, at=at
+    ),
+)
+
+
+def _families_of(destination: Destination) -> _Families | None:
+    """The platform's family offers a destination takes: Telegram's to its
+    own destination, YouTube's to a topic of its chat — or ``None`` where
+    this destination takes none."""
+    if destination.platform is Platform.TELEGRAM:
+        return _TELEGRAM_FAMILIES
+    if (
+        destination.platform is Platform.YOUTUBE
+        and destination.route is not None
+    ):
+        return _YOUTUBE_FAMILIES
+    return None
+
+
+async def _deliver_family_cards(
+    database: Database,
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+    *,
+    now: datetime,
+) -> None:
+    """Send this destination's possible families, raised by the unattended
+    detection: first a candidate's cards, then the pairs'.
+
+    A candidate's card was asked for by a press — the operator's own act
+    — and goes whatever the hour, under its pair's card where that
+    message is known; one whose channel was reviewed some other way in
+    the meantime is closed unsent. It goes on the turn a press takes too
+    (``_family_turn``).
+
+    A pair's cards go outside quiet hours only, strongest first, with no
+    bound: there is no ceiling on a day. A pair decided some other way,
+    or made one family, before its card went is closed unsent; one with
+    no seed on a side any more waits, as the review list drops it. On
+    Telegram a card also waits for a channel that has no identity yet and
+    was never tried — the claim leaves it out, and the poll loop resolves
+    the channel ahead of its ranking; one that was tried and failed is
+    sent naming the channel by its id.
+
+    Telegram's pairs go to Telegram's destination. A YouTube pair goes to
+    the Russian topic when a seed on a side is `ru` and to the English one
+    otherwise, each topic claiming its own.
+    """
+    families = _families_of(destination)
+    if families is None:
+        return
+    await _send_family_reviews(database, destination, sender, stats, families)
+    if destination.is_quiet(now):
+        return
+    async with database.session() as session:
+        cards = await families.due_cards(session, destination.route)
+    for card in cards:
+        if card.closed:
+            logger.info(
+                "family card %d (%s) closed unsent: its pair was decided "
+                "or made one family some other way",
+                card.id,
+                families.said,
+            )
+    await _send_family_cards(
+        database,
+        destination,
+        sender,
+        stats,
+        cards,
+        said=families.said,
+        mark=families.card_sent,
+        fail=families.card_failed,
+    )
+
+
+async def _send_family_reviews(
+    database: Database,
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+    families: _Families,
+    *,
+    offer_id: int | None = None,
+) -> None:
+    """The candidate's cards due to this destination, sent on the turn of
+    ``_family_turn``: read, sent and marked before another sender
+    reads one due. A pass sends every one, closing unsent a card whose
+    channel was reviewed some other way; a press, with ``offer_id``,
+    sends the card it asked for alone, and none where that one is not
+    due here."""
+    async with _family_turn():
+        async with database.session() as session:
+            due = await families.due_reviews(session, destination.route)
+        if offer_id is not None:
+            due = [
+                card for card in due if card.id == offer_id and not card.closed
+            ]
+        for card in due:
+            if card.closed:
+                logger.info(
+                    "family card %d (%s) closed unsent: its channel was "
+                    "reviewed some other way",
+                    card.id,
+                    families.said,
+                )
+        await _send_family_cards(
+            database,
+            destination,
+            sender,
+            stats,
+            due,
+            said=families.said,
+            mark=families.review_sent,
+            fail=families.review_failed,
+        )
+
+
+async def send_family_review(
+    database: Database,
+    destination: Destination,
+    sender: Sender,
+    offer_id: int,
+) -> None:
+    """Send the candidate's card a press on a pair's card just asked for.
+
+    Whatever the hour — the operator's own act — and under the pair's
+    card, as a later pass would send it: the same drawing and the same
+    records, and the same turn, so a send that fails counts an attempt on
+    the card and the pass sends it later, once. Nothing is sent where the
+    card is not due to this destination: its channel was reviewed some
+    other way in the meantime, or it belongs to another topic.
+    """
+    families = _families_of(destination)
+    if families is None:
+        return
+    await _send_family_reviews(
+        database, destination, sender, BotStats(), families, offer_id=offer_id
+    )
+
+
+async def _send_family_cards(
+    database: Database,
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+    drawn: Sequence[_Drawn],
+    *,
+    said: str,
+    mark: _Mark,
+    fail: _Fail,
+) -> None:
+    """Send the family cards drawn, in order, and record each as it goes.
+
+    No alert, so neither the cap nor the digest counts them; whether
+    quiet hours hold them is the caller's. A card drawn closed is
+    recorded as sent without a message. A card that fails counts an
+    attempt and ends this pass's try, so that the cards after it are not
+    sent ahead of it.
+
+    Sent with no link preview: a card of two links previews neither.
+    """
+    for card in drawn:
+        if card.closed:
+            async with database.session() as session:
+                await mark(session, card.id, datetime.now(UTC), None)
+            continue
+        try:
+            message_id = await sender.send(
+                card.text,
+                destination=destination,
+                preview=False,
+                keyboard=card.keyboard,
+                reply_to=card.reply_to,
+            )
+        except Exception as exc:
+            # Everything, as for a rising card: one that cannot be sent
+            # waits, and the bot goes on.
+            logger.warning(
+                "could not deliver family card %d (%s) to %s",
+                card.id,
+                said,
+                destination.key,
+                exc_info=True,
+            )
+            async with database.session() as session:
+                await fail(
+                    session, card.id, f"{type(exc).__name__}: {exc}"[:500]
+                )
+            stats.failed += 1
+            return
+        async with database.session() as session:
+            await mark(session, card.id, datetime.now(UTC), message_id)
+        stats.families += 1
+
+
+async def _close_family_cards(
+    database: Database,
+    destination: Destination,
+    sender: Sender,
+    stats: BotStats,
+) -> None:
+    """Retire this destination's sent family cards that lost their
+    question: nothing decided on them, and their pair decided some other
+    way or made one family.
+
+    An edit, and not a message: nothing arrives in the chat, so this
+    waits for no quiet hour and is counted nowhere but the bot's own
+    line. Each card is drawn again as it would be drawn now — the Bot API
+    gives a bot no way to read a message's text back without a press on
+    it — and the line saying its question is closed goes under it; one
+    edit sets the text and takes the buttons off. At most ``BATCH`` a
+    pass. Each is marked on its offer once the edit is answered, so no
+    message is edited twice.
+
+    A failure as the top-comments button's, and for the same reasons: one
+    card's failure must not hold another's, so it stays due for the next
+    pass; a message the chat no longer holds — deleted by hand — is given
+    up and marked, so that it is not asked for on every pass for ever.
+    """
+    families = _families_of(destination)
+    if families is None:
+        return
+    async with database.session() as session:
+        due = await families.retired(session, destination.route, BATCH)
+    for card in due:
+        try:
+            outcome = await sender.close_card(
+                destination, card.message_id, card.text
+            )
+        except Exception:
+            logger.warning(
+                "could not close family card %d (%s)",
+                card.id,
+                families.said,
+                exc_info=True,
+            )
+            stats.failed += 1
+            continue
+        if outcome is Edit.GONE:
+            logger.info(
+                "the message of family card %d (%s) is gone; its closing "
+                "is given up",
+                card.id,
+                families.said,
+            )
+            stats.given_up += 1
+        else:
+            stats.closed += 1
+        async with database.session() as session:
+            await families.card_lost(session, card.id, datetime.now(UTC))
 
 
 # What one item of a list's parts is: an entry, a second wind entry, or the

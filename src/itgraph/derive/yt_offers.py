@@ -26,7 +26,6 @@ transaction each, as `itgraph yt mark` would apply it — and only to a
 channel not reviewed some other way since.
 """
 
-import logging
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -48,7 +47,6 @@ from itgraph.db.yt_offers import (
     offered_channels,
     store_day,
 )
-from itgraph.db.yt_quota import QuotaError
 from itgraph.db.yt_rising import load_yt_rising_rows
 from itgraph.derive.yt_rising import (
     FamilyKey,
@@ -58,9 +56,7 @@ from itgraph.derive.yt_rising import (
     appearances,
     rank_yt_rising,
 )
-from itgraph.yt import client as yt_client
-from itgraph.yt.channels import by_ids
-from itgraph.yt.errors import MissingKeyError, YtError
+from itgraph.yt.channels import buy
 
 __all__ = [
     "ApplySummary",
@@ -77,11 +73,6 @@ __all__ = [
 # nothing tells its language before a payload exists, and once one
 # does, the delivery reads the language from it.
 CARD_TOPIC = YtAlertRoute.EN
-
-logger = logging.getLogger(__name__)
-
-# What one bought payload looks like, as `channels.by_ids` returns it.
-BoughtPayloads = Mapping[str, Mapping[str, object]]
 
 
 def choose_offers(
@@ -220,31 +211,6 @@ def _stored_offers(
     ]
 
 
-async def _buy_payloads(
-    database: Database, chosen: Sequence[RisingChannel]
-) -> BoughtPayloads:
-    """The offered channels' payloads, bought as the day is computed.
-
-    One call for everything the day offers, whatever the sizes say.
-    Empty, and the day is stored as it always was, when no key is
-    configured — the test environment's selection — or the call fails:
-    a card without a title is the fallback, not a reason to lose the
-    day.
-    """
-    if not chosen:
-        return {}
-    try:
-        # Through the module, as the refresh does, so a test can put a
-        # fake API behind the same call the job makes.
-        async with yt_client.youtube(database, YtCommand.OFFER) as client:
-            return await by_ids(client, [offer.channel_id for offer in chosen])
-    except MissingKeyError:
-        return {}
-    except (QuotaError, YtError) as exc:
-        logger.warning("could not buy the offered payloads: %s", exc)
-        return {}
-
-
 async def run_offer(
     database: Database,
     *,
@@ -294,7 +260,11 @@ async def run_offer(
     # Bought before the day is stored: the payloads land in the same
     # transaction, so the bot never claims an offer whose payload could
     # have been there.
-    payloads = await _buy_payloads(database, chosen)
+    payloads = await buy(
+        database,
+        [offer.channel_id for offer in chosen],
+        command=YtCommand.OFFER,
+    )
     fetched_at = datetime.now(UTC)
     async with database.session() as session:
         stored = await store_day(

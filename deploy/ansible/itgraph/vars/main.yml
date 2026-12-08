@@ -516,6 +516,31 @@ __itgraph_cronjobs_always:
           {{ [__itgraph_from_config, __itgraph_from_database]
              + ([__itgraph_from_yt] if __itgraph_has_yt | bool else []) }}
         resources: "{{ __itgraph_job_resources }}"
+  # The possible families, offered for review in the bot: each platform's
+  # detection on its defaults and the raising of what it finds. Read from
+  # collected data alone, so it runs in every environment, into that
+  # environment's own chat — Telegram's pairs without a key. Where a key is
+  # configured the one call that buys YouTube's payload-less channels their
+  # payloads — the cards are titled the day they are raised — rides with it,
+  # so the key and the internet come along there and nowhere else; a test
+  # environment's run holds neither and asks for nothing. Counts only in
+  # its output, never a channel's name.
+  - name: itgraph-offer-families
+    schedule: "{{ itgraph_offer_families_schedule }}"
+    starting_deadline: 600
+    # Fifteen minutes, one slot: a run is a minute of work at most, and
+    # under Forbid a stuck one must not cost the next slot.
+    active_deadline: 900
+    labels: >-
+      {{ __itgraph_may_reach_database
+         | combine(__itgraph_may_reach_internet if __itgraph_has_yt | bool else {}) }}
+    containers:
+      - name: itgraph
+        args: [offer-families]
+        env_from: >-
+          {{ [__itgraph_from_config, __itgraph_from_database]
+             + ([__itgraph_from_yt] if __itgraph_has_yt | bool else []) }}
+        resources: "{{ __itgraph_job_resources }}"
   # The text-embedding pass: needs only the database and the image,
   # which carries the model, so it runs in every environment — a test
   # environment embeds its restored texts like any other. The first

@@ -556,6 +556,9 @@ class YtCommand(enum.StrEnum):
     # The rising selection's one call: the payloads of the channels it
     # offers, so their cards can be titled the day they are sent.
     OFFER = "offer"
+    # The unattended affiliation detection's: the payloads of the
+    # channels the pairs it raised name, for the same reason.
+    OFFER_FAMILIES = "offer-families"
 
 
 class YtSearchType(enum.StrEnum):
@@ -1560,6 +1563,196 @@ class AffiliationCandidate(Base):
         return (
             f"AffiliationCandidate(a={self.channel_a}, b={self.channel_b}, "
             f"score={self.score:.3f}, decision={self.decision.value!r})"
+        )
+
+
+class AffiliationOffer(Base):
+    """A pair offered in the bot as a possible family, and what came of it.
+
+    One row per pair ever offered: raised by the unattended detection the
+    moment a pair awaits review with a seed on a side, sent as a card with
+    «Да» and «Нет», decided there, and the decision written into the
+    inventory by the detection pass — never by the bot, whose role stops
+    at this table. No username, no title and nobody who pressed; the bot
+    reads the channels at sending.
+
+    The row also carries the review of a ``candidate`` of a confirmed
+    pair — a card of its own, sent at the «Да», with the buttons of a
+    rising card. A shown pair holds at most one channel that is not a
+    seed, so the review has no table of its own.
+
+    A withdrawn decision withdraws the offer: the row stays and stops
+    counting, so the pair can be raised again.
+    """
+
+    __tablename__ = "tg_affiliation_offers"
+    __table_args__ = (
+        CheckConstraint("channel_a < channel_b", name="pair_is_ordered"),
+        CheckConstraint(
+            "(decision IS NULL) = (decided_at IS NULL)",
+            name="decided_when_decided",
+        ),
+        CheckConstraint(
+            "(applied_at IS NULL) = (applied IS NULL)"
+            " AND (applied_at IS NULL OR decided_at IS NOT NULL)",
+            name="applied_after_decided",
+        ),
+        CheckConstraint(
+            "review_decision IS NULL OR review_decision <> 'candidate'",
+            name="review_is_a_review",
+        ),
+        # `coalesce`, or a card with no decision would pass holding a
+        # kind: a comparison with NULL is NULL, which a check accepts.
+        CheckConstraint(
+            "coalesce(review_decision = 'seed', false)"
+            " = (review_kind IS NOT NULL)"
+            " AND coalesce(review_decision = 'rejected', false)"
+            " = (review_reject_reason IS NOT NULL)",
+            name="review_has_its_choice",
+        ),
+        CheckConstraint(
+            "(review_decision IS NULL) = (review_decided_at IS NULL)"
+            " AND (review_decision IS NULL OR review_channel_id IS NOT NULL)",
+            name="review_decided_when_decided",
+        ),
+        CheckConstraint(
+            "(review_applied_at IS NULL) = (review_applied IS NULL)"
+            " AND (review_applied_at IS NULL"
+            " OR review_decided_at IS NOT NULL)",
+            name="review_applied_after_decided",
+        ),
+        CheckConstraint(
+            "message_id IS NULL OR delivered_at IS NOT NULL",
+            name="card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_message_id IS NULL OR review_delivered_at IS NOT NULL",
+            name="review_card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_channel_id IS NULL OR decision = 'confirmed'",
+            name="review_after_confirmation",
+        ),
+        CheckConstraint(
+            "review_channel_id IS NULL"
+            " OR review_channel_id IN (channel_a, channel_b)",
+            name="review_names_the_pair",
+        ),
+        # What the bot asks on every poll, and the detection pass on
+        # every run.
+        Index(
+            "ix_tg_affiliation_offers_undelivered",
+            "score",
+            postgresql_where=text(
+                "delivered_at IS NULL AND withdrawn_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_tg_affiliation_offers_unapplied",
+            "decided_at",
+            postgresql_where=text(
+                "decided_at IS NOT NULL AND applied_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_tg_affiliation_offers_review_undelivered",
+            "review_channel_id",
+            postgresql_where=text(
+                "review_channel_id IS NOT NULL AND review_delivered_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_tg_affiliation_offers_review_unapplied",
+            "review_decided_at",
+            postgresql_where=text(
+                "review_decided_at IS NOT NULL AND review_applied_at IS NULL"
+            ),
+        ),
+        # One live offer per pair; a withdrawn one frees the pair.
+        Index(
+            "uq_tg_affiliation_offers_pair",
+            "channel_a",
+            "channel_b",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    channel_a: Mapped[int] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE")
+    )
+    channel_b: Mapped[int] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE")
+    )
+    # The pair's score when it was raised: the order the cards go in.
+    score: Mapped[float] = mapped_column(Float)
+    raised_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    # The bot's delivery of the pair's card.
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    # When a sent card lost its question — the pair decided some other
+    # way, or its channels made one family through other pairs — and its
+    # buttons went.
+    lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawn_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    # The decision pressed, as `itgraph tg family` records it.
+    decision: Mapped[AffiliationDecision | None] = mapped_column(
+        _pg_enum(AffiliationDecision, "tg_affiliation_decision")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    # The detection pass's: when it looked, and whether the pair still
+    # awaited review so that the decision could land.
+    applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    applied: Mapped[bool | None] = mapped_column()
+
+    # The candidate's card and its review, as `itgraph tg mark` records
+    # one; the same delivery, decision and application as above.
+    review_channel_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE")
+    )
+    review_delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    review_last_error: Mapped[str | None] = mapped_column(Text)
+    review_decision: Mapped[ChannelStatus | None] = mapped_column(
+        _pg_enum(ChannelStatus, "channel_status")
+    )
+    review_kind: Mapped[ChannelKind | None] = mapped_column(
+        _pg_enum(ChannelKind, "tg_channel_kind")
+    )
+    review_reject_reason: Mapped[RejectReason | None] = mapped_column(
+        _pg_enum(RejectReason, "tg_reject_reason")
+    )
+    review_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_applied: Mapped[bool | None] = mapped_column()
+
+    def __repr__(self) -> str:
+        return (
+            f"AffiliationOffer(id={self.id}, a={self.channel_a}, "
+            f"b={self.channel_b}, decision={self.decision!r})"
         )
 
 
@@ -2785,6 +2978,177 @@ class YtAffiliationCandidate(Base):
             f"b={self.channel_b!r}, "
             f"score={self.score:.3f}, decision={self.decision.value!r})"
         )
+
+
+class YtAffiliationOffer(Base):
+    """A pair offered in the bot as a possible family, and what came of it.
+
+    ``AffiliationOffer``'s design carried over whole: one row per pair
+    ever offered, the bot's delivery of the pair's card, the decision
+    pressed, the detection pass's application of it, and the review of a
+    ``candidate`` of a confirmed pair — a seed's carrying a language, as
+    ``itgraph yt mark`` records one. Ids rather than channels' numbers,
+    and the pair ordered as the candidates table orders it.
+    """
+
+    __tablename__ = "yt_affiliation_offers"
+    __table_args__ = (
+        CheckConstraint(
+            '(channel_a COLLATE "C") < (channel_b COLLATE "C")',
+            name="pair_is_ordered",
+        ),
+        CheckConstraint(
+            "(decision IS NULL) = (decided_at IS NULL)",
+            name="decided_when_decided",
+        ),
+        CheckConstraint(
+            "(applied_at IS NULL) = (applied IS NULL)"
+            " AND (applied_at IS NULL OR decided_at IS NOT NULL)",
+            name="applied_after_decided",
+        ),
+        CheckConstraint(
+            "review_decision IS NULL OR review_decision <> 'candidate'",
+            name="review_is_a_review",
+        ),
+        CheckConstraint(
+            "coalesce(review_decision = 'seed', false)"
+            " = (review_kind IS NOT NULL)"
+            " AND coalesce(review_decision = 'seed', false)"
+            " = (review_language IS NOT NULL)"
+            " AND coalesce(review_decision = 'rejected', false)"
+            " = (review_reject_reason IS NOT NULL)",
+            name="review_has_its_choice",
+        ),
+        CheckConstraint(
+            "(review_decision IS NULL) = (review_decided_at IS NULL)"
+            " AND (review_decision IS NULL OR review_channel_id IS NOT NULL)",
+            name="review_decided_when_decided",
+        ),
+        CheckConstraint(
+            "(review_applied_at IS NULL) = (review_applied IS NULL)"
+            " AND (review_applied_at IS NULL"
+            " OR review_decided_at IS NOT NULL)",
+            name="review_applied_after_decided",
+        ),
+        CheckConstraint(
+            "message_id IS NULL OR delivered_at IS NOT NULL",
+            name="card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_message_id IS NULL OR review_delivered_at IS NOT NULL",
+            name="review_card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_channel_id IS NULL OR decision = 'confirmed'",
+            name="review_after_confirmation",
+        ),
+        CheckConstraint(
+            "review_channel_id IS NULL"
+            " OR review_channel_id IN (channel_a, channel_b)",
+            name="review_names_the_pair",
+        ),
+        Index(
+            "ix_yt_affiliation_offers_undelivered",
+            "score",
+            postgresql_where=text(
+                "delivered_at IS NULL AND withdrawn_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_yt_affiliation_offers_unapplied",
+            "decided_at",
+            postgresql_where=text(
+                "decided_at IS NOT NULL AND applied_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_yt_affiliation_offers_review_undelivered",
+            "review_channel_id",
+            postgresql_where=text(
+                "review_channel_id IS NOT NULL AND review_delivered_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_yt_affiliation_offers_review_unapplied",
+            "review_decided_at",
+            postgresql_where=text(
+                "review_decided_at IS NOT NULL AND review_applied_at IS NULL"
+            ),
+        ),
+        Index(
+            "uq_yt_affiliation_offers_pair",
+            "channel_a",
+            "channel_b",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    channel_a: Mapped[str] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE")
+    )
+    channel_b: Mapped[str] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE")
+    )
+    score: Mapped[float] = mapped_column(Float)
+    raised_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawn_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    decision: Mapped[AffiliationDecision | None] = mapped_column(
+        _pg_enum(AffiliationDecision, "yt_affiliation_decision")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    applied: Mapped[bool | None] = mapped_column()
+
+    review_channel_id: Mapped[str | None] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE")
+    )
+    review_delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    review_last_error: Mapped[str | None] = mapped_column(Text)
+    review_decision: Mapped[ChannelStatus | None] = mapped_column(
+        _pg_enum(ChannelStatus, "channel_status")
+    )
+    review_kind: Mapped[YtChannelKind | None] = mapped_column(
+        _pg_enum(YtChannelKind, "yt_channel_kind")
+    )
+    review_language: Mapped[YtLang | None] = mapped_column(
+        _pg_enum(YtLang, "yt_lang")
+    )
+    review_reject_reason: Mapped[YtRejectReason | None] = mapped_column(
+        _pg_enum(YtRejectReason, "yt_reject_reason")
+    )
+    review_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_applied: Mapped[bool | None] = mapped_column()
+
+    def __repr__(self) -> str:
+        return f"YtAffiliationOffer(id={self.id}, decision={self.decision!r})"
 
 
 class YtSearchQuery(Base):

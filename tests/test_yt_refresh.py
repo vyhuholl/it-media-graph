@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from conftest import fake_api
 from sqlalchemy import select, text
 from typer.testing import CliRunner
 from ytfakes import (
@@ -1141,17 +1142,6 @@ async def _runs(database: Database) -> list[Any]:
         )
 
 
-def _fake_api(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube) -> None:
-    original = yt_client.youtube
-
-    def faked(database: Database, command: YtCommand) -> object:
-        return original(
-            database, command, transport=fake.transport(), sleep=no_sleep
-        )
-
-    monkeypatch.setattr(yt_client, "youtube", faked)
-
-
 async def test_a_complete_run_is_recorded(
     database: Database, walk_enabled: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1160,7 +1150,7 @@ async def test_a_complete_run_is_recorded(
 
     await _seed(database)
     await _kept(database, 1, age=60, read_ago=timedelta(days=2))
-    _fake_api(monkeypatch, FakeYouTube(videos=[_counts(1)]))
+    fake_api(monkeypatch, FakeYouTube(videos=[_counts(1)]))
 
     summary = await run_refresh(database)
 
@@ -1182,7 +1172,7 @@ async def test_a_run_stopped_for_quota_is_recorded_as_such(
     await _kept(database, 1, age=60, read_ago=timedelta(days=2))
     fake = FakeYouTube()
     fake.queued = [httpx.Response(403, json=error_body(403, "quotaExceeded"))]
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
 
     await run_refresh(database)
 
@@ -1200,7 +1190,7 @@ async def test_a_run_refused_on_an_exhausted_day_is_recorded(
 
     await record_exhaustion(database, command=YtCommand.ADD)
     fake = FakeYouTube()
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
 
     summary = await run_refresh(database)
 
@@ -1221,7 +1211,7 @@ async def test_a_run_that_fails_is_recorded_as_failed(
     await _kept(database, 1, age=60, read_ago=timedelta(days=2))
     fake = FakeYouTube()
     fake.queued = [httpx.Response(400, json=error_body(400, "badRequest"))]
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
 
     await run_refresh(database)
 
@@ -1275,7 +1265,7 @@ async def test_a_run_without_a_key_is_recorded_as_failed(
     from itgraph.yt.refresh import run_refresh
 
     fake = FakeYouTube()
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
     monkeypatch.setattr(settings, "youtube_api_key", None)
 
     summary = await run_refresh(database)

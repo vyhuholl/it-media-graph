@@ -265,6 +265,39 @@ async def seed(connection: Any) -> None:
         NOW.date(),
         NOW,
     )
+    # Possible families, offered in the bot, on either platform: a pair's
+    # card on its way out; one sent and decided on but not applied, its
+    # candidate's card unsent; and one whose candidate's card went and was
+    # decided on, not applied. The latter two are withdrawn, so that they
+    # share the first one's pair: one live offer to a pair.
+    for table, first, second, language in (
+        ("tg_affiliation_offers", "4", "5", False),
+        (
+            "yt_affiliation_offers",
+            f"'{FAKE_YT}'",
+            f"'{FAKE_YT_OTHER}'",
+            True,
+        ),
+    ):
+        # YouTube's review of a seed carries its language; Telegram's does
+        # not.
+        column = ", review_language" if language else ""
+        blank = ", NULL" if language else ""
+        chosen = ", 'en'" if language else ""
+        await connection.execute(
+            f"INSERT INTO {table} (channel_a, channel_b, score, delivered_at, "
+            "message_id, withdrawn_at, decision, decided_at, "
+            "review_channel_id, review_delivered_at, review_message_id, "
+            f"review_decision, review_kind{column}, review_decided_at) "
+            "VALUES "
+            f"({first}, {second}, 0.5, NULL, NULL, NULL, NULL, NULL, NULL, "
+            f"NULL, NULL, NULL, NULL{blank}, NULL), "
+            f"({first}, {second}, 0.5, $1, 7003, $1, 'confirmed', $1, "
+            f"{second}, NULL, NULL, NULL, NULL{blank}, NULL), "
+            f"({first}, {second}, 0.5, $1, NULL, $1, 'confirmed', $1, "
+            f"{second}, $1, 7004, 'seed', 'media'{chosen}, $1)",
+            NOW,
+        )
     list_id = await connection.fetchval(
         "INSERT INTO yt_weekly_lists (week_start, route, computed_at, "
         "threshold, size, comments_min, videos_scored, channels_above) "
@@ -388,9 +421,21 @@ async def test_a_seeded_database_fails_the_read_back(
         "unapplied rising decisions: 1",
         "undelivered YouTube rising offers: 1",
         "unapplied YouTube rising decisions: 1",
+        "undelivered Telegram family cards: 1",
+        "undelivered Telegram candidate cards: 1",
+        "undelivered YouTube family cards: 1",
+        "undelivered YouTube candidate cards: 1",
         "open day summary markers: 1",
         "recorded alert message ids: 1",
         "recorded YouTube alert message ids: 1",
+        "recorded Telegram family card message ids: 1",
+        "recorded Telegram candidate card message ids: 1",
+        "recorded YouTube family card message ids: 1",
+        "recorded YouTube candidate card message ids: 1",
+        "unapplied Telegram family decisions: 2",
+        "unapplied Telegram candidate reviews: 1",
+        "unapplied YouTube family decisions: 2",
+        "unapplied YouTube candidate reviews: 1",
         "users in posts: 2",
         "mentions by id in posts: 2",
         "names in posts: 1",
@@ -558,6 +603,21 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
             (True, None),
             (True, False),
         ]
+        # The possible families' offers stay too, closed: every card of
+        # either kind as sent, with no message of production's chat's left
+        # to it, and no decision applied in the copy.
+        for table in ("tg_affiliation_offers", "yt_affiliation_offers"):
+            families = await connection.fetch(
+                "SELECT delivered_at IS NOT NULL AS sent, message_id, "
+                "review_delivered_at IS NOT NULL AS review_sent, "
+                "review_message_id, applied, review_applied "
+                f"FROM {table} ORDER BY id"
+            )
+            assert [tuple(row) for row in families] == [
+                (True, None, False, None, None, None),
+                (True, None, True, None, False, None),
+                (True, None, True, None, False, False),
+            ], table
         # YouTube data is what the copy is for, as posts are.
         assert (
             await connection.fetchval(

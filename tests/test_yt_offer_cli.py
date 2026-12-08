@@ -7,12 +7,12 @@ a fake API. Ids and names are fake and spelled so.
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from conftest import fake_api
 from sqlalchemy import text
 from tglinks import post, tg_channel, tg_posts
 from typer.testing import CliRunner
@@ -21,7 +21,6 @@ from ytfakes import (
     channel_id,
     channel_resource,
     error_body,
-    no_sleep,
     use_key,
     video_id,
     video_resource,
@@ -33,15 +32,12 @@ from itgraph.config import settings
 from itgraph.db import session as db_session
 from itgraph.db.models import (
     ChannelStatus,
-    YtCommand,
     YtDiscoveryPath,
     YtLookupKind,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_lookups import store_lookups
 from itgraph.db.yt_videos import VideoWrite, store_videos
-from itgraph.yt import client as yt_client
-from itgraph.yt.client import youtube
 
 NOW = datetime.now(UTC)
 TODAY = NOW.astimezone(ZoneInfo("Europe/Moscow")).date()
@@ -263,19 +259,6 @@ async def _payloads(url: str) -> dict[str, dict]:
         await database.dispose()
 
 
-def _fake_api(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube) -> None:
-    """`youtube()` over the fake, whatever the command of a call is."""
-
-    @asynccontextmanager
-    async def api(database: Database, command: YtCommand, **_: object):
-        async with youtube(
-            database, command, transport=fake.transport(), sleep=no_sleep
-        ) as client:
-            yield client
-
-    monkeypatch.setattr(yt_client, "youtube", api)
-
-
 def test_the_selection_buys_the_offered_payloads_with_the_day(
     database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -285,7 +268,7 @@ def test_the_selection_buys_the_offered_payloads_with_the_day(
     asyncio.run(_arrange(database_url))
     use_key(monkeypatch)
     fake = FakeYouTube(channel_resource(TARGET, title="Fake Rising <Co>"))
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
 
     result = runner.invoke(app, OFFER)
 
@@ -312,7 +295,7 @@ def test_a_refused_buy_loses_nothing_but_the_titles(
     fake.queued = [
         httpx.Response(500, json=error_body(500, "backendError"))
     ] * 3
-    _fake_api(monkeypatch, fake)
+    fake_api(monkeypatch, fake)
 
     result = runner.invoke(app, OFFER)
 

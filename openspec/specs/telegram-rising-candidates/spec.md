@@ -125,7 +125,7 @@ The system SHALL provide `itgraph tg rising`, printing each rising channel that 
 
 ### Requirement: The Poll Loop Resolves The Head Of The Ranking
 
-When no channel is due and no walk has a page to take, the poll loop SHALL resolve the highest-ranked rising candidate awaiting an identity, as the resolution pass resolves it — a channel by id, a pending username by name — at most once every `rising_resolve_gap_minutes`. It SHALL resolve nothing that is not rising, and SHALL NOT try again a resolution that failed.
+When no channel is due and no walk has a page to take, the poll loop SHALL resolve the highest-ranked rising candidate awaiting an identity, as the resolution pass resolves it — a channel by id, a pending username by name — at most once every `rising_resolve_gap_minutes`. Besides that head it SHALL resolve only a channel of a pair awaiting its card (`affiliation-offers`), and SHALL NOT try again a resolution that failed.
 
 #### Scenario: The head is resolved
 
@@ -147,7 +147,7 @@ When no channel is due and no walk has a page to take, the poll loop SHALL resol
 
 #### Scenario: Nothing that is not rising
 
-- **GIVEN** pending usernames that are not rising, and no rising candidate awaiting an identity
+- **GIVEN** pending usernames that are not rising, no rising candidate awaiting an identity and no pair awaiting its card
 - **WHEN** the loop ticks for a day
 - **THEN** it resolves nothing
 
@@ -211,3 +211,25 @@ Every resolution by `itgraph tg resolve`, `itgraph tg add` or the poll loop SHAL
 - **GIVEN** a pending username that resolves to a user
 - **WHEN** its resolution is recorded
 - **THEN** the row says not a channel, and holds no username and no id
+
+### Requirement: A Pair's Channel Resolves Ahead Of The Rising Head
+
+When no channel is due and no walk has a page to take, the poll loop SHALL resolve, before the rising head, a channel of a raised affiliation pair that has no identity yet and was never tried, as the resolution pass resolves it. The same gap and the same cap SHALL hold it.
+
+#### Scenario: Ahead of the head
+
+- **GIVEN** a rising candidate awaiting an identity, and a raised pair awaiting the resolution of one of its channels
+- **WHEN** the loop ticks
+- **THEN** the pair's channel is resolved, and the rising candidate waits for the gap
+
+#### Scenario: The cap holds it
+
+- **GIVEN** `resolution_cap` resolutions in the last 24 hours, by any command
+- **WHEN** the loop ticks with a raised pair awaiting the resolution of a channel
+- **THEN** it resolves nothing
+
+#### Scenario: Polls and walks still come first
+
+- **GIVEN** a raised pair awaiting the resolution of a channel, a channel due a poll and a seed awaiting its walk
+- **WHEN** the loop runs
+- **THEN** the poll and the walk's page are asked for before any resolution

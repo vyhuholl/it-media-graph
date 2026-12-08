@@ -13,7 +13,7 @@ Workflow: `login` → `dump-dialogs` / `add` → `mark` → `backfill` → `meta
 - [History collection](#history-collection) — `backfill`, `floods`
 - [Channel metadata](#channel-metadata) — `metadata`
 - [Graph: reposts and mentions](#graph-reposts-and-mentions) — `derive`, `resolve`
-- [Affiliated channels](#affiliated-channels) — `affiliates`, `family`
+- [Affiliated channels](#affiliated-channels) — `affiliates`, `family`, `offer-families`
 
 ## Requirements
 - [uv](https://docs.astral.sh/uv/) — manages the Python environment; never invoke `python` or `pip` directly
@@ -609,12 +609,14 @@ A post's thread is read whole — through its discussion chat, two requests of o
 
 When no poll is overdue and no seed walk has a page due, the loop resolves the head of the [rising ranking](#rising-candidates) — one candidate at a time, using the same steps as `resolve`: a channel known only by ID is resolved by ID, a name from the mentions queue by username. A username that turns out to be a channel is created as `candidate` (`discovered_via = mention`), and the next `derive` turns its sources into edges. Failures are recorded in the same place `resolve` uses, and the loop does not retry them.
 
+Ahead of the ranking, the turn resolves a channel of a pair [offered to the bot as a possible family](#offering-pairs-to-the-bot-offer-families) that has no identity yet and was never tried — the strongest pair first, and only a pair whose card is not sent. The card waits for the channel's username; a resolution that fails does not hold it, and the card names the channel by its id.
+
 The loop makes no resolution request if:
 
 - less than `rising_resolve_gap_minutes` (20) has elapsed since the loop's last resolution (read from `tg_resolutions`, so restarts do not reset the interval);
 - the journal already has `resolution_cap` (10) or more resolutions in the rolling 24-hour window across **all commands combined** — operator `resolve` and `add` runs spend the loop's share, while not being capped themselves;
 - `tg_flood_events` holds an active wait on `ResolveUsernameRequest` or `GetChannelsRequest`, regardless of which command logged it: rate limits belong to the account;
-- nothing rising is awaiting resolution.
+- neither a pair awaiting its card nor anything rising is awaiting resolution.
 
 The interval, cap, and flood wait are checked in the journal on each idle tick — three cheap queries. The ranking itself is heavier: if nothing in it awaited resolution, the loop waits `rising_resolve_gap_minutes` before recomputing it.
 
@@ -784,7 +786,7 @@ The alerts pass itself prints the age of the edges it read. That is not decorati
 
 ### Bot database role
 
-The bot token is the one secret in the project that can plausibly end up on someone else's machine. The bot therefore has its own Postgres role that can write only delivery state — for alerts (which message carried one, when the top-comments button was put under it and, for a YouTube alert, when a summary was written into it, included), weekly lists, and rising-channel cards — plus card button decisions: it cannot write to the inventory, raw layer, the comments read of either platform, snapshots, edges, or YouTube data, and on the YouTube queue it can neither raise an alert nor alter which video or score an alert refers to. Moving a card's decision into the inventory is done not by the bot, but by the detection job under the shared role.
+The bot token is the one secret in the project that can plausibly end up on someone else's machine. The bot therefore has its own Postgres role that can write only delivery state — for alerts (which message carried one, when the top-comments button was put under it and, for a YouTube alert, when a summary was written into it, included), weekly lists, rising-channel cards and possible-family cards (the delivery of a pair's card and of the candidate's under it, and the decision pressed on either, each on the pair's own row) — plus card button decisions: it cannot write to the inventory, raw layer, the comments read of either platform, snapshots, edges, or YouTube data, and on the YouTube queue it can neither raise an alert nor alter which video or score an alert refers to. Moving a card's decision into the inventory is done not by the bot, but by the detection job under the shared role.
 
 The migration creates the role **without a password** — a password inside a migration file would be a committed secret. Set the password manually once:
 
@@ -792,7 +794,7 @@ The migration creates the role **without a password** — a password inside a mi
 ALTER ROLE itgraph_bot LOGIN PASSWORD 'generate-a-long-one';
 ```
 
-The bot connects under this role through the same `DATABASE_URL` variable — except in its pod that URL carries `itgraph_bot` and nothing else: the Ansible role places only that single variable in the bot's Secret. Which role the bot connected as is printed at startup. The residual risk is stated plainly: the role bounds writes, not reads — the bot reads post text, channel titles, the comments of either platform, the stored summaries of videos — their text alone — and (for YouTube alerts) API data in `yt_raw_*` — so until there is a reason to host it elsewhere, keep it on the same machine.
+The bot connects under this role through the same `DATABASE_URL` variable — except in its pod that URL carries `itgraph_bot` and nothing else: the Ansible role places only that single variable in the bot's Secret. Which role the bot connected as is printed at startup. The residual risk is stated plainly: the role bounds writes, not reads — the bot reads post text, channel titles, the comments of either platform, the stored summaries of videos — their text alone — the possible families' pairs with the signals that proposed them, and (for YouTube alerts) API data in `yt_raw_*` — so until there is a reason to host it elsewhere, keep it on the same machine.
 
 ### Metrics for shared monitoring
 
@@ -862,6 +864,8 @@ A **daily summary** closes each topic's day: as soon as its quiet hours start (0
 The **top-comments button** is put under the message that carried an alert sent on its own, once a reading of its post's or video's comments has stored some — 48 hours after publication on Telegram, on the seventh day on YouTube, so the message is about two days old by then on Telegram. It is put by editing the message's keyboard: nothing is sent to the chat, nothing is counted, and it waits for no quiet hour. Where the top is already stored when the alert is sent, the button is put under the message in the same pass. A press sends one message with the top, as `itgraph comments` prints it and as a reply to the alert's message, in its topic, whatever the hour. The message names the post's channel, or the video and its channel, and links to it; then each comment of the top in order with its reaction count (likes on YouTube) and its text in italics — a count of zero is not shown, a comment without text is a link to the comment, and no link shows a preview. A top too long for one message goes as one: the comments that fit, whole, and a last line counting the rest. The button stays: a later press sends the top as it is then, the second reading's where that reading has replaced it. Nothing about a press is recorded, and a press counts towards no cap, is held for no digest and stays out of the day summary; a press with nothing to show is answered by a short notice. **A digest carries no button** — one message holds several alerts — and `itgraph comments <link>` prints the same top without the bot. Every alert sent on its own about a post gets a button under its own message. A message deleted before its comments are read is given up; an edit that fails for any other reason is tried on the next pass and holds back no other alert's. The bot's line counts both (`, 3 top-comments button(s)`, `, 1 given up`). It starts with the alerts delivered with their message recorded, and an alert that the top-comments message the bot used to send already answered keeps that mark and gets no button.
 
 A **summary is written into an alert** sent without one. A video's summary is almost never stored by the time an alert about it is sent — a track is first read 48 hours after publication, and the summaries pass then works through its queue — so where an alert sent on its own went without one and a summary of its video is stored later, the bot writes it into the message. The message is drawn again as the alert was sent, at the moment of its delivery, so the video's age is the one it was told at, with the summary's two lines between the video and the link exactly as an alert sent with a summary carries them; a fold recorded since the alert went is stated with them. The edit asks for the text alone: nothing is sent, the top-comments button under the message and the link's preview stay, and it waits for no quiet hour and counts towards no cap — Telegram shows the message as edited, which is the only trace. A message is edited for a summary at most once: one made again afterwards, from a replaced track or by another model, is not written in. The rule reaches alerts sent before the release as well. **A digest carries no late summary** — its part is packed to the message limit and cannot grow by an edit — and `itgraph yt summarize <link>` prints the video's summary instead. A message deleted before its summary is stored is given up; an edit that fails for any other reason is tried on the next pass and holds back no other alert's. The bot's line counts the summaries written in (`, 2 summar(ies) written in`) and the alerts given up with the button's.
+
+**Possible families** arrive as cards too, one for each pair the unattended detection raises ([Offering pairs to the bot](#offering-pairs-to-the-bot-offer-families)): «🌳 Возможно, семья: @a и @b» — titled on YouTube — and one line naming each signal that proposed the pair with what it measured, and no score. Under it **«✅ Да»** and **«❌ Нет»**. A card goes to the Telegram topic, or on YouTube to the Russian topic when a seed on a side is `ru` and to the English one otherwise. It is not an alert: it is spent from no cap, is never digested or summarized, and has no daily ceiling — but it does wait for quiet hours to end. A channel of a pair that has no username yet is resolved by `watch` ahead of the rising ranking (see [Resolving rising candidates](#resolving-rising-candidates)); the card waits for it, and after one failed attempt goes out naming the channel by its id. No card shows a link preview. A press records the decision on the pair's own row, and the card then says «✅ Семья» or «❌ Не семья» without its buttons; a second press answers `"уже размечено"`, and a press on the card of a pair withdrawn since answers `"решение отозвано"`. **«Да» on a pair with a `candidate` sends that channel's card at once** — «🌱 Канал из новой семьи» — as a reply to the pair's, whatever the hour and in the same topic, with the rising card's own buttons: «🌱 В сиды», «🤔 Может быть», «🚫 Отклонить», the kinds, the reasons, and on YouTube the languages. A send that fails counts an attempt, and the next pass sends it; the press and a pass take turns, so a candidate gets one card. A card whose pair was decided another way in the meantime, or whose channels became one family through other pairs, is not sent; a sent one that lost its question that way is silently edited to say so — «Семья — размечено не в боте», «Не семья — размечено не в боте» or «Уже в одной семье» — whatever the hour, and a message the chat no longer holds is given up. Both cards are counted in the bot's line (`, 3 family card(s)`, `, 2 family card(s) closed`). Who pressed is never read. What was decided reaches the inventory by `itgraph apply-reviews`, as [the command's section says](#offering-pairs-to-the-bot-offer-families).
 
 Everything taken from a post, channel, or video is HTML-escaped: messages use HTML parse mode, and unescaped `<` or `&` would make Telegram reject every send attempt.
 
@@ -1047,7 +1051,7 @@ scripts/on-host.sh tg offer --preview    # same on the host; no --session
 
 Bot decisions are final: the card appends a status line (`"✅ В сиды · медиа"`) and removes its buttons. If two people tap simultaneously, one decision wins and the second gets `"уже размечено"` ("already reviewed"). Mistakes are corrected with `itgraph tg mark`. Who clicked is never recorded or logged. Buttons work only in the alerts chat.
 
-**When the decision reaches the inventory.** The bot writes the decision only on the offer row itself: its database role has no write access to `tg_channels`. `itgraph apply-reviews` — the third container of the `itgraph-detect` job, running within 15 minutes — applies it just as `itgraph tg mark` would. A seed approved in the bot is then walked by `watch` (see [Walking new seeds](#walking-new-seeds)) and gets edges from the next `derive`. If the channel was reviewed another way before the decision applied, the existing curation stands and the bot decision is recorded as unapplied. Each decision is applied once.
+**When the decision reaches the inventory.** The bot writes the decision only on the offer row itself: its database role has no write access to `tg_channels`. `itgraph apply-reviews` — the third container of the `itgraph-detect` job, running within 15 minutes — applies it just as `itgraph tg mark` would. A seed approved in the bot is then walked by `watch` (see [Walking new seeds](#walking-new-seeds)) and gets edges from the next `derive`. If the channel was reviewed another way before the decision applied, the existing curation stands and the bot decision is recorded as unapplied. Each decision is applied once. The [possible families' cards](#offering-pairs-to-the-bot-offer-families) are decided the same way, and the same command applies their decisions first.
 
 ```bash
 uv run itgraph apply-reviews   # apply manually without waiting for the job; prints counts only
@@ -1084,6 +1088,29 @@ This is not caution for caution's sake: on this data there is **no threshold sep
 Rejections are stored too — specifically so the same pair is not suggested on every future run. Rejection takes exactly two channels: it is a statement about that pair. It means "this pair is not evidence," not "these two are unrelated" — if other confirmed links connect them, they stay in the same family.
 
 `--withdraw` retracts any decision and also takes two channels. Withdrawing a pair splits a family only if nothing else connects its two halves; if anything else connects them, the family is unchanged.
+
+### Offering pairs to the bot: `offer-families`
+
+Every 15 minutes the `itgraph-offer-families` job runs the same detection unattended and offers the bot what it finds, on both platforms:
+
+```bash
+uv run itgraph offer-families                   # both platforms; prints counts only
+uv run itgraph offer-families --source tg       # Telegram's pairs alone
+scripts/on-host.sh offer-families --source yt   # same on the host; no --session
+```
+
+A run is two things. First, each platform's detection exactly as `itgraph tg affiliates` and `itgraph yt affiliates` run it with no parameters: the same candidates, under the same defaults. Second, the raising: every pair that awaits review, has a seed on a side and was never offered is raised for the bot — one the detection has just proposed and one an earlier run stored alike.
+
+- **Once per pair.** A raised pair is not raised again, whatever came of its card. `--withdraw` is the way back: it withdraws the pair's offer too, and the next run raises the pair again.
+- **Never the report.** The hand commands' reports name channels, so they stay a person's. A run prints one line of counts per platform — pairs proposed, pairs raised — and nothing else, and its log names no channel: a job's output is kept.
+- **No session.** Everything the detection reads was collected by earlier passes. The command makes no request to Telegram and takes no lease.
+- **One call to YouTube.** Where a key is configured, the run buys a payload for each channel of the pairs it is about to raise that has none — one `channels.list` a fifty channels, booked as `offer-families` — and stores it in the same transaction as the offers. With no key it makes no request; a refused call loses only the titles.
+
+**When the decisions reach the inventory.** What is pressed on the cards — «✅ Да» / «❌ Нет» on a pair's, the review buttons on the candidate's card under it — is recorded on the pair's own row, in `tg_affiliation_offers` or `yt_affiliation_offers`: the bot's database role writes no family and no review. `itgraph apply-reviews` — the `reviews` container of `itgraph-detect`, within 15 minutes — applies it before the rising decisions: each platform's pairs first, as `itgraph tg family` and `itgraph yt family` would record them, to a pair that still awaits review; then the candidates' reviews, as `itgraph tg mark` and `itgraph yt mark` would, to a channel still a candidate or a maybe. A pair or a channel decided another way in the meantime keeps that decision, and a withdrawn pair's decision is not applied at all: its offer no longer counts. Each decision is applied once, and the command's lines say of each kind how many landed and how many did not.
+
+```bash
+uv run itgraph apply-reviews   # by hand, without waiting for the job; prints counts only
+```
 
 ### Five signals
 
@@ -1469,6 +1496,26 @@ Podcast is a format, not a kind: an individual's podcast is `personal`, a compan
 
 A content farm accidentally accepted as a seed is not a disaster. That was how a weakness in the Telegram cascade detector got discovered in production.
 
+### Affiliated channels: `yt affiliates` and `yt family`
+
+The same two commands as on Telegram, over the YouTube tables, for the same reason: an author's channels reference each other, and [those references are one family](#channels-from-telegram-yt-tg-lookup-and-yt-tg-candidates), not several.
+
+```bash
+uv run itgraph yt affiliates                          # propose and rank candidate pairs
+uv run itgraph yt family @main @podcast               # confirm a pair
+uv run itgraph yt family @a @b @c @d                  # confirm a whole group at once
+uv run itgraph yt family @main @other --reject        # reject
+uv run itgraph yt family @main @other --withdraw      # undo a decision
+uv run itgraph yt family --reject-token acme          # reject every pending pair one token proposed
+uv run itgraph yt family --reject-all                 # reject every pair the review list shows
+```
+
+`yt affiliates` hits no network and spends no quota: it reads the titles, descriptions and handles stored in `yt_raw_channels.payload`. Three signals propose a pair — a description that names the other channel, a title token the two share (`--min-token-length`, `--max-token-channels`), and a token that a reference between two of its carriers corroborates (`--max-corroborated-channels`). The list shows only pairs with a seed on a side; the rest are computed and stored, and `--any-status` shows them.
+
+`yt family` is the only command that records a YouTube family, and it records only what you decided: `affiliates` proposes. A family is the connected components of the confirmed pairs, read through the `yt_channel_families` view, with no main channel; confirming a pair that bridges two families merges them. Channels are addressed by `UC…` id or by handle, as `yt mark` takes them.
+
+[`itgraph offer-families`](#offering-pairs-to-the-bot-offer-families) runs this detection unattended every 15 minutes, and offers the bot the pairs of both platforms.
+
 ### Poll loop: `yt watch`
 
 One pass of the loop: discover newly uploaded seed videos and take due counter snapshots. On the host, CronJob `itgraph-yt-watch` runs every 15 minutes when a key is set in the vault; cadence is controlled by `itgraph_yt_watch_schedule` (cron syntax), in Moscow time. There is no daemon: each run is a separate pod that does its job and exits; `Forbid` concurrency prevents overlapping runs. A hung pass is killed by `activeDeadlineSeconds` after 10 minutes — matching the old systemd `TimeoutStartSec` — so it cannot silently block future passes.
@@ -1764,7 +1811,7 @@ scripts/on-host.sh yt offer --preview    # same on the host
 
 **Buttons** match `itgraph yt mark`. `"🌱 В сиды"` ("Seed") presents the five kinds; language is asked only when unknown or not `en`/`ru` via `"🇬🇧 EN"`, `"🇷🇺 RU"`, `"🌐 Другой"` ("Other"); `"🚫 Отклонить"` ("Reject") presents the seven reasons including `"📱 Гаджеты"` ("Gadgets"); `"🤔 Может быть"` ("Maybe") applies immediately; `"↩️ Назад"` ("Back") appears on every second step. Bot decisions are final, executed by the same code as `itgraph yt mark`; buttons work only in the YouTube alerts chat, and who clicked is never stored.
 
-**When the decision reaches the inventory.** `itgraph apply-reviews` applies decisions for both platforms — the third container of `itgraph-detect`, within 15 minutes — identically to `itgraph yt mark`: a seed receives `reviewed_at` and is walked by `yt backfill` within an hour. If already reviewed another way, that curation stands and the decision records as unapplied; each decision applies once. Restore rehearsal marks unsent YouTube cards as sent and unapplied decisions as unapplied; read-back verifies this.
+**When the decision reaches the inventory.** `itgraph apply-reviews` applies decisions for both platforms — the third container of `itgraph-detect`, within 15 minutes — identically to `itgraph yt mark`: a seed receives `reviewed_at` and is walked by `yt backfill` within an hour. If already reviewed another way, that curation stands and the decision records as unapplied; each decision applies once. The command applies the possible families' decisions of both platforms first — [how they reach the inventory](#offering-pairs-to-the-bot-offer-families). Restore rehearsal marks unsent YouTube cards as sent and unapplied decisions as unapplied; read-back verifies this.
 
 ### Round to 500: four candidate queues
 

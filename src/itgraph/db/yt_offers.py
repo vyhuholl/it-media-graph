@@ -44,6 +44,8 @@ __all__ = [
     "claim_offers",
     "day_has_selection",
     "decided_unapplied",
+    "default_language",
+    "land_decision",
     "mark_offer_delivered",
     "mark_offer_failed",
     "offer_state",
@@ -163,20 +165,24 @@ class PendingOffer:
     payload: dict[str, object] | None
 
 
-# An offer's payload may have fetched a language since it was offered;
-# that language moves the card, which is why the claim routes by it
-# rather than by the stored topic alone.
-def _default_language() -> ColumnElement[str]:
+def default_language() -> ColumnElement[str]:
+    """A channel payload's ``defaultLanguage``, as text — read wherever
+    the payload's table is joined in. The rising offers route a card by
+    it, and read it to fill a seed's language silently; the affiliation
+    offers ask a seed's language where it names none."""
     return sa_cast(
         YtRawChannel.payload["snippet"]["defaultLanguage"].astext, Text
     )
 
 
+# An offer's payload may have fetched a language since it was offered;
+# that language moves the card, which is why the claim routes by it
+# rather than by the stored topic alone.
 def _routed_topic() -> ColumnElement[str]:
     """The topic an offer's card goes to as of now: its stored one,
     unless the stored payload names a language of a topic."""
     return case(
-        (_default_language().in_(("en", "ru")), _default_language()),
+        (default_language().in_(("en", "ru")), default_language()),
         else_=YtRisingOffer.topic.cast(String),
     )
 
@@ -257,7 +263,7 @@ async def offer_state(
                 YtRisingOffer.kind,
                 YtRisingOffer.language,
                 YtRisingOffer.reject_reason,
-                _default_language(),
+                default_language(),
             )
             .outerjoin(
                 YtRawChannel,
@@ -268,9 +274,9 @@ async def offer_state(
     ).one_or_none()
     if row is None:
         return None
-    sent, decision, kind, language, reason, default_language = row.tuple()
+    sent, decision, kind, language, reason, payload_language = row.tuple()
     known = (
-        YtLang(default_language) if default_language in ("en", "ru") else None
+        YtLang(payload_language) if payload_language in ("en", "ru") else None
     )
     return OfferState(
         sent,
@@ -360,35 +366,53 @@ async def decided_unapplied(session: AsyncSession) -> list[Decided]:
     ]
 
 
-async def apply_decision(session: AsyncSession, decided: Decided) -> bool:
-    """Apply one decision to its channel's review, in the caller's
-    transaction; whether it landed.
+async def land_decision(
+    session: AsyncSession,
+    channel_id: str,
+    review: Review,
+) -> bool:
+    """Write a decision taken in the bot onto its channel's review, in the
+    caller's transaction; whether it landed.
 
-    Under the channel's row lock, so a review by `itgraph yt mark` at
-    the same moment is either before it or after it. It lands only on a
+    Under the channel's row lock, so a review by `itgraph yt mark` at the
+    same moment is either before it or after it. It lands only on a
     channel still a candidate or a maybe, through ``mark_channel`` as
     `itgraph yt mark` would — which sets ``reviewed_at``, and so orders
-    the backfill walk of a new seed; otherwise it is recorded as not
-    applied. Either way the offer is applied once.
+    the backfill walk of a new seed.
+
+    Every decision taken in the bot on a channel goes through here — a
+    rising offer's, and the review of a candidate on an affiliation
+    offer's card (`db/yt_affiliation_offers.py`) — so the rule is one.
     """
     channel = await session.get(
         YtChannel,
-        decided.channel_id,
+        channel_id,
         with_for_update=True,
         populate_existing=True,
     )
     landed = channel is not None and channel.status in STILL_OPEN
     if landed:
-        await mark_channel(
-            session,
-            decided.channel_id,
-            Review(
-                status=decided.decision,
-                kind=decided.kind,
-                lang=decided.language,
-                reason=decided.reason,
-            ),
-        )
+        await mark_channel(session, channel_id, review)
+    return landed
+
+
+async def apply_decision(session: AsyncSession, decided: Decided) -> bool:
+    """Apply one decision to its channel's review, in the caller's
+    transaction; whether it landed.
+
+    By ``land_decision``'s rule; a channel reviewed some other way since
+    keeps that review. Either way the offer is applied once.
+    """
+    landed = await land_decision(
+        session,
+        decided.channel_id,
+        Review(
+            status=decided.decision,
+            kind=decided.kind,
+            lang=decided.language,
+            reason=decided.reason,
+        ),
+    )
     await session.execute(
         update(YtRisingOffer)
         .where(YtRisingOffer.id == decided.id)

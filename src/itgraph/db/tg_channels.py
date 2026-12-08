@@ -29,6 +29,7 @@ from sqlalchemy.orm import aliased
 from itgraph.db.models import (
     AffiliationCandidate,
     AffiliationDecision,
+    AffiliationOffer,
     CandidateOrigin,
     Channel,
     ChannelKind,
@@ -67,6 +68,7 @@ __all__ = [
     "record_channel_resolved",
     "reject_affiliation",
     "reject_all",
+    "shown_pending",
     "upsert_channels",
     "withdraw_affiliation",
 ]
@@ -540,13 +542,18 @@ async def withdraw_affiliation(
 ) -> Pair:
     """Undo a decision: the pair goes back to awaiting review.
 
-    Nothing else happens, and nothing else needs to. The family is the
-    connected components of the confirmed pairs, so removing one either
-    changes nothing — because another chain still connects the two — or
-    splits the family in exactly the place the withdrawn pair was
-    holding together. Both outcomes fall out of the derivation rather
-    than being implemented, which is most of the reason the family stopped
-    being a stored pointer.
+    The family needs nothing done. It is the connected components of the
+    confirmed pairs, so removing one either changes nothing — because
+    another chain still connects the two — or splits the family in
+    exactly the place the withdrawn pair was holding together. Both
+    outcomes fall out of the derivation rather than being implemented,
+    which is most of the reason the family stopped being a stored
+    pointer.
+
+    The pair's offer goes with the decision: its live offer is marked
+    withdrawn, so the next unattended detection raises the pair again and
+    a new card follows. The row stays as a record, and the card already
+    in the chat stays as sent.
     """
     left = await find_channel(session, first)
     right = await find_channel(session, second)
@@ -564,10 +571,19 @@ async def withdraw_affiliation(
             decision_note=None,
         )
     )
+    await session.execute(
+        update(AffiliationOffer)
+        .where(
+            AffiliationOffer.channel_a == pair[0],
+            AffiliationOffer.channel_b == pair[1],
+            AffiliationOffer.withdrawn_at.is_(None),
+        )
+        .values(withdrawn_at=datetime.now(UTC))
+    )
     return pair
 
 
-def _shown_pending(
+def shown_pending(
     side_a: type[Channel], side_b: type[Channel]
 ) -> ColumnExpressionArgument[bool]:
     """A pair the review list shows, as one predicate: the pair's own
@@ -575,11 +591,12 @@ def _shown_pending(
 
     ``list_candidates``'s ``seeds_only`` reading. The bulk rejection
     answers the list the operator reads, and this helper is what keeps
-    "what the list shows" and "what one statement rejects" the same set
-    — written once instead of imitated twice. The joins live in the
-    predicate rather than the query because the UPDATE side has no
-    ``join()``: ``UPDATE ... FROM`` arrives through the WHERE clause,
-    and a predicate without them would cross-join.
+    "what the list shows", "what one statement rejects" and "what the bot
+    is offered" (``db/tg_affiliation_offers.py``) the same set — written
+    once instead of imitated. The joins live in the predicate rather than
+    the query because the UPDATE side has no ``join()``: ``UPDATE ...
+    FROM`` arrives through the WHERE clause, and a predicate without them
+    would cross-join.
     """
     return and_(
         side_a.tg_id == AffiliationCandidate.channel_a,
@@ -604,7 +621,7 @@ async def count_shown_pending(session: AsyncSession) -> int:
         await session.scalar(
             select(func.count())
             .select_from(AffiliationCandidate, side_a, side_b)
-            .where(_shown_pending(side_a, side_b))
+            .where(shown_pending(side_a, side_b))
         )
         or 0
     )
@@ -634,7 +651,7 @@ async def reject_all(session: AsyncSession, *, note: str | None = None) -> int:
         # UPDATE ... FROM: the sides arrive in the WHERE clause, which is
         # how SQLAlchemy renders a joined update on PostgreSQL.
         update(AffiliationCandidate)
-        .where(_shown_pending(side_a, side_b))
+        .where(shown_pending(side_a, side_b))
         .values(
             decision=AffiliationDecision.REJECTED,
             decided_at=datetime.now(UTC),

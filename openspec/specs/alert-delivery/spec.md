@@ -216,7 +216,7 @@ Enforced by database permissions rather than convention, the bot MUST NOT modify
 
 ### Requirement: The Bot Writes Only Delivery State And Offer Decisions
 
-The system SHALL confine the bot's database writes to delivery state — for alerts (including carrying message id, the moment the top-comments button was put under it and, for a YouTube alert, the moment its summary was written in), both platforms' weekly lists, second wind entries, rising offers, and daily summary markers — and to recording a rising offer's decision.
+The system SHALL confine the bot's database writes to delivery state — for alerts (including carrying message id, the moment the top-comments button was put under it and, for a YouTube alert, the moment its summary was written in), both platforms' weekly lists, second wind entries, rising offers, affiliation offers, and daily summary markers — and to recording a rising offer's decision and the decisions on an affiliation offer.
 
 #### Scenario: The bot can record what it is for
 
@@ -236,6 +236,11 @@ The system SHALL confine the bot's database writes to delivery state — for ale
 #### Scenario: The bot records an offer's delivery and its decision
 
 - **WHEN** the bot marks a rising offer of either platform delivered, counts a failed attempt on it, or records its decision, kind, language or reason and when it was decided
+- **THEN** the write succeeds
+
+#### Scenario: The bot records an affiliation card's delivery and its decisions
+
+- **WHEN** the bot marks a pair's card or a candidate's card of either platform sent, counts a failed attempt, records a card as having lost its question, or records the decision taken on either
 - **THEN** the write succeeds
 
 ### Requirement: The Bot Holds No Telegram Session

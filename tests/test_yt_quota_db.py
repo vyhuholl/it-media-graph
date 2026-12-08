@@ -119,6 +119,30 @@ async def test_the_poll_loop_spends_its_own_share(database: Database) -> None:
     assert general is None
 
 
+async def test_the_unattended_detection_s_call_is_journalled_under_its_name(
+    database: Database,
+) -> None:
+    """The payloads the affiliation detection buys are booked as its own:
+    the journal row says which command spent the unit, and it comes out of
+    the refresh's pool, never the poll loop's reserve."""
+    booking = await book(
+        database,
+        command=YtCommand.OFFER_FAMILIES,
+        method="channels.list",
+        units=1,
+        now=NOW,
+    )
+
+    assert booking.pool is YtQuotaPool.GENERAL
+    [row] = await _journal(database)
+    assert (row.command, row.pool, row.units) == (
+        YtCommand.OFFER_FAMILIES,
+        YtQuotaPool.GENERAL,
+        1,
+    )
+    assert await _spent(database) == 1
+
+
 async def test_the_poll_loop_cannot_reach_the_general_pool(
     database: Database,
 ) -> None:

@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -41,8 +41,9 @@ os.environ.setdefault(
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from tgfakes import FakeTelegramClient
+from ytfakes import FakeYouTube, no_sleep
 
 from itgraph.config import settings
 
@@ -53,8 +54,10 @@ from itgraph.config import settings
 from itgraph.db import session as db_session
 from itgraph.db import tg_session_lease as session_lease_module
 from itgraph.db import views as _views  # noqa: F401
-from itgraph.db.models import Base
+from itgraph.db.models import Base, YtCommand
 from itgraph.db.session import Database
+from itgraph.yt import client as yt_client
+from itgraph.yt.client import youtube
 
 MAINTENANCE_DATABASE = "postgres"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -224,6 +227,30 @@ async def run_as(url: URL, script: str, *, role: str | None = None) -> None:
         await engine.dispose()
 
 
+async def as_role[T](
+    url: URL, role: str, call: Callable[[AsyncSession], Awaitable[T]]
+) -> T:
+    """What ``call`` returns with a session under ``role`` — the code's
+    own statements, where a statement written out by hand could name
+    another column than the code does.
+
+    One transaction, rolled back after: a test leaves the rows as they
+    were.
+    """
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as connection:
+            transaction = await connection.begin()
+            await connection.execute(text(f"SET LOCAL ROLE {role}"))
+            try:
+                async with AsyncSession(connection) as session:
+                    return await call(session)
+            finally:
+                await transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
 async def scalar_at(url: URL, query: str) -> object:
     engine = create_async_engine(url)
     try:
@@ -231,6 +258,23 @@ async def scalar_at(url: URL, query: str) -> object:
             return await conn.scalar(text(query))
     finally:
         await engine.dispose()
+
+
+def fake_api(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube) -> None:
+    """`youtube()` over the fake API, whatever the command of a call is.
+
+    For the tests that ride a key; without one, `youtube()` refuses
+    before any client is built, and no fake is reached.
+    """
+
+    @asynccontextmanager
+    async def api(database: Database, command: YtCommand, **_: object):
+        async with youtube(
+            database, command, transport=fake.transport(), sleep=no_sleep
+        ) as client:
+            yield client
+
+    monkeypatch.setattr(yt_client, "youtube", api)
 
 
 @pytest.fixture(autouse=True)

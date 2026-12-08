@@ -267,6 +267,9 @@ def test_replicas_follow_whether_the_environment_collects(
 # typo'd minute belongs in a failing test, not in a cluster.
 SCHEDULES = {
     "itgraph-detect": ("2-59/15 * * * *", 600, 3000),
+    # The possible families, seven minutes after each detection pass and on
+    # a minute no other job takes; fifteen minutes, one slot.
+    "itgraph-offer-families": ("9-59/15 * * * *", 600, 900),
     # Ten minutes: under Forbid a stuck pass blocks the passes after it.
     "itgraph-yt-watch": ("*/15 * * * *", 600, 600),
     "itgraph-backup": ("40 */4 * * *", 10800, 7200),
@@ -437,6 +440,7 @@ SECRET_KEYS = {
         ("CronJob", "itgraph-tg-weekly", set()),
         ("CronJob", "itgraph-tg-offer", set()),
         ("CronJob", "itgraph-yt-offer", {"YOUTUBE_API_KEY"}),
+        ("CronJob", "itgraph-offer-families", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-backup", {"B2_APPLICATION_KEY"}),
         ("CronJob", "itgraph-yt-watch", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-yt-refresh", {"YOUTUBE_API_KEY"}),
@@ -517,6 +521,9 @@ def test_a_key_absent_means_no_youtube_job_and_no_key(
         "itgraph-tg-weekly",
         "itgraph-tg-offer",
         "itgraph-yt-offer",
+        # Telegram's pairs need no key, so the possible families are raised
+        # whatever the key.
+        "itgraph-offer-families",
     }
     assert not [
         s
@@ -673,6 +680,65 @@ def test_youtube_s_selection_without_a_key_has_no_way_out(
 
 
 @pytest.mark.parametrize("environment", SETS)
+def test_the_possible_families_are_offered_in_every_environment(
+    rendered: dict[str, dict[str, Objects]], environment: str
+) -> None:
+    """Collecting or not, key or not: Telegram's pairs are read from
+    collected data alone, so a test environment offers its restored copy
+    into its own chat."""
+    objects = everything(rendered[environment])
+    job = named(objects, "CronJob", "itgraph-offer-families")
+    spec = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    [container] = spec["containers"]
+    assert container["args"] == ["offer-families"]
+    assert job["spec"]["schedule"] == "9-59/15 * * * *"
+    assert job["spec"]["timeZone"] == "Europe/Moscow"
+    assert "DATABASE_URL" in keys_of(
+        objects, "CronJob", "itgraph-offer-families"
+    )
+    assert not [m for m in spec.get("volumes", []) if "session" in m["name"]]
+
+
+def test_the_possible_families_buy_payloads_where_a_key_is(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """The one call that titles YouTube's cards the day their pairs are
+    raised: where a key is configured, the job reaches YouTube for the
+    payload-less channels' payloads."""
+    objects = everything(rendered["a"])
+    job = named(objects, "CronJob", "itgraph-offer-families")
+    assert keys_of(
+        objects, "CronJob", "itgraph-offer-families"
+    ) & SECRET_KEYS == {"YOUTUBE_API_KEY"}
+    labels = job["spec"]["jobTemplate"]["spec"]["template"]["metadata"][
+        "labels"
+    ]
+    assert {k for k in labels if k.startswith("itgraph/")} == {
+        "itgraph/database",
+        "itgraph/internet",
+    }
+
+
+def test_the_possible_families_without_a_key_have_no_way_out(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """A test environment's run holds no key and asks YouTube for nothing:
+    Telegram's pairs are offered all the same, and YouTube's cards link
+    their channels by id."""
+    objects = everything(rendered["b"])
+    job = named(objects, "CronJob", "itgraph-offer-families")
+    assert not keys_of(objects, "CronJob", "itgraph-offer-families") & (
+        SECRET_KEYS
+    )
+    labels = job["spec"]["jobTemplate"]["spec"]["template"]["metadata"][
+        "labels"
+    ]
+    assert {k for k in labels if k.startswith("itgraph/")} == {
+        "itgraph/database"
+    }
+
+
+@pytest.mark.parametrize("environment", SETS)
 def test_no_job_previews_the_selection(
     rendered: dict[str, dict[str, Objects]], environment: str
 ) -> None:
@@ -713,6 +779,9 @@ REACH = {
     # Where a key is configured, the one call that buys the day's
     # payloads rides with the selection.
     "itgraph-yt-offer": {"itgraph/database", "itgraph/internet"},
+    # The possible families, on the same footing: the call that titles
+    # YouTube's pairs rides where a key is.
+    "itgraph-offer-families": {"itgraph/database", "itgraph/internet"},
     "itgraph-backup": {"itgraph/database", "itgraph/internet"},
     "itgraph-yt-watch": {"itgraph/database", "itgraph/internet"},
     "itgraph-yt-refresh": {"itgraph/database", "itgraph/internet"},

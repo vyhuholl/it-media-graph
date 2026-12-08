@@ -3,16 +3,22 @@
 All three are ``channels.list``, one unit a call. Ids go fifty to a call;
 a handle or a legacy name goes alone, because the API takes one of each.
 A lookup asks for a handle's or a legacy name's channel id alone
-(``ID_ONLY_PARTS``, ``ID_ONLY_FIELDS``).
-What comes back is the channel resource as YouTube sent it — storing it
-is the caller's business, and nothing here reads beyond ``id``.
+(``ID_ONLY_PARTS``, ``ID_ONLY_FIELDS``). What comes back is the channel
+resource as YouTube sent it — storing it is the caller's business, and
+nothing here reads beyond ``id``.
 """
 
+import logging
 from collections.abc import Iterable, Sequence
 from itertools import batched
 from typing import Any
 
+from itgraph.db.models import YtCommand
+from itgraph.db.session import Database
+from itgraph.db.yt_quota import QuotaError
+from itgraph.yt import client as yt_client
 from itgraph.yt.client import YouTube
+from itgraph.yt.errors import MissingKeyError, YtError
 
 __all__ = [
     "FIELDS",
@@ -21,10 +27,13 @@ __all__ = [
     "ID_ONLY_PARTS",
     "PARTS",
     "Resource",
+    "buy",
     "by_handle",
     "by_ids",
     "by_username",
 ]
+
+logger = logging.getLogger(__name__)
 
 Resource = dict[str, Any]
 
@@ -98,6 +107,35 @@ async def by_ids(youtube: YouTube, ids: Sequence[str]) -> dict[str, Resource]:
             continue
         found |= _resources(body)
     return found
+
+
+async def buy(
+    database: Database, ids: Sequence[str], *, command: YtCommand
+) -> dict[str, Resource]:
+    """The payloads of these channels, bought under ``command``.
+
+    :func:`by_ids` over them all, as the command that raises them runs:
+    the rising selection's and the unattended affiliation detection's, so
+    a card is titled the day it is sent. Empty, and nothing the matter,
+    when no key is configured — a test environment's — or YouTube
+    refuses: a card without a title is the fallback, not a reason to lose
+    what was raised with the buy, and the refresh fetches the rest.
+
+    Through the client's module, as the refresh does, so a test can put a
+    fake API behind the same call the job makes.
+    """
+    if not ids:
+        return {}
+    try:
+        async with yt_client.youtube(database, command) as client:
+            return await by_ids(client, ids)
+    except MissingKeyError:
+        return {}
+    except (QuotaError, YtError) as exc:
+        logger.warning(
+            "could not buy the payloads of %d channel(s): %s", len(ids), exc
+        )
+        return {}
 
 
 async def by_handle(

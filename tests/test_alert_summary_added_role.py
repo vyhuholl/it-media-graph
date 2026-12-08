@@ -13,15 +13,15 @@ small and patterned: no real channel or video has them.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 
 import pytest
-from conftest import alembic, run_as, scalar_at
-from sqlalchemy import select, text
+from conftest import alembic, as_role, run_as, scalar_at
+from sqlalchemy import select
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.db.models import YtAlert, YtAlertRoute
 from itgraph.db.yt_alerts import mark_summary_added, summaries_due
@@ -73,29 +73,6 @@ def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     yield migrated_database("alert_summary_added", SEED)
 
 
-async def _as_bot[T](
-    url: URL, read: Callable[[AsyncSession], Awaitable[T]]
-) -> T:
-    """What ``read`` returns under the bot's role, by the queue's own
-    statements.
-
-    Inside a transaction that is then rolled back: a test leaves the rows
-    as they were seeded.
-    """
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as connection:
-            transaction = await connection.begin()
-            await connection.execute(text(f"SET LOCAL ROLE {BOT}"))
-            try:
-                async with AsyncSession(connection) as session:
-                    return await read(session)
-            finally:
-                await transaction.rollback()
-    finally:
-        await engine.dispose()
-
-
 async def _due(session: AsyncSession) -> list[str]:
     return [
         due.video_id
@@ -115,11 +92,11 @@ async def _mark(session: AsyncSession) -> datetime | None:
 
 
 def test_the_bot_finds_the_alerts_due_a_summary(migrated: URL) -> None:
-    assert asyncio.run(_as_bot(migrated, _due)) == [VIDEO]
+    assert asyncio.run(as_role(migrated, BOT, _due)) == [VIDEO]
 
 
 def test_the_bot_records_when_a_summary_was_written_in(migrated: URL) -> None:
-    assert asyncio.run(_as_bot(migrated, _mark)) == AT
+    assert asyncio.run(as_role(migrated, BOT, _mark)) == AT
 
 
 @pytest.mark.parametrize("column", OUTSIDE)
@@ -165,5 +142,5 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     assert column_named() == 1
     # Both grants came back with the column: the bot finds the alert due
     # again, and can mark it.
-    assert asyncio.run(_as_bot(migrated, _due)) == [VIDEO]
-    assert asyncio.run(_as_bot(migrated, _mark)) == AT
+    assert asyncio.run(as_role(migrated, BOT, _due)) == [VIDEO]
+    assert asyncio.run(as_role(migrated, BOT, _mark)) == AT

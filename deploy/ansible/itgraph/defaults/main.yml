@@ -86,6 +86,11 @@ itgraph_yt_summaries_request_extra:
 # The schedules, in itgraph_timezone. A test holds them to the table in the
 # change's design, so a hand edit fails `make validate`.
 itgraph_detect_schedule: "2-59/15 * * * *"
+# Seven minutes after each detection pass, on a minute no other job takes: a
+# pair's card goes out in the minute the pair is raised, and what is pressed
+# on it is applied by the next detection pass, whose `reviews` container
+# runs at :02, :17, :32 and :47 — within fifteen minutes of the press.
+itgraph_offer_families_schedule: "9-59/15 * * * *"
 itgraph_yt_watch_schedule: "*/15 * * * *"
 # Four-hourly, though dumps fall due daily and weekly: a run with nothing due
 # takes four seconds, and it catches up a failed upload within hours.

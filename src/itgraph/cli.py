@@ -1468,27 +1468,80 @@ def offer(
 
 @app.command("apply-reviews")
 def apply_reviews() -> None:
-    """Apply the decisions taken on rising offers in the bot.
+    """Apply the decisions taken in the bot.
 
-    Both platforms', each once, oldest first, as `itgraph tg mark` and
+    On possible families first, each platform's: a pair's decision, as
+    `itgraph tg family` and `itgraph yt family` would record it, to a
+    pair that still awaits review and whose offer was not withdrawn; then
+    the review of a candidate on its card. Then the rising offers',
+    both platforms' each once, oldest first, as `itgraph tg mark` and
     `itgraph yt mark` would apply them, to a channel still a candidate
-    or a maybe; a channel reviewed some other way since keeps that
-    review. Run by the detection job every 15 minutes. Prints counts
-    only.
+    or a maybe. A pair or a channel decided some other way since keeps
+    that decision. Run by the detection job every 15 minutes. Prints
+    counts only.
     """
     from itgraph.db.session import Database
+    from itgraph.derive.affiliation_offers import (
+        apply_telegram as apply_telegram_families,
+    )
+    from itgraph.derive.affiliation_offers import (
+        apply_youtube as apply_youtube_families,
+    )
     from itgraph.derive.tg_offers import apply_reviews as run_apply
     from itgraph.derive.yt_offers import apply_reviews as run_yt_apply
 
     async def run() -> None:
         database = Database()
         try:
+            telegram_families = await apply_telegram_families(database)
+            youtube_families = await apply_youtube_families(database)
             telegram = await run_apply(database)
             youtube = await run_yt_apply(database)
         finally:
             await database.dispose()
+        typer.echo(telegram_families.line("telegram"))
+        typer.echo(youtube_families.line("youtube"))
         typer.echo(telegram.line())
         typer.echo(youtube.line())
+
+    _run(run())
+
+
+@app.command("offer-families")
+def offer_families(
+    source: Annotated[
+        Source,
+        typer.Option(help="Which platforms to detect and offer the pairs of."),
+    ] = Source.ALL,
+) -> None:
+    """Offer the bot every pair that may be a family and awaits review.
+
+    Runs the affiliation detection of the sources asked for — `itgraph tg
+    affiliates` and `itgraph yt affiliates` with no parameters — and raises
+    for the bot every pair left awaiting review with a seed on a side that
+    was never offered, strongest first; the bot sends each as a card, once
+    a pair whatever came of it. Makes no request to Telegram and takes no
+    lease. Reaches YouTube only to title the cards raised. Says counts
+    alone, since the job's output is kept. Run every 15 minutes.
+    """
+    from itgraph.db.session import Database
+    from itgraph.derive.affiliation_offers import (
+        run_telegram,
+        run_youtube,
+    )
+
+    async def run() -> None:
+        database = Database()
+        summaries = []
+        try:
+            if source.telegram:
+                summaries.append(("telegram", await run_telegram(database)))
+            if source.youtube:
+                summaries.append(("youtube", await run_youtube(database)))
+        finally:
+            await database.dispose()
+        for platform, summary in summaries:
+            typer.echo(summary.line(platform))
 
     _run(run())
 

@@ -410,19 +410,6 @@ Every threshold and weight governing detection SHALL be settable per run, and MU
 - **THEN** the command fails, naming the parameter
 - **AND** nothing is written
 
-### Requirement: The Report Is An Operator Command
-
-The report names titles and handles read from the API, so it SHALL be a command the operator runs by hand. No scheduled job SHALL run it, and log records written while detecting SHALL identify channels by id only.
-
-#### Scenario: Not scheduled
-- **WHEN** the detection command exists
-- **THEN** no scheduled job runs it and its output reaches no workload's logs
-
-#### Scenario: Logs name ids only
-- **WHEN** detection runs
-- **THEN** every log record it writes names channels by id
-- **AND** carries no title, handle, description or link read from the API
-
 ### Requirement: Bulk Rejection Of Shown Candidates
 
 The system SHALL provide a command that rejects, in one statement, every candidate pair the review list shows — every pending pair in which at least one channel has status `seed`. It MUST ask for a typed confirmation before writing anything, and MUST leave every pair it does not name exactly as it was, token rejections and pair decisions alike.
@@ -458,3 +445,19 @@ The system SHALL provide a command that rejects, in one statement, every candida
 - **WHEN** detection runs again and proposes a pair it had not proposed before
 - **THEN** the new pair is shown among the candidates awaiting review
 - **AND** none of the bulk-rejected pairs is proposed again
+
+### Requirement: Detection Runs By Hand And Unattended
+
+The report names titles and handles read from the API, so it SHALL stay a command a person runs at a terminal, and no scheduled job SHALL run it. The unattended detection (`affiliation-offers`) SHALL print counts alone. Log records written while detecting SHALL identify channels by id only.
+
+#### Scenario: The report stays a person's
+
+- **WHEN** the report command exists
+- **THEN** no scheduled job runs it
+- **AND** the unattended detection prints no title, handle, description or link read from the API
+
+#### Scenario: Logs name ids only
+
+- **WHEN** detection runs, by hand or unattended
+- **THEN** every log record it writes names channels by id
+- **AND** carries no title, handle, description or link read from the API

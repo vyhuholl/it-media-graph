@@ -17,11 +17,14 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     ColumnExpressionArgument,
+    Text,
     and_,
+    column,
     delete,
     func,
     or_,
     select,
+    table,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -33,6 +36,7 @@ from itgraph.db.models import (
     CandidateOrigin,
     ChannelStatus,
     YtAffiliationCandidate,
+    YtAffiliationOffer,
     YtChannel,
     YtChannelKind,
     YtDiscoverySource,
@@ -67,6 +71,7 @@ __all__ = [
     "create_channels",
     "current_review",
     "due_for_refresh",
+    "families_subquery",
     "find_channel",
     "ids_by_handle",
     "inventory_ids",
@@ -78,6 +83,7 @@ __all__ = [
     "reject_affiliation",
     "reject_all",
     "reject_token",
+    "shown_pending",
     "store_payloads",
     "stored_handle",
     "withdraw_affiliation",
@@ -731,7 +737,23 @@ async def reject_token(
     return int(count)
 
 
-def _shown_pending(
+def families_subquery() -> Any:
+    """The ``yt_channel_families`` view, as something a query can join.
+
+    ``db/tg_channels.py``'s, over text ids — declared once, here, for every
+    reader that joins it.
+    """
+    return (
+        select(
+            column("channel_id", Text).label("channel_id"),
+            column("family_key", Text).label("family_key"),
+        )
+        .select_from(table("yt_channel_families"))
+        .subquery("families")
+    )
+
+
+def shown_pending(
     side_a: type[YtChannel], side_b: type[YtChannel]
 ) -> ColumnExpressionArgument[bool]:
     """A pair the review list shows, as one predicate: the pair's own
@@ -739,11 +761,12 @@ def _shown_pending(
 
     ``list_candidates``'s ``seeds_only`` reading, as a predicate. The
     bulk rejection answers the list the operator reads, and this helper
-    is what keeps "what the list shows" and "what one statement rejects"
-    the same set. The joins live in the predicate rather than the query
-    because the UPDATE side has no ``join()``: ``UPDATE ... FROM``
-    arrives through the WHERE clause, and a predicate without them
-    would cross-join.
+    is what keeps "what the list shows", "what one statement rejects" and
+    "what the bot is offered" (``db/yt_affiliation_offers.py``) the same
+    set. The joins live in the predicate rather than the query because
+    the UPDATE side has no ``join()``: ``UPDATE ... FROM`` arrives
+    through the WHERE clause, and a predicate without them would
+    cross-join.
     """
     return and_(
         side_a.channel_id == YtAffiliationCandidate.channel_a,
@@ -768,7 +791,7 @@ async def count_shown_pending(session: AsyncSession) -> int:
         await session.scalar(
             select(func.count())
             .select_from(YtAffiliationCandidate, side_a, side_b)
-            .where(_shown_pending(side_a, side_b))
+            .where(shown_pending(side_a, side_b))
         )
         or 0
     )
@@ -797,7 +820,7 @@ async def reject_all(session: AsyncSession, *, note: str | None = None) -> int:
     side_b = aliased(YtChannel)
     await session.execute(
         update(YtAffiliationCandidate)
-        .where(_shown_pending(side_a, side_b))
+        .where(shown_pending(side_a, side_b))
         .values(
             decision=AffiliationDecision.REJECTED,
             decided_at=datetime.now(UTC),
@@ -812,11 +835,15 @@ async def withdraw_affiliation(
 ) -> Pair:
     """Undo a decision: the pair goes back to awaiting review.
 
-    Nothing else happens, and nothing else needs to. The family is the
-    connected components of the confirmed pairs, so removing one either
-    changes nothing — because another chain still connects the two — or
-    splits the family in exactly the place the withdrawn pair was
-    holding together.
+    The family needs nothing done. It is the connected components of the
+    confirmed pairs, so removing one either changes nothing — because
+    another chain still connects the two — or splits the family in
+    exactly the place the withdrawn pair was holding together.
+
+    The pair's offer goes with the decision: its live offer is marked
+    withdrawn, so the next unattended detection raises the pair again and
+    a new card follows. The row stays as a record, and the card already
+    in the chat stays as sent.
     """
     left = await find_channel(session, first)
     right = await find_channel(session, second)
@@ -833,6 +860,15 @@ async def withdraw_affiliation(
             decided_at=None,
             decision_note=None,
         )
+    )
+    await session.execute(
+        update(YtAffiliationOffer)
+        .where(
+            YtAffiliationOffer.channel_a == pair[0],
+            YtAffiliationOffer.channel_b == pair[1],
+            YtAffiliationOffer.withdrawn_at.is_(None),
+        )
+        .values(withdrawn_at=datetime.now(UTC))
     )
     return pair
 

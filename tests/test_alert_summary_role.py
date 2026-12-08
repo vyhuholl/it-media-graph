@@ -17,11 +17,10 @@ import asyncio
 from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import alembic, run_as, scalar_at
-from sqlalchemy import text
+from conftest import alembic, as_role, run_as, scalar_at
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.db.models import YtAlertRoute
 from itgraph.db.yt_alerts import claim, summary_text
@@ -78,26 +77,17 @@ def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     yield migrated_database("alert_summary", SEED)
 
 
-async def _quoted_as_bot(url: URL) -> str | None:
+async def _quoted(session: AsyncSession) -> str | None:
     """The alert the bot claims and the summary of its video, both read
-    by the queue's own statements, under the bot's role."""
-    engine = create_async_engine(url)
-    try:
-        async with engine.begin() as connection:
-            await connection.execute(text(f"SET LOCAL ROLE {BOT}"))
-            async with AsyncSession(connection) as session:
-                (alert,) = await claim(
-                    session, YtAlertRoute.EN, held=False, limit=None
-                )
-                return await summary_text(session, video_id=alert.video_id)
-    finally:
-        await engine.dispose()
+    by the queue's own statements."""
+    (alert,) = await claim(session, YtAlertRoute.EN, held=False, limit=None)
+    return await summary_text(session, video_id=alert.video_id)
 
 
 def test_the_bot_reads_the_summary_of_the_alert_it_claims(
     migrated: URL,
 ) -> None:
-    assert asyncio.run(_quoted_as_bot(migrated)) == SUMMARY
+    assert asyncio.run(as_role(migrated, BOT, _quoted)) == SUMMARY
 
 
 @pytest.mark.parametrize("column", COLUMNS)
@@ -161,4 +151,4 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     up = alembic(migrated, "upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     assert granted() is True
-    assert asyncio.run(_quoted_as_bot(migrated)) == SUMMARY
+    assert asyncio.run(as_role(migrated, BOT, _quoted)) == SUMMARY

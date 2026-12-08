@@ -37,6 +37,7 @@ __all__ = [
     "claim_offers",
     "day_has_selection",
     "decided_unapplied",
+    "land_decision",
     "mark_offer_delivered",
     "mark_offer_failed",
     "offer_state",
@@ -335,31 +336,54 @@ async def decided_unapplied(session: AsyncSession) -> list[Decided]:
     ]
 
 
-async def apply_decision(session: AsyncSession, decided: Decided) -> bool:
-    """Apply one decision to its channel's review, in the caller's
-    transaction; whether it landed.
+async def land_decision(
+    session: AsyncSession,
+    channel_id: int,
+    *,
+    status: ChannelStatus,
+    kind: ChannelKind | None = None,
+    reason: RejectReason | None = None,
+) -> bool:
+    """Write a decision taken in the bot onto its channel's review, in the
+    caller's transaction; whether it landed.
 
     Under the channel's row lock, so a review by `itgraph tg mark` at the
     same moment is either before it or after it. It lands only on a
     channel still a candidate or a maybe, through `mark_channel` as
-    `itgraph tg mark` would; otherwise it is recorded as not applied. Either
-    way the offer is applied once.
+    `itgraph tg mark` would.
+
+    Every decision taken in the bot on a channel goes through here — a
+    rising offer's, and the review of a candidate on an affiliation
+    offer's card (`db/tg_affiliation_offers.py`) — so the rule is one.
     """
     channel = await session.get(
         Channel,
-        decided.channel_id,
+        channel_id,
         with_for_update=True,
         populate_existing=True,
     )
     landed = channel is not None and channel.status in STILL_OPEN
     if landed:
         await mark_channel(
-            session,
-            decided.channel_id,
-            status=decided.decision,
-            kind=decided.kind,
-            reject_reason=decided.reason,
+            session, channel_id, status=status, kind=kind, reject_reason=reason
         )
+    return landed
+
+
+async def apply_decision(session: AsyncSession, decided: Decided) -> bool:
+    """Apply one decision to its channel's review, in the caller's
+    transaction; whether it landed.
+
+    By ``land_decision``'s rule; a channel reviewed some other way since
+    keeps that review. Either way the offer is applied once.
+    """
+    landed = await land_decision(
+        session,
+        decided.channel_id,
+        status=decided.decision,
+        kind=decided.kind,
+        reason=decided.reason,
+    )
     await session.execute(
         update(RisingOffer)
         .where(RisingOffer.id == decided.id)
