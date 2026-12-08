@@ -68,12 +68,13 @@ NOW = datetime(2026, 8, 3, 12, 0, tzinfo=UTC)
 WALKED_TO = datetime(2025, 7, 24, tzinfo=UTC)
 DAY = 24 * 60  # minutes, for `fresh`
 
-# A stall window a test can outlive, and enough cycles to outlive it.
+# A stall window wide enough for a slow runner — a cycle's work on the
+# database has to fit inside it — and enough cycles to outlive it.
 # The stall tests are the one place where running *past* the window is
 # the whole point: a test that finished inside it would pass whether or
 # not the loop counts an idle cycle as progress.
-STALL_MINUTES = 0.01
-CYCLES_PAST_A_STALL = 100
+STALL_MINUTES = 0.02
+CYCLES_PAST_A_STALL = 200
 
 
 @pytest.fixture(autouse=True)
