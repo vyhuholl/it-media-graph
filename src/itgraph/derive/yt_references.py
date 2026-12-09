@@ -168,8 +168,7 @@ _SHORTENED = re.compile(
     + r")/\S",
     re.IGNORECASE,
 )
-# Counted by number only: finding Telegram channels through YouTube data
-# is a purpose the site does not state, so not even the name is kept.
+# Currently counted by number only
 _TELEGRAM = re.compile(
     r"(?<![\w.@-])(?:https?://)?(?:www\.)?(?:t|telegram)\.(?:me|dog)/\S",
     re.IGNORECASE,

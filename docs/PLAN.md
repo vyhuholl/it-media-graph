@@ -260,7 +260,7 @@ What was decided (the explore of 2026-11-12, the operator's answer in `add-youtu
 - **Shortened links: not expanded.** 5,264 of them in 2,392 of 20,604 descriptions (11.6%): `bit.ly` 1,903, `amzn.to` 1,613, `goo.gle` 833, `ow.ly` 331, `clck.ru` 328, `jb.gg` 90. The parser's count and a regex's agree; change 4's "15% of descriptions" for `bit.ly` came from a looser pattern, and it is 4.8%. Affiliate, Google's own and sponsor links alone are about half. An expansion is a request to a third party, most likely counted as a click on the creator's link, and the privacy page would have to name every shortener.
 - **Bare mentions: the rule stands.** Counting own channels, a bare `@` now names the inventory in 4.5% of cases against 41% for a handle link (0.6% and 28% at 95 seeds); the closed set grows with the inventory as intended — 8 hits became 46. Re-measured once the inventory reaches 300 records.
 
-And the thread with no change of its own: Telegram links in descriptions are now 3,996 from 42 seeds, against 251 from 4 — the channels found through Telegram link back to it. Finding Telegram channels through YouTube data is still a purpose the site does not state, so they stay counted and never read.
+And the thread with no change of its own: Telegram links in descriptions are now 3,996 from 42 seeds, against 251 from 4 — the channels found through Telegram link back to it.
 
 ### Rounds to 500 English seeds
 
