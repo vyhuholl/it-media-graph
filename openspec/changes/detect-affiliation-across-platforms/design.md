@@ -103,13 +103,13 @@ SELECT split_part(channel_id, ':', 1) AS platform,
  GROUP BY channel_id;
 ```
 
-`tg_channel_families` and `yt_channel_families` are redefined with `CREATE OR REPLACE VIEW` as its projections — each platform's members of a family, keyed by the smallest id among them on that platform, `bigint` on Telegram and text collated `"C"` on YouTube, the columns they have today:
+`tg_channel_families` and `yt_channel_families` are redefined with `CREATE OR REPLACE VIEW` as its projections — each platform's members of a family, keyed by the smallest id among them on that platform, `bigint` on Telegram and text collated `"C"` on YouTube, the columns they have today. The smallest id is a window over the family, so that every row stays a channel's own:
 
 ```sql
 CREATE OR REPLACE VIEW tg_channel_families AS
-SELECT substr(channel_id, 4)::bigint AS channel_id,
-       MIN(substr(channel_id, 4)::bigint) AS family_key
-  FROM channel_families WHERE platform = 'tg' GROUP BY family_key;
+SELECT channel_id::bigint AS channel_id,
+       MIN(channel_id::bigint) OVER (PARTITION BY family_key) AS family_key
+  FROM channel_families WHERE platform = 'tg';
 ```
 
 `UNION`, never `UNION ALL`, as today: the pairs of a family contain cycles. `db/views.py` carries the three statements for `create_all`, and the revision its own copy.
