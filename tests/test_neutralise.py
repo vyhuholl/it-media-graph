@@ -43,6 +43,9 @@ MANUAL_SEED = 4
 FAKE_USER = 777000111
 FAKE_YT = "UCfake" + "0" * 18
 FAKE_YT_OTHER = "UCfake" + "1" * 18
+# A YouTube channel the inventory does not hold: nothing makes its record
+# but a confirmed pair's.
+FAKE_YT_OUTSIDE = "UCfake" + "2" * 18
 FAKE_VIDEO = "fakeVid0001"
 
 
@@ -298,6 +301,45 @@ async def seed(connection: Any) -> None:
             f"{second}, $1, 7004, 'seed', 'media'{chosen}, $1)",
             NOW,
         )
+    # A pair across the platforms, offered in the bot on a YouTube channel
+    # the inventory does not hold: as the two above, and once for each
+    # review group — a Telegram candidate's card under one offer, a
+    # YouTube one's under another. All but the first are withdrawn, so
+    # that they share its pair. The candidate awaits review, with a note.
+    await connection.execute(
+        "INSERT INTO affiliation_candidates (tg_channel_id, yt_channel_id, "
+        "score, decision_note) VALUES (4, $1, 0.5, 'a fake note on a pair "
+        "across the platforms')",
+        FAKE_YT_OUTSIDE,
+    )
+    nothing = ", ".join(["NULL"] * 13)
+    await connection.execute(
+        "INSERT INTO affiliation_offers (tg_channel_id, yt_channel_id, score, "
+        "delivered_at, message_id, withdrawn_at, decision, decided_at, "
+        "review_tg_channel_id, review_tg_delivered_at, review_tg_message_id, "
+        "review_tg_decision, review_tg_kind, review_tg_decided_at, "
+        "review_yt_channel_id, review_yt_delivered_at, review_yt_message_id, "
+        "review_yt_decision, review_yt_kind, review_yt_language, "
+        "review_yt_decided_at) VALUES "
+        # A pair's card on its way out.
+        f"(4, $2, 0.5, NULL, NULL, NULL, NULL, NULL, {nothing}), "
+        # Sent, decided on and not applied; its Telegram candidate's card
+        # unsent.
+        f"(4, $2, 0.5, $1, 7005, $1, 'confirmed', $1, 4, NULL, NULL, NULL, "
+        "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), "
+        # The same, its YouTube one's: of the channel a confirmation would
+        # make the record of.
+        f"(5, $2, 0.5, $1, NULL, $1, 'confirmed', $1, NULL, NULL, NULL, NULL, "
+        f"NULL, NULL, $2, NULL, NULL, NULL, NULL, NULL, NULL), "
+        # The Telegram candidate's card gone and decided on, not applied.
+        f"(4, $2, 0.5, $1, NULL, $1, 'confirmed', $1, 4, $1, 7006, 'seed', "
+        "'media', $1, NULL, NULL, NULL, NULL, NULL, NULL, NULL), "
+        # The YouTube one's.
+        f"(5, $2, 0.5, $1, NULL, $1, 'confirmed', $1, NULL, NULL, NULL, NULL, "
+        f"NULL, NULL, $2, $1, 7007, 'seed', 'media', 'en', $1)",
+        NOW,
+        FAKE_YT_OUTSIDE,
+    )
     list_id = await connection.fetchval(
         "INSERT INTO yt_weekly_lists (week_start, route, computed_at, "
         "threshold, size, comments_min, videos_scored, channels_above) "
@@ -408,6 +450,7 @@ async def test_a_seeded_database_fails_the_read_back(
         "notes on YouTube channels",
         "notes on affiliation decisions",
         "notes on YouTube affiliation decisions",
+        "notes on decisions across the platforms",
         "pending mentions",
         "undelivered alerts",
         "undelivered YouTube alerts",
@@ -425,6 +468,9 @@ async def test_a_seeded_database_fails_the_read_back(
         "undelivered Telegram candidate cards: 1",
         "undelivered YouTube family cards: 1",
         "undelivered YouTube candidate cards: 1",
+        "undelivered cross-platform family cards: 1",
+        "undelivered cross-platform Telegram candidate cards: 1",
+        "undelivered cross-platform YouTube candidate cards: 1",
         "open day summary markers: 1",
         "recorded alert message ids: 1",
         "recorded YouTube alert message ids: 1",
@@ -432,10 +478,16 @@ async def test_a_seeded_database_fails_the_read_back(
         "recorded Telegram candidate card message ids: 1",
         "recorded YouTube family card message ids: 1",
         "recorded YouTube candidate card message ids: 1",
+        "recorded cross-platform family card message ids: 1",
+        "recorded cross-platform Telegram candidate card message ids: 1",
+        "recorded cross-platform YouTube candidate card message ids: 1",
         "unapplied Telegram family decisions: 2",
         "unapplied Telegram candidate reviews: 1",
         "unapplied YouTube family decisions: 2",
         "unapplied YouTube candidate reviews: 1",
+        "unapplied cross-platform family decisions: 4",
+        "unapplied cross-platform Telegram candidate reviews: 1",
+        "unapplied cross-platform YouTube candidate reviews: 1",
         "users in posts: 2",
         "mentions by id in posts: 2",
         "names in posts: 1",
@@ -618,6 +670,36 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
                 (True, None, True, None, False, None),
                 (True, None, True, None, False, False),
             ], table
+        # A pair across the platforms' offers stay too, closed the same way
+        # in both review groups, on a YouTube channel the inventory does
+        # not hold.
+        across = await connection.fetch(
+            "SELECT delivered_at IS NOT NULL AS sent, message_id, applied, "
+            "review_tg_delivered_at IS NOT NULL AS tg_sent, "
+            "review_tg_message_id, review_tg_applied, "
+            "review_yt_delivered_at IS NOT NULL AS yt_sent, "
+            "review_yt_message_id, review_yt_applied "
+            "FROM affiliation_offers ORDER BY id"
+        )
+        assert [tuple(row) for row in across] == [
+            (True, None, None, False, None, None, False, None, None),
+            (True, None, False, True, None, None, False, None, None),
+            (True, None, False, False, None, None, True, None, None),
+            (True, None, False, True, None, False, False, None, None),
+            (True, None, False, False, None, None, True, None, False),
+        ]
+        # The pair's decision stays, without what was written beside it.
+        assert (
+            await connection.fetchval(
+                "SELECT decision FROM affiliation_candidates"
+            )
+        ) == "pending"
+        assert (
+            await connection.fetchval(
+                "SELECT decision_note FROM affiliation_candidates"
+            )
+            is None
+        )
         # YouTube data is what the copy is for, as posts are.
         assert (
             await connection.fetchval(

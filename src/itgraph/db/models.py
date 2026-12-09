@@ -365,6 +365,21 @@ class YtTokenField(enum.StrEnum):
     HANDLE = "handle"
 
 
+class DescriptionDirection(enum.StrEnum):
+    """Which way a description link was found, between a Telegram channel
+    and a YouTube one.
+
+    The platforms' directions are named against a pair's stored order,
+    because neither of its two channels has a place of its own. Here each
+    side is a platform's, so the direction says which platform's
+    description named the other's channel.
+    """
+
+    TG_TO_YT = "tg_to_yt"
+    YT_TO_TG = "yt_to_tg"
+    MUTUAL = "mutual"
+
+
 # The shared token's evidence, the same on both candidates tables: its
 # three columns are null together, are never set without the token, and
 # hold what a count and a share can. A row measured before the columns
@@ -376,6 +391,32 @@ SHARED_TOKEN_EVIDENCE = (
     " AND (shared_token_shared IS NULL OR shared_token_shared >= 1)"
     " AND (shared_token_coverage IS NULL"
     " OR (shared_token_coverage > 0 AND shared_token_coverage <= 1))"
+)
+
+# The shared token's carriers on each platform, on the pairs across the
+# platforms: null with the rest of the token's evidence, and at least the
+# one channel a token shared by a pair is carried by there.
+CARRIERS_EVIDENCE = (
+    "(shared_token_field IS NULL) = (shared_token_tg_channels IS NULL)"
+    " AND (shared_token_field IS NULL) = (shared_token_yt_channels IS NULL)"
+    " AND (shared_token_tg_channels IS NULL OR shared_token_tg_channels >= 1)"
+    " AND (shared_token_yt_channels IS NULL OR shared_token_yt_channels >= 1)"
+)
+
+# A family's posts and a channel's videos, on the pairs across the
+# platforms: each group null together, at least one post and one video,
+# no more distinct days than posts, the share and the count through a
+# chat within what they can be.
+LINK_EVIDENCE = (
+    "(link_posts IS NULL) = (link_days IS NULL)"
+    " AND (link_posts IS NULL) = (link_share IS NULL)"
+    " AND (link_posts IS NULL OR (link_posts >= 1 AND link_days >= 1"
+    " AND link_days <= link_posts AND link_share > 0 AND link_share <= 1))"
+)
+VIDEO_EVIDENCE = (
+    "(video_count IS NULL) = (video_chat_count IS NULL)"
+    " AND (video_count IS NULL OR (video_count >= 1"
+    " AND video_chat_count >= 0 AND video_chat_count <= video_count))"
 )
 
 
@@ -437,6 +478,8 @@ class YtDiscoverySource(enum.StrEnum):
     status is the yield of each source. ``CHART`` names a channel the
     removed chart source offered: nothing writes it now, and the
     records written before the removal keep it as their history.
+    ``AFFILIATION`` is a channel a confirmed pair across the platforms
+    named, written when the pair's confirmation creates its record.
     """
 
     MANUAL = "manual"
@@ -445,6 +488,7 @@ class YtDiscoverySource(enum.StrEnum):
     FEATURED = "featured"
     SEARCH = "search"
     CHART = "chart"
+    AFFILIATION = "affiliation"
 
 
 class YtLang(enum.StrEnum):
@@ -3214,6 +3258,460 @@ class YtAffiliationOffer(Base):
 
     def __repr__(self) -> str:
         return f"YtAffiliationOffer(id={self.id}, decision={self.decision!r})"
+
+
+class CrossAffiliationRun(Base):
+    """One detection run over the pairs across the platforms, and the
+    parameters it used.
+
+    The platforms' runs tables' shape: every threshold and weight is a
+    column here rather than on each candidate, and a candidate points back
+    at the run that last measured it. The coverage counts each platform
+    apart, and what the two signals that read behaviour could see: the
+    posts that link YouTube, those of them that name no channel, and the
+    videos carrying a Telegram link.
+    """
+
+    __tablename__ = "affiliation_runs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ran_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    # Thresholds, in the order the signals are described in the spec.
+    min_token_length: Mapped[int] = mapped_column(Integer)
+    max_token_channels: Mapped[int] = mapped_column(Integer)
+    min_token_coverage: Mapped[float] = mapped_column(Float)
+    min_link_posts: Mapped[int] = mapped_column(Integer)
+    min_link_days: Mapped[int] = mapped_column(Integer)
+    min_link_share: Mapped[float] = mapped_column(Float)
+    min_videos: Mapped[int] = mapped_column(Integer)
+
+    weight_description: Mapped[float] = mapped_column(Float)
+    weight_same_handle: Mapped[float] = mapped_column(Float)
+    weight_title: Mapped[float] = mapped_column(Float)
+    weight_token: Mapped[float] = mapped_column(Float)
+    weight_links: Mapped[float] = mapped_column(Float)
+    weight_videos: Mapped[float] = mapped_column(Float)
+
+    # What the run could see. `refs_outside_inventory` counts the handles
+    # and the links in descriptions, on either platform, that name no
+    # channel the inventory holds.
+    tg_channels: Mapped[int] = mapped_column(Integer)
+    tg_with_description: Mapped[int] = mapped_column(Integer)
+    yt_channels: Mapped[int] = mapped_column(Integer)
+    yt_with_payload: Mapped[int] = mapped_column(Integer)
+    yt_with_description: Mapped[int] = mapped_column(Integer)
+    posts_linking: Mapped[int] = mapped_column(Integer)
+    posts_naming_no_channel: Mapped[int] = mapped_column(Integer)
+    refs_outside_inventory: Mapped[int] = mapped_column(Integer)
+    videos_read: Mapped[int] = mapped_column(Integer)
+
+    def __repr__(self) -> str:
+        return f"CrossAffiliationRun(id={self.id}, ran_at={self.ran_at!r})"
+
+
+class CrossAffiliationCandidate(Base):
+    """A Telegram channel and a YouTube one that may share an author, and
+    why anyone thinks so.
+
+    The platforms' candidates tables' design carried over: a proposal
+    never a conclusion, the confirmed rows among the families of both
+    platforms through the ``channel_families`` view, and evidence one
+    nullable column per signal. No prefix, by the naming rule: the pair
+    belongs to neither platform alone. Two columns name it rather than a
+    platform-blind pair — a foreign key and plain joins now, and a third
+    platform reshapes one small table then.
+
+    ``yt_channel_id`` has no foreign key: a pair may name a channel the
+    inventory does not hold, known through a lookup in date, and nothing
+    creates its record but a confirmation. What YouTube said stays in
+    ``yt_raw_*``: no username, handle, title or description is copied
+    here.
+    """
+
+    __tablename__ = "affiliation_candidates"
+    __table_args__ = (
+        # The shape YouTube's ids have, as `yt_channels` checks it: a pair
+        # naming a channel the inventory does not hold still names a
+        # channel.
+        CheckConstraint(
+            "yt_channel_id ~ '^UC[0-9A-Za-z_-]{22}$'", name="id_shape"
+        ),
+        # A decision is exactly as timestamped as it is made.
+        CheckConstraint(
+            "(decision = 'pending') = (decided_at IS NULL)",
+            name="decided_has_timestamp",
+        ),
+        CheckConstraint(
+            f"{SHARED_TOKEN_EVIDENCE} AND {CARRIERS_EVIDENCE}",
+            name="shared_token_evidence",
+        ),
+        CheckConstraint(LINK_EVIDENCE, name="link_evidence"),
+        CheckConstraint(VIDEO_EVIDENCE, name="video_evidence"),
+        # The two flags are null where their signal did not fire, and
+        # true where it did; a pair is never proposed by a name that
+        # differs.
+        CheckConstraint(
+            "same_handle IS NOT FALSE AND same_title IS NOT FALSE",
+            name="names_are_evidence",
+        ),
+        # The ranking is the table's one access path.
+        Index("ix_affiliation_candidates_score", "score"),
+    )
+
+    tg_channel_id: Mapped[int] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    yt_channel_id: Mapped[str] = mapped_column(Text, primary_key=True)
+
+    score: Mapped[float] = mapped_column(Float)
+    run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("affiliation_runs.id", ondelete="SET NULL")
+    )
+
+    # --- evidence, one group per signal; null means it did not fire ---
+
+    # Which platform's description named the other's channel.
+    description_direction: Mapped[DescriptionDirection | None] = mapped_column(
+        _pg_enum(DescriptionDirection, "affiliation_description_direction")
+    )
+    # The same handle — a Telegram username and a YouTube one — and the
+    # same title.
+    same_handle: Mapped[bool | None] = mapped_column()
+    same_title: Mapped[bool | None] = mapped_column()
+    # The token the two names share, in their usernames — Telegram's
+    # against YouTube's handle — or in their titles; how many rare tokens
+    # they share there; how much of each name the recorded one is; and how
+    # many channels carry it on each platform apart.
+    shared_token: Mapped[str | None] = mapped_column(Text)
+    shared_token_field: Mapped[TokenField | None] = mapped_column(
+        _pg_enum(TokenField, "affiliation_token_field")
+    )
+    shared_token_shared: Mapped[int | None] = mapped_column(Integer)
+    shared_token_coverage: Mapped[float | None] = mapped_column(Float)
+    shared_token_tg_channels: Mapped[int | None] = mapped_column(Integer)
+    shared_token_yt_channels: Mapped[int | None] = mapped_column(Integer)
+    # The Telegram family's own posts linking the channel: how many, on
+    # how many distinct days, and what share of the family's named links.
+    link_posts: Mapped[int | None] = mapped_column(Integer)
+    link_days: Mapped[int | None] = mapped_column(Integer)
+    link_share: Mapped[float | None] = mapped_column(Float)
+    # The YouTube channel's stored videos linking the Telegram channel,
+    # and how many of them through its discussion chat.
+    video_count: Mapped[int | None] = mapped_column(Integer)
+    video_chat_count: Mapped[int | None] = mapped_column(Integer)
+
+    # --- the review ---
+
+    decision: Mapped[AffiliationDecision] = mapped_column(
+        _pg_enum(AffiliationDecision, "affiliation_decision"),
+        server_default=AffiliationDecision.PENDING.value,
+    )
+    origin: Mapped[CandidateOrigin] = mapped_column(
+        _pg_enum(CandidateOrigin, "affiliation_origin"),
+        server_default=CandidateOrigin.SIGNAL.value,
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    decision_note: Mapped[str | None] = mapped_column(Text)
+
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"CrossAffiliationCandidate(tg={self.tg_channel_id}, "
+            f"yt={self.yt_channel_id!r}, score={self.score:.3f}, "
+            f"decision={self.decision.value!r})"
+        )
+
+
+class CrossAffiliationOffer(Base):
+    """A pair across the platforms offered in the bot as a possible family,
+    and what came of it.
+
+    ``AffiliationOffer``'s design carried over: one row per pair ever
+    offered, the bot's delivery of the pair's card, the decision pressed,
+    the detection pass's application of it. The pair's YouTube side has no
+    foreign key here either, for the candidates table's reason: its card
+    is sent, and its decision applied, whatever the inventory holds.
+
+    The review sits on the row in **two nullable groups**, one per
+    platform: the channel a confirmed pair reviews is of either, and its
+    kinds and reasons are that platform's types. At most one group is
+    ever started — a shown pair holds at most one channel that is not a
+    seed — and each names a channel of its own side.
+    """
+
+    __tablename__ = "affiliation_offers"
+    __table_args__ = (
+        CheckConstraint(
+            "yt_channel_id ~ '^UC[0-9A-Za-z_-]{22}$'", name="id_shape"
+        ),
+        CheckConstraint(
+            "(decision IS NULL) = (decided_at IS NULL)",
+            name="decided_when_decided",
+        ),
+        CheckConstraint(
+            "(applied_at IS NULL) = (applied IS NULL)"
+            " AND (applied_at IS NULL OR decided_at IS NOT NULL)",
+            name="applied_after_decided",
+        ),
+        # One review at most, and each group started by naming its
+        # channel: nothing of a review is written for no channel.
+        CheckConstraint(
+            "review_tg_channel_id IS NULL OR review_yt_channel_id IS NULL",
+            name="one_review",
+        ),
+        CheckConstraint(
+            "(review_tg_channel_id IS NOT NULL OR review_tg_delivered_at IS NULL)"
+            " AND (review_yt_channel_id IS NOT NULL"
+            " OR review_yt_delivered_at IS NULL)",
+            name="review_started_by_its_channel",
+        ),
+        CheckConstraint(
+            "review_tg_decision IS NULL OR review_tg_decision <> 'candidate'",
+            name="review_tg_is_a_review",
+        ),
+        CheckConstraint(
+            "review_yt_decision IS NULL OR review_yt_decision <> 'candidate'",
+            name="review_yt_is_a_review",
+        ),
+        # `coalesce`, or a card with no decision would pass holding a
+        # kind: a comparison with NULL is NULL, which a check accepts.
+        CheckConstraint(
+            "coalesce(review_tg_decision = 'seed', false)"
+            " = (review_tg_kind IS NOT NULL)"
+            " AND coalesce(review_tg_decision = 'rejected', false)"
+            " = (review_tg_reject_reason IS NOT NULL)",
+            name="review_tg_has_its_choice",
+        ),
+        CheckConstraint(
+            "coalesce(review_yt_decision = 'seed', false)"
+            " = (review_yt_kind IS NOT NULL)"
+            " AND coalesce(review_yt_decision = 'seed', false)"
+            " = (review_yt_language IS NOT NULL)"
+            " AND coalesce(review_yt_decision = 'rejected', false)"
+            " = (review_yt_reject_reason IS NOT NULL)",
+            name="review_yt_has_its_choice",
+        ),
+        CheckConstraint(
+            "(review_tg_decision IS NULL) = (review_tg_decided_at IS NULL)"
+            " AND (review_tg_decision IS NULL OR review_tg_channel_id IS NOT NULL)",
+            name="review_tg_decided_when_decided",
+        ),
+        CheckConstraint(
+            "(review_yt_decision IS NULL) = (review_yt_decided_at IS NULL)"
+            " AND (review_yt_decision IS NULL OR review_yt_channel_id IS NOT NULL)",
+            name="review_yt_decided_when_decided",
+        ),
+        CheckConstraint(
+            "(review_tg_applied_at IS NULL) = (review_tg_applied IS NULL)"
+            " AND (review_tg_applied_at IS NULL OR review_tg_decided_at IS NOT NULL)",
+            name="review_tg_applied_after_decided",
+        ),
+        CheckConstraint(
+            "(review_yt_applied_at IS NULL) = (review_yt_applied IS NULL)"
+            " AND (review_yt_applied_at IS NULL OR review_yt_decided_at IS NOT NULL)",
+            name="review_yt_applied_after_decided",
+        ),
+        CheckConstraint(
+            "message_id IS NULL OR delivered_at IS NOT NULL",
+            name="card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_tg_message_id IS NULL OR review_tg_delivered_at IS NOT NULL",
+            name="review_tg_card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_yt_message_id IS NULL OR review_yt_delivered_at IS NOT NULL",
+            name="review_yt_card_sent_when_delivered",
+        ),
+        CheckConstraint(
+            "review_tg_channel_id IS NULL OR decision = 'confirmed'",
+            name="review_tg_after_confirmation",
+        ),
+        CheckConstraint(
+            "review_yt_channel_id IS NULL OR decision = 'confirmed'",
+            name="review_yt_after_confirmation",
+        ),
+        CheckConstraint(
+            "review_tg_channel_id IS NULL OR review_tg_channel_id = tg_channel_id",
+            name="review_tg_names_the_pair",
+        ),
+        CheckConstraint(
+            "review_yt_channel_id IS NULL OR review_yt_channel_id = yt_channel_id",
+            name="review_yt_names_the_pair",
+        ),
+        Index(
+            "ix_affiliation_offers_undelivered",
+            "score",
+            postgresql_where=text(
+                "delivered_at IS NULL AND withdrawn_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_affiliation_offers_unapplied",
+            "decided_at",
+            postgresql_where=text(
+                "decided_at IS NOT NULL AND applied_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_affiliation_offers_review_tg_undelivered",
+            "review_tg_channel_id",
+            postgresql_where=text(
+                "review_tg_channel_id IS NOT NULL"
+                " AND review_tg_delivered_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_affiliation_offers_review_tg_unapplied",
+            "review_tg_decided_at",
+            postgresql_where=text(
+                "review_tg_decided_at IS NOT NULL"
+                " AND review_tg_applied_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_affiliation_offers_review_yt_undelivered",
+            "review_yt_channel_id",
+            postgresql_where=text(
+                "review_yt_channel_id IS NOT NULL"
+                " AND review_yt_delivered_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_affiliation_offers_review_yt_unapplied",
+            "review_yt_decided_at",
+            postgresql_where=text(
+                "review_yt_decided_at IS NOT NULL"
+                " AND review_yt_applied_at IS NULL"
+            ),
+        ),
+        # One live offer per pair; a withdrawn one frees the pair.
+        Index(
+            "uq_affiliation_offers_pair",
+            "tg_channel_id",
+            "yt_channel_id",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tg_channel_id: Mapped[int] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE")
+    )
+    yt_channel_id: Mapped[str] = mapped_column(Text)
+    # The pair's score when it was raised: the order the cards go in.
+    score: Mapped[float] = mapped_column(Float)
+    raised_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    # The bot's delivery of the pair's card.
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    # When a sent card lost its question — the pair decided some other
+    # way, or its channels made one family through other pairs — and its
+    # buttons went.
+    lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawn_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    # The decision pressed, as `itgraph family` records it.
+    decision: Mapped[AffiliationDecision | None] = mapped_column(
+        _pg_enum(AffiliationDecision, "affiliation_decision")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    # The detection pass's: when it looked, and whether the pair still
+    # awaited review so that the decision could land.
+    applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    applied: Mapped[bool | None] = mapped_column()
+
+    # The review of a channel of the pair, as `itgraph tg mark` records
+    # one: the card, its delivery, the decision and its application. No
+    # foreign key on the YouTube side's channel, for the pair's reason.
+    review_tg_channel_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tg_channels.tg_id", ondelete="CASCADE")
+    )
+    review_tg_delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_tg_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_tg_attempts: Mapped[int] = mapped_column(
+        Integer, server_default="0"
+    )
+    review_tg_last_error: Mapped[str | None] = mapped_column(Text)
+    review_tg_decision: Mapped[ChannelStatus | None] = mapped_column(
+        _pg_enum(ChannelStatus, "channel_status")
+    )
+    review_tg_kind: Mapped[ChannelKind | None] = mapped_column(
+        _pg_enum(ChannelKind, "tg_channel_kind")
+    )
+    review_tg_reject_reason: Mapped[RejectReason | None] = mapped_column(
+        _pg_enum(RejectReason, "tg_reject_reason")
+    )
+    review_tg_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_tg_applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_tg_applied: Mapped[bool | None] = mapped_column()
+
+    # ...and as `itgraph yt mark` records one, a seed's with its language.
+    review_yt_channel_id: Mapped[str | None] = mapped_column(Text)
+    review_yt_delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_yt_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_yt_attempts: Mapped[int] = mapped_column(
+        Integer, server_default="0"
+    )
+    review_yt_last_error: Mapped[str | None] = mapped_column(Text)
+    review_yt_decision: Mapped[ChannelStatus | None] = mapped_column(
+        _pg_enum(ChannelStatus, "channel_status")
+    )
+    review_yt_kind: Mapped[YtChannelKind | None] = mapped_column(
+        _pg_enum(YtChannelKind, "yt_channel_kind")
+    )
+    review_yt_language: Mapped[YtLang | None] = mapped_column(
+        _pg_enum(YtLang, "yt_lang")
+    )
+    review_yt_reject_reason: Mapped[YtRejectReason | None] = mapped_column(
+        _pg_enum(YtRejectReason, "yt_reject_reason")
+    )
+    review_yt_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_yt_applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    review_yt_applied: Mapped[bool | None] = mapped_column()
+
+    def __repr__(self) -> str:
+        return (
+            f"CrossAffiliationOffer(id={self.id}, tg={self.tg_channel_id}, "
+            f"yt={self.yt_channel_id!r}, decision={self.decision!r})"
+        )
 
 
 class YtSearchQuery(Base):

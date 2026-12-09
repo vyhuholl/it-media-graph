@@ -19,6 +19,7 @@ UPDATE yt_channels SET kind_note = NULL WHERE kind_note IS NOT NULL;
 UPDATE yt_channels SET reject_note = NULL WHERE reject_note IS NOT NULL;
 UPDATE tg_affiliation_candidates SET decision_note = NULL WHERE decision_note IS NOT NULL;
 UPDATE yt_affiliation_candidates SET decision_note = NULL WHERE decision_note IS NOT NULL;
+UPDATE affiliation_candidates SET decision_note = NULL WHERE decision_note IS NOT NULL;
 
 -- Handles, many of them people's. Only `resolve` reads them, and it cannot run here.
 DELETE FROM tg_pending_mentions WHERE true;
@@ -34,13 +35,16 @@ UPDATE tg_weekly_revivals SET delivered_at = now() WHERE delivered_at IS NULL;
 UPDATE yt_weekly_revivals SET delivered_at = now() WHERE delivered_at IS NULL;
 UPDATE tg_rising_offers SET delivered_at = now() WHERE delivered_at IS NULL;
 UPDATE yt_rising_offers SET delivered_at = now() WHERE delivered_at IS NULL;
--- The possible families' cards, of both kinds: a copy has no session to
--- resolve a channel a pair's card waits for, and a candidate's card goes only
--- under a pair's that went.
+-- The possible families' cards — a platform's pairs', and the pairs across
+-- the platforms': a copy has no session to resolve a channel a pair's card
+-- waits for, and a candidate's card goes only under a pair's that went.
 UPDATE tg_affiliation_offers SET delivered_at = now() WHERE delivered_at IS NULL;
 UPDATE tg_affiliation_offers SET review_delivered_at = now() WHERE review_channel_id IS NOT NULL AND review_delivered_at IS NULL;
 UPDATE yt_affiliation_offers SET delivered_at = now() WHERE delivered_at IS NULL;
 UPDATE yt_affiliation_offers SET review_delivered_at = now() WHERE review_channel_id IS NOT NULL AND review_delivered_at IS NULL;
+UPDATE affiliation_offers SET delivered_at = now() WHERE delivered_at IS NULL;
+UPDATE affiliation_offers SET review_tg_delivered_at = now() WHERE review_tg_channel_id IS NOT NULL AND review_tg_delivered_at IS NULL;
+UPDATE affiliation_offers SET review_yt_delivered_at = now() WHERE review_yt_channel_id IS NOT NULL AND review_yt_delivered_at IS NULL;
 
 -- A day summary the dump caught half-sent is finished in production, not
 -- here: its marker closes, and no recap of that day goes out of the copy.
@@ -56,6 +60,9 @@ UPDATE tg_affiliation_offers SET message_id = NULL WHERE message_id IS NOT NULL;
 UPDATE tg_affiliation_offers SET review_message_id = NULL WHERE review_message_id IS NOT NULL;
 UPDATE yt_affiliation_offers SET message_id = NULL WHERE message_id IS NOT NULL;
 UPDATE yt_affiliation_offers SET review_message_id = NULL WHERE review_message_id IS NOT NULL;
+UPDATE affiliation_offers SET message_id = NULL WHERE message_id IS NOT NULL;
+UPDATE affiliation_offers SET review_tg_message_id = NULL WHERE review_tg_message_id IS NOT NULL;
+UPDATE affiliation_offers SET review_yt_message_id = NULL WHERE review_yt_message_id IS NOT NULL;
 
 -- A decision pressed in production lands in production, not in the copy.
 UPDATE tg_rising_offers SET applied_at = now(), applied = false WHERE decided_at IS NOT NULL AND applied_at IS NULL;
@@ -64,5 +71,8 @@ UPDATE tg_affiliation_offers SET applied_at = now(), applied = false WHERE decid
 UPDATE tg_affiliation_offers SET review_applied_at = now(), review_applied = false WHERE review_decided_at IS NOT NULL AND review_applied_at IS NULL;
 UPDATE yt_affiliation_offers SET applied_at = now(), applied = false WHERE decided_at IS NOT NULL AND applied_at IS NULL;
 UPDATE yt_affiliation_offers SET review_applied_at = now(), review_applied = false WHERE review_decided_at IS NOT NULL AND review_applied_at IS NULL;
+UPDATE affiliation_offers SET applied_at = now(), applied = false WHERE decided_at IS NOT NULL AND applied_at IS NULL;
+UPDATE affiliation_offers SET review_tg_applied_at = now(), review_tg_applied = false WHERE review_tg_decided_at IS NOT NULL AND review_tg_applied_at IS NULL;
+UPDATE affiliation_offers SET review_yt_applied_at = now(), review_yt_applied = false WHERE review_yt_decided_at IS NOT NULL AND review_yt_applied_at IS NULL;
 
 COMMIT;
