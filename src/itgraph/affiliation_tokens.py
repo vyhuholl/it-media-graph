@@ -37,6 +37,7 @@ __all__ = [
     "read_name",
     "shared_token_pairs",
     "title_tokens",
+    "title_words",
     "username_tokens",
 ]
 
@@ -68,6 +69,19 @@ def name_length(name: str) -> int:
     return sum(1 for char in name if _token_char(char))
 
 
+def title_words(title: str) -> tuple[str, ...]:
+    """A title's words as the title rule reads them, in their order.
+
+    The rule's first steps and no more: lowercased, split on whitespace,
+    and each word stripped at its edges of what is not a letter, a digit
+    or a combining mark. No length floor and no possessive, so a short
+    word stays and the apostrophe does. Two titles with the same words in
+    the same order are the same title, punctuation and case apart:
+    ``Fake Notes!`` and ``fake notes``.
+    """
+    return tuple(word for word in map(_edges, title.lower().split()) if word)
+
+
 def title_tokens(title: str, min_length: int) -> set[str]:
     """The words of a title long enough to be tokens.
 
@@ -78,8 +92,8 @@ def title_tokens(title: str, min_length: int) -> set[str]:
     token, and each matches only itself.
     """
     tokens: set[str] = set()
-    for word in title.lower().split():
-        token = _edges(word)
+    for word in title_words(title):
+        token = word
         for ending in _POSSESSIVE:
             if token.endswith(ending) and len(token) > len(ending):
                 token = token[: -len(ending)]

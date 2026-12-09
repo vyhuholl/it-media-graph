@@ -30,6 +30,7 @@ __all__ = [
     "Forward",
     "Reference",
     "extract_references",
+    "extract_text_links",
     "extract_text_references",
     "forward_target",
     "normalize_username",
@@ -287,13 +288,38 @@ def extract_references(payload: dict[str, Any]) -> list[Reference]:
     return references
 
 
+def extract_text_links(text: str) -> list[Reference]:
+    """Every channel a piece of plain text links by a ``t.me`` URL, in
+    order seen.
+
+    The link half of :func:`extract_text_references`, on its own for a
+    reader that must not take a bare ``@name`` for a Telegram channel: in
+    YouTube's text it is a YouTube handle. Both hand what they find to
+    the same :func:`parse_tme_link`.
+
+    Deduplication is the caller's job, as it is for the entity reader.
+    """
+    references: list[Reference] = []
+    for match in _TEXT_LINK.finditer(text):
+        # A link at the end of a sentence takes the full stop with it
+        # under any greedy pattern, and `name.` is not a username, so the
+        # reference would be silently dropped rather than misparsed.
+        # Worth exactly one `rstrip`: on the descriptions this was
+        # measured against it recovers nothing, and the next reader
+        # should not have to re-measure that to find out.
+        reference = parse_tme_link(match.group(0).rstrip(_TRAILING))
+        if reference is not None:
+            references.append(reference)
+    return references
+
+
 def extract_text_references(text: str) -> list[Reference]:
     """Every channel a piece of plain text references, in order seen.
 
     The counterpart to :func:`extract_references`, and the two are not
     interchangeable. That one reads Telegram *entities* — offsets the
     server computed over a message — and is what a caller wants for
-    anything out of ``tg_raw_messages``. This one reads text that carries no
+    anything out of ``tg_raw_messages`. This one reads text that carries no
     entities at all, which is what ``ChannelFull.about`` is: a plain
     string. Applying the entity reader to a description would find
     nothing, every time, and look like an absence of links rather than
@@ -312,17 +338,7 @@ def extract_text_references(text: str) -> list[Reference]:
 
     Deduplication is the caller's job, as it is for the entity reader.
     """
-    references: list[Reference] = []
-    for match in _TEXT_LINK.finditer(text):
-        # A link at the end of a sentence takes the full stop with it
-        # under any greedy pattern, and `name.` is not a username, so the
-        # reference would be silently dropped rather than misparsed.
-        # Worth exactly one `rstrip`: on the descriptions this was
-        # measured against it recovers nothing, and the next reader
-        # should not have to re-measure that to find out.
-        reference = parse_tme_link(match.group(0).rstrip(_TRAILING))
-        if reference is not None:
-            references.append(reference)
+    references = extract_text_links(text)
     for match in _TEXT_MENTION.finditer(text):
         username = normalize_username(match.group(1))
         # A description mentioning `@someone` often names the author's
