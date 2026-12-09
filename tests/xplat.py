@@ -16,9 +16,11 @@ from ytfakes import channel_id, channel_resource, video_id
 
 from itgraph.affiliation.detect import Candidate, Detection
 from itgraph.affiliation.signals import Thresholds, Weights
+from itgraph.db import affiliation_offers as cross
 from itgraph.db.affiliation import (
     record_run,
     remove_unproposed,
+    unified_family_keys,
     upsert_candidates,
 )
 from itgraph.db.models import (
@@ -33,6 +35,7 @@ from itgraph.db.models import (
     YtLang,
     YtLookupKind,
     YtRawVideo,
+    YtRejectReason,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import (
@@ -41,7 +44,8 @@ from itgraph.db.tg_channels import (
     mark_channel,
     upsert_channels,
 )
-from itgraph.db.yt_channels import create_channels, store_payloads
+from itgraph.db.yt_channels import Review, create_channels, store_payloads
+from itgraph.db.yt_channels import mark_channel as mark_youtube
 from itgraph.db.yt_lookups import store_lookups
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
@@ -255,3 +259,138 @@ async def records(database: Database) -> dict[str, tuple[str, str]]:
         return {
             channel: (status, source) for channel, status, source in rows.all()
         }
+
+
+# --- the offers ----------------------------------------------------------
+
+# The message a pair's card went under; the candidate's card under it
+# goes as the next one.
+MESSAGE = 7001
+
+
+async def raising(database: Database) -> list[cross.Raised]:
+    """What the raising raises now."""
+    async with database.session() as session:
+        return list(await cross.raise_offers(session))
+
+
+async def offered(
+    database: Database,
+    pair: tuple[int, str],
+    score: float = 0.9,
+    *,
+    sent: bool = True,
+    **evidence: Any,
+) -> int:
+    """One pair stored as a run leaves it — with the signals ``evidence``
+    measures — and raised, its card sent — or left for the bot to claim
+    where ``sent`` is false. The offer's id."""
+    await store(database, [proposed(pair, score, **evidence)])
+    [only] = await raising(database)
+    if sent:
+        async with database.session() as session:
+            await cross.mark_card_sent(
+                session, only.id, at=NOW, message_id=MESSAGE
+            )
+    return only.id
+
+
+async def offered_row(database: Database, offer_id: int) -> dict[str, Any]:
+    """An offer's row as stored."""
+    async with database.session() as session:
+        rows = await session.execute(
+            text("SELECT * FROM affiliation_offers WHERE id = :id"),
+            {"id": offer_id},
+        )
+        return dict(rows.mappings().one())
+
+
+async def keys(database: Database) -> dict[str, str]:
+    """Each channel in a family with its family's key."""
+    async with database.session() as session:
+        return await unified_family_keys(session)
+
+
+async def reviewed_on(
+    database: Database,
+    offer_id: int,
+    platform: cross.Platform,
+    channel: int | str,
+    status: ChannelStatus = SEED,
+    *,
+    reason: RejectReason | YtRejectReason | None = None,
+) -> None:
+    """«Да» on the pair's card; the candidate's card asked for ``channel``
+    — of ``platform`` — and sent under the pair's; and the channel's review
+    decided on it: a seed of kind media where ``status`` is a seed, a
+    rejection for ``reason`` where it is one."""
+    seed = status is SEED
+    async with database.session() as session:
+        await cross.record_decision(session, offer_id, decision=CONFIRMED)
+        await cross.start_review(
+            session, offer_id, platform=platform, channel_id=channel
+        )
+        await cross.mark_review_sent(
+            session,
+            offer_id,
+            platform=platform,
+            at=NOW,
+            message_id=MESSAGE + 1,
+        )
+        if platform == "tg":
+            await cross.record_telegram_review(
+                session,
+                offer_id,
+                status=status,
+                kind=ChannelKind.MEDIA if seed else None,
+                reason=reason if isinstance(reason, RejectReason) else None,
+            )
+        else:
+            await cross.record_youtube_review(
+                session,
+                offer_id,
+                status=status,
+                kind=YtChannelKind.MEDIA if seed else None,
+                language=YtLang.EN if seed else None,
+                reason=reason if isinstance(reason, YtRejectReason) else None,
+            )
+
+
+async def marked_a_seed(database: Database, channel: str) -> None:
+    """What `itgraph yt mark` writes for a YouTube seed: personal,
+    English, reviewed at that moment."""
+    async with database.session() as session:
+        await mark_youtube(
+            session,
+            channel,
+            Review(status=SEED, kind=YtChannelKind.PERSONAL, lang=YtLang.EN),
+        )
+
+
+async def youtube_review(database: Database, channel: str) -> tuple[Any, ...]:
+    """A YouTube channel's review as stored: status, kind, language, and
+    whether it was reviewed."""
+    async with database.session() as session:
+        row = await session.execute(
+            text(
+                "SELECT status::text, kind::text, lang::text,"
+                " reviewed_at IS NOT NULL FROM yt_channels"
+                " WHERE channel_id = :id"
+            ),
+            {"id": channel},
+        )
+        return tuple(row.one())
+
+
+async def telegram_review(database: Database, tg_id: int) -> tuple[Any, ...]:
+    """A Telegram channel's review as stored: status, kind, and whether it
+    was reviewed."""
+    async with database.session() as session:
+        row = await session.execute(
+            text(
+                "SELECT status::text, kind::text, reviewed_at IS NOT NULL"
+                " FROM tg_channels WHERE tg_id = :id"
+            ),
+            {"id": tg_id},
+        )
+        return tuple(row.one())
