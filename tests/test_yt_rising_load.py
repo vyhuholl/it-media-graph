@@ -18,6 +18,7 @@ from ytfakes import (
 from ytinventory import channels, video
 
 from itgraph.config import settings
+from itgraph.db.affiliation import confirm_affiliation
 from itgraph.db.models import (
     AffiliationDecision,
     CandidateOrigin,
@@ -177,6 +178,30 @@ async def test_two_seeds_of_one_family_are_one_family(
 
     # The featuring added nothing: same family as the description.
     assert ranked.links == []
+
+
+async def test_a_family_across_platforms_is_one_family(
+    database: Database,
+) -> None:
+    """The two families above, confirmed as one by a pair across the
+    platforms: a post of the Telegram seed, a reference and a new
+    featuring of the YouTube one are one family's evidence, and the
+    channel is not rising alone."""
+    await _given_rising_shapes(database)
+    await _seed_reading(database, 1, [], days_ago=8)
+    await _seed_reading(database, 1, [TARGET], days_ago=1)
+    async with database.session() as session:
+        await confirm_affiliation(session, (2001, channel_id(1)))
+
+    rows = await _rows(database)
+    ranked = _rank(rows)
+
+    assert ranked.links == []
+    # Each referrer is keyed by the one family's least key.
+    assert {
+        reference.family
+        for reference in (*rows.links, *rows.references, *rows.featured)
+    } == {"tg:2001"}
 
 
 async def test_an_older_answer_is_asked_again(database: Database) -> None:

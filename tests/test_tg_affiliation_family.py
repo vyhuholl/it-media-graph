@@ -10,7 +10,9 @@ and a withdrawal splitting one only when nothing else holds it together.
 
 import pytest
 from sqlalchemy import text
+from ytfakes import channel_id
 
+from itgraph.db.affiliation import confirm_affiliation as confirm_across
 from itgraph.db.models import DiscoverySource
 from itgraph.db.session import Database
 from itgraph.db.tg_affiliation import family_keys, family_of
@@ -411,3 +413,23 @@ async def test_confirming_a_family_leaves_every_edge_in_place(
 
     assert remaining == 5
     assert intra == 5
+
+
+# --- a chain across the platforms --------------------------------------
+
+
+async def test_a_chain_across_the_platforms_joins_two_channels(
+    database: Database,
+) -> None:
+    """A and B have no pair between them on Telegram, and each is
+    confirmed with the same channel of YouTube: one family, read by the
+    view every reader of a Telegram family has — and no pair of
+    Telegram's own was written."""
+    await seed(database)
+    hub = channel_id(9)
+    async with database.session() as session:
+        await confirm_across(session, (A, hub))
+        await confirm_across(session, (B, hub))
+
+    assert await families(database) == {A: A, B: A, C: C, D: D, E: E}
+    assert await confirmed_pairs(database) == set()

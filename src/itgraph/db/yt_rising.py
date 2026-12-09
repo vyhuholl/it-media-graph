@@ -26,7 +26,8 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from itgraph.db import tg_affiliation, yt_affiliation
+from itgraph.db import tg_affiliation
+from itgraph.db.affiliation import family_of_key, unified_family_keys
 from itgraph.db.models import (
     ChannelStatus,
     YtChannel,
@@ -55,19 +56,22 @@ logger = logging.getLogger(__name__)
 
 
 async def _telegram_evidence(
-    session: AsyncSession, known: Known
+    session: AsyncSession, known: Known, families: Mapping[str, str]
 ) -> tuple[list[LinkReference], set[Name], set[Name]]:
     """Every Telegram seed's own links that name a channel, dated by
-    the post, and the names that could not be named."""
+    the post, and the names that could not be named.
+
+    A link is the posting channel's family's, over both platforms: the
+    stream labels each post with its family on Telegram alone, and the
+    key the ranking counts is read here by the channel that posted.
+    """
     tg_families = await tg_affiliation.family_keys(session)
     links: list[LinkReference] = []
     awaiting: set[Name] = set()
     not_found: set[Name] = set()
     async for post in own_seed_posts(session, tg_families):
         named = name_post(post, known)
-        # The stream has already applied the family rule: a solo channel
-        # is its own family.
-        family = f"tg:{post.family}"
+        family = family_of_key(families, f"tg:{post.channel}")
         for channel in named.named:
             links.append(
                 LinkReference(
@@ -80,7 +84,7 @@ async def _telegram_evidence(
 
 
 async def _video_evidence(
-    session: AsyncSession, known: Known
+    session: AsyncSession, known: Known, families: Mapping[str, str]
 ) -> tuple[list[LinkReference], set[Name], set[Name]]:
     """Every YouTube seed's video reference that names a channel, dated
     by the video's publication, and the names that could not be named.
@@ -92,7 +96,6 @@ async def _video_evidence(
     ranking's evidence. A reference to the seed's own channel is
     dropped, as the queue drops it.
     """
-    yt_families = await yt_affiliation.family_keys(session)
     references: list[LinkReference] = []
     awaiting: set[Name] = set()
     not_found: set[Name] = set()
@@ -108,9 +111,7 @@ async def _video_evidence(
             ),
             known,
         )
-        family = (
-            f"yt:{yt_affiliation.family_of(yt_families, source.channel_id)}"
-        )
+        family = family_of_key(families, f"yt:{source.channel_id}")
         for channel in named.named:
             if channel == source.channel_id:
                 continue
@@ -125,7 +126,7 @@ async def _video_evidence(
 
 
 async def _two_newest_readings(
-    session: AsyncSession, yt_families: Mapping[str, str]
+    session: AsyncSession, families: Mapping[str, str]
 ) -> list[FeaturedReadings]:
     """Every seed not gone's two newest featured readings, with the
     seed's family — the previous one of any age, so an appearance is
@@ -159,7 +160,7 @@ async def _two_newest_readings(
     return [
         FeaturedReadings(
             seed=channel,
-            family=f"yt:{yt_affiliation.family_of(yt_families, channel)}",
+            family=family_of_key(families, f"yt:{channel}"),
             newest_at=entries[-1][1],
             newest=tuple(entries[-1][0]),
             previous=tuple(entries[0][0]) if len(entries) > 1 else None,
@@ -182,17 +183,22 @@ async def load_yt_rising_rows(
     moment = now or datetime.now(UTC)
 
     inventory = frozenset(await session.scalars(select(YtChannel.channel_id)))
-    yt_families = await yt_affiliation.family_keys(session)
+    # Every referrer's family over both platforms, keyed `tg:<id>` and
+    # `yt:<id>`: a Telegram family and a YouTube one confirmed as one
+    # count once, whichever of their members the evidence came from.
+    families = await unified_family_keys(session)
     # The one set of answers both platforms' names resolve through: the
     # lookups are shared, so a name either source asked about costs
     # nothing to the other.
     known = await known_answers(session, moment)
 
-    links, tg_awaiting, tg_not_found = await _telegram_evidence(session, known)
-    references, mention_awaiting, mention_not_found = await _video_evidence(
-        session, known
+    links, tg_awaiting, tg_not_found = await _telegram_evidence(
+        session, known, families
     )
-    featured = await _two_newest_readings(session, yt_families)
+    references, mention_awaiting, mention_not_found = await _video_evidence(
+        session, known, families
+    )
+    featured = await _two_newest_readings(session, families)
     out_of_date = await seeds_without_list(session, now=moment)
 
     logger.debug(

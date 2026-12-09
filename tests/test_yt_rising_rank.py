@@ -189,9 +189,9 @@ def test_one_family_however_many_links() -> None:
     assert ranked.links == []
 
 
-def test_a_family_across_platforms_is_two_families() -> None:
-    """A Telegram family and a YouTube family, however many times the
-    first links, are two."""
+def test_two_families_with_no_confirmed_pair_are_two() -> None:
+    """A Telegram family and a YouTube one that no confirmed pair joins
+    are keyed apart, and are two — however many times the first links."""
     ranked = _rank(
         replace(
             EMPTY,
@@ -204,9 +204,10 @@ def test_a_family_across_platforms_is_two_families() -> None:
     assert channel.families == 2
 
 
-def test_the_same_family_key_never_meets_across_platforms() -> None:
-    """The prefix is what keeps a Telegram family and a YouTube family
-    apart, even at the same key."""
+def test_a_key_is_whole_with_its_platform() -> None:
+    """The platform is part of the key: a Telegram channel and a YouTube
+    one are never keyed alike, so nothing but a confirmed pair makes
+    their families one."""
     ranked = _rank(
         replace(
             EMPTY,

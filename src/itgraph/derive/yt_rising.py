@@ -1,9 +1,9 @@
 """Which YouTube channels are rising, and in what order.
 
 Rising means newly referred to by several families at once: at least
-``min_families`` distinct families — Telegram families for Telegram
-posts, YouTube families for references and appearances, a family of
-one platform and a family of the other counting as two — referred to
+``min_families`` distinct families — a Telegram family for Telegram
+posts, a YouTube family for references and appearances, and one family
+over both platforms wherever a confirmed pair joins them — referred to
 it within the trailing window. Evidence is dated by its content: a
 post's or a video's publication time, an appearance by the reading
 that first lists it. An old video's description naming a channel is
@@ -37,9 +37,11 @@ __all__ = [
     "report",
 ]
 
-# A family's key as both platforms' rankings count it: the platform's
-# own key, prefixed, so a Telegram family and a YouTube family never
-# collide and an unaffiliated channel is its own family.
+# A family's key as the ranking counts it: `tg:<id>` or `yt:<id>` — the
+# family's least over both platforms wherever it has a channel on either,
+# the channel itself where it is in none. So a Telegram family and a
+# YouTube family confirmed as one never count as two, and a Telegram
+# family and a YouTube one never collide.
 FamilyKey = str
 
 
@@ -47,8 +49,9 @@ FamilyKey = str
 class LinkReference:
     """One seed's post or video naming a YouTube channel, and when.
 
-    ``family`` is the referrer's — a Telegram family for a Telegram
-    post, a YouTube family for a video's reference.
+    ``family`` is the referrer's, over both platforms: a Telegram
+    channel's for a Telegram post, a YouTube channel's for a video's
+    reference.
     """
 
     channel: str

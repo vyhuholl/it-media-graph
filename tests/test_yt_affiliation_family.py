@@ -16,8 +16,10 @@ import pytest
 from sqlalchemy import select, text
 from ytfakes import channel_id, channel_resource
 
-from itgraph.db.models import YtChannel
+from itgraph.db.affiliation import confirm_affiliation as confirm_across
+from itgraph.db.models import DiscoverySource, YtChannel
 from itgraph.db.session import Database
+from itgraph.db.tg_channels import DiscoveredChannel, upsert_channels
 from itgraph.db.yt_affiliation import family_keys, family_of, list_candidates
 from itgraph.db.yt_channels import (
     AmbiguousHandleError,
@@ -94,6 +96,31 @@ async def decided_rows(database: Database) -> list[tuple[str, str, str]]:
             )
         )
         return [(a, b, decision) for a, b, decision, _ in rows.all()]
+
+
+# --- a chain across the platforms ---------------------------------------
+
+
+async def test_a_chain_across_the_platforms_joins_two_channels(
+    database: Database,
+) -> None:
+    """A and B have no pair between them on YouTube, and each is
+    confirmed with the same channel of Telegram: one family, read by the
+    view every reader of a YouTube family has — and no pair of
+    YouTube's own was written."""
+    await seed(database)
+    async with database.session() as session:
+        await upsert_channels(
+            session,
+            [DiscoveredChannel(2001, "fake_hub", "Fake Hub", False)],
+            discovered_via=DiscoverySource.OWN_SUBSCRIPTIONS,
+        )
+    async with database.session() as session:
+        await confirm_across(session, (2001, A))
+        await confirm_across(session, (2001, B))
+
+    assert await families(database) == {A: A, B: A, C: C, D: D, E: E}
+    assert await confirmed_pairs(database) == set()
 
 
 # --- the group, and the shape of a family ------------------------------
