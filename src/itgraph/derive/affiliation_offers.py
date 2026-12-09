@@ -2,9 +2,9 @@
 of what the bot decided on their cards.
 
 Each platform's affiliation detection on its documented defaults — what
-`itgraph tg affiliates` and `itgraph yt affiliates` run with no
-parameters — and then the raising: every pair the review list shows and
-no earlier run offered (`db/tg_affiliation_offers.py`,
+`itgraph affiliates --source tg` and `itgraph affiliates --source yt`
+run with no parameters — and then the raising: every pair the review
+list shows and no earlier run offered (`db/tg_affiliation_offers.py`,
 `db/yt_affiliation_offers.py`). `itgraph offer-families` runs it for the
 sources asked, and the `offer-families` job runs it every fifteen
 minutes. A run says counts alone — how many pairs each platform

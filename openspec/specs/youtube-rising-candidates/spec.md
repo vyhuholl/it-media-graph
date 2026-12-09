@@ -61,28 +61,6 @@ The system SHALL take a seed's featuring a channel as evidence only from the mom
 - **WHEN** the link ranking is worked out
 - **THEN** the seed contributes no evidence, and is counted among the seeds whose list is out of date
 
-### Requirement: Families Across Both Platforms
-
-The system SHALL count evidence by distinct families: a Telegram seed's family — the family `tg_channel_families` gives it, or the seed's own channel when it is in none — for evidence from Telegram posts; a YouTube seed's family — the family `yt_channel_families` gives it, or the seed's own channel — for evidence from videos, references and featured readings. A family of one platform and a family of the other are two families, and a family SHALL count once whatever its members did.
-
-#### Scenario: One family, many links
-
-- **GIVEN** two YouTube seeds confirmed as one family, one linking a channel in a video's description and the other featuring it
-- **WHEN** the link ranking is worked out
-- **THEN** the channel is referred to by one family
-
-#### Scenario: A family across platforms is two families
-
-- **GIVEN** a Telegram seed and a YouTube seed with no confirmed affiliation, each linking the same channel
-- **WHEN** the link ranking is worked out
-- **THEN** the channel is referred to by two families
-
-#### Scenario: A family's repeated references count once
-
-- **GIVEN** one Telegram family linking the same channel in five posts, by handle and by video
-- **WHEN** the link ranking is worked out
-- **THEN** that family counts once
-
 ### Requirement: What Is Rising
 
 The system SHALL count as rising a channel absent from the inventory — whatever a record's status would be, gone included, there being no record — that at least `rising_min_families` distinct families referred to within the trailing `rising_window_days`, the same settings Telegram's rising ranking reads. Evidence SHALL be dated by its content: a post's or a video's publication time, an appearance by its reading. A channel the inventory holds SHALL NOT be ranked, whatever its status.
@@ -179,3 +157,32 @@ Log records written while the ranking is worked out SHALL identify channels and 
 - **GIVEN** logging at debug level
 - **WHEN** the ranking is worked out over posts linking handles and videos referencing channels
 - **THEN** no log record contains a handle, a legacy name, a custom URL or a link
+
+### Requirement: One Family Across Both Platforms
+
+The system SHALL count evidence by distinct families: a Telegram seed's family for evidence from Telegram posts, and a YouTube seed's for evidence from videos, references and featured readings — on either side the family the confirmed pairs give it across both platforms, or the channel itself when it is in none. A family SHALL count once whatever its members did, on either platform.
+
+#### Scenario: One family, many links
+
+- **GIVEN** two YouTube seeds confirmed as one family, one linking a channel in a video's description and the other featuring it
+- **WHEN** the link ranking is worked out
+- **THEN** the channel is referred to by one family
+
+#### Scenario: A family across platforms is one family
+
+- **GIVEN** a Telegram seed and a YouTube seed confirmed as one family by a pair across the platforms
+- **AND** each of them linking the same channel
+- **WHEN** the link ranking is worked out
+- **THEN** the channel is referred to by one family
+
+#### Scenario: Two families with no confirmed pair
+
+- **GIVEN** a Telegram seed and a YouTube seed with no confirmed affiliation, each linking the same channel
+- **WHEN** the link ranking is worked out
+- **THEN** the channel is referred to by two families
+
+#### Scenario: A family's repeated references count once
+
+- **GIVEN** one Telegram family linking the same channel in five posts, by handle and by video
+- **WHEN** the link ranking is worked out
+- **THEN** that family counts once

@@ -1802,7 +1802,7 @@ class AffiliationOffer(Base):
         DateTime(timezone=True)
     )
 
-    # The decision pressed, as `itgraph tg family` records it.
+    # The decision pressed, as `itgraph family` records it.
     decision: Mapped[AffiliationDecision | None] = mapped_column(
         _pg_enum(AffiliationDecision, "tg_affiliation_decision")
     )

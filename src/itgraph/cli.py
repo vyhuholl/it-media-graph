@@ -5,10 +5,12 @@ bodies, so `itgraph --help` works on a machine with no `.env` yet.
 """
 
 import asyncio
+import enum
 import logging
 import re
 from collections.abc import Coroutine, Mapping, Sequence
 from contextlib import suppress
+from dataclasses import fields, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -16,9 +18,14 @@ from typing import TYPE_CHECKING, Annotated, Any
 import typer
 
 if TYPE_CHECKING:
+    # Known to typeshed alone: a dataclass's instance, whatever dataclass.
+    from _typeshed import DataclassInstance
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     # Under `TYPE_CHECKING` because importing it for real would pull in
     # `settings`, and `itgraph --help` has to work before there is a
     # `.env` to read.
+    from itgraph.db.affiliation import CandidateRow as CrossCandidateRow
     from itgraph.db.tg_affiliation import CandidateRow
     from itgraph.db.yt_affiliation import CandidateRow as YtCandidateRow
     from itgraph.tg.affiliation.run import DetectionSummary
@@ -29,6 +36,15 @@ if TYPE_CHECKING:
     from itgraph.yt.lookup_pass import LookupSummary
     from itgraph.yt.rising_lookups import RisingLookupsSummary
 
+# At the top, where the other embedding imports stay inside the
+# commands: this module reads no environment, and an option's choices
+# are needed to describe the option.
+from itgraph.affiliation.signals import (
+    DEFAULT_THRESHOLDS as CROSS_DEFAULT_THRESHOLDS,
+)
+from itgraph.affiliation.signals import (
+    DEFAULT_WEIGHTS as CROSS_DEFAULT_WEIGHTS,
+)
 from itgraph.db.models import (
     BackfillState,
     Channel,
@@ -42,10 +58,6 @@ from itgraph.db.models import (
     YtRejectReason,
     YtSearchType,
 )
-
-# At the top, where the other embedding imports stay inside the
-# commands: this module reads no environment, and an option's choices
-# are needed to describe the option.
 from itgraph.embed.search import Source
 from itgraph.tg.affiliation.signals import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
 from itgraph.yt.affiliation.signals import (
@@ -54,6 +66,48 @@ from itgraph.yt.affiliation.signals import (
 from itgraph.yt.affiliation.signals import (
     DEFAULT_WEIGHTS as YT_DEFAULT_WEIGHTS,
 )
+from itgraph.yt_entries import CHANNEL_ID as CHANNEL_ID_SHAPE
+
+
+class AffiliationSource(enum.StrEnum):
+    """What a command over affiliation is asked about: a platform's pairs,
+    the pairs across the platforms, or every one of them.
+
+    Not the search's ``Source``: that says where a search looks, and the
+    two are kept apart so that a value only affiliation's reports read is
+    never one a search can be given.
+    """
+
+    TG = "tg"
+    YT = "yt"
+    CROSS = "cross"
+    ALL = "all"
+
+    @property
+    def telegram(self) -> bool:
+        return self in (AffiliationSource.TG, AffiliationSource.ALL)
+
+    @property
+    def youtube(self) -> bool:
+        return self in (AffiliationSource.YT, AffiliationSource.ALL)
+
+    @property
+    def across(self) -> bool:
+        return self in (AffiliationSource.CROSS, AffiliationSource.ALL)
+
+    @property
+    def reports(self) -> tuple[AffiliationSource, ...]:
+        """The reports asked for: one of them, or all three — never
+        ``ALL`` itself.
+        """
+        if self is AffiliationSource.ALL:
+            return (
+                AffiliationSource.TG,
+                AffiliationSource.YT,
+                AffiliationSource.CROSS,
+            )
+        return (self,)
+
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -72,6 +126,10 @@ def _run(body: Coroutine[Any, Any, None]) -> None:
     from itgraph.db.tg_channels import ChannelLookupError
     from itgraph.db.tg_session_lease import LeaseLostError, SessionBusyError
 
+    # `family` names channels of both platforms, so a channel YouTube's
+    # inventory does not hold fails here like one Telegram's does not.
+    from itgraph.db.yt_channels import YtChannelLookupError
+
     # From `tg.errors`, not `tg.client`: every command runs through this
     # wrapper, and `tg.client` imports Telethon, which announces itself
     # on import. A pass that goes nowhere near Telegram must not print a
@@ -86,6 +144,7 @@ def _run(body: Coroutine[Any, Any, None]) -> None:
         SessionBusyError,
         LeaseLostError,
         WatchStalled,
+        YtChannelLookupError,
     ) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
@@ -1471,16 +1530,15 @@ def apply_reviews() -> None:
     """Apply the decisions taken in the bot.
 
     On possible families first, each platform's: a pair's decision, as
-    `itgraph tg family` and `itgraph yt family` would record it, to a
-    pair that still awaits review and whose offer was not withdrawn; then
-    the review of a candidate on its card. Then the same for the pairs
-    across the platforms, a confirmation of which makes the record of a
-    YouTube channel the inventory does not hold. Then the rising offers',
-    both platforms' each once, oldest first, as `itgraph tg mark` and
-    `itgraph yt mark` would apply them, to a channel still a candidate
-    or a maybe. A pair or a channel decided some other way since keeps
-    that decision. Run by the detection job every 15 minutes. Prints
-    counts only.
+    `itgraph family` would record it, to a pair that still awaits review
+    and whose offer was not withdrawn; then the review of a candidate on
+    its card. Then the same for the pairs across the platforms, a
+    confirmation of which makes the record of a YouTube channel the
+    inventory does not hold. Then the rising offers', both platforms'
+    each once, oldest first, as `itgraph tg mark` and `itgraph yt mark`
+    would apply them, to a channel still a candidate or a maybe. A pair
+    or a channel decided some other way since keeps that decision. Run by
+    the detection job every 15 minutes. Prints counts only.
     """
     from itgraph.db.session import Database
     from itgraph.derive.affiliation_offers import (
@@ -1522,14 +1580,21 @@ def apply_reviews() -> None:
 @app.command("offer-families")
 def offer_families(
     source: Annotated[
-        Source,
-        typer.Option(help="Which platforms to detect and offer the pairs of."),
-    ] = Source.ALL,
+        AffiliationSource,
+        typer.Option(
+            help=(
+                "Which pairs to detect and offer the cards of: Telegram's, "
+                "YouTube's, those across the platforms, or every one."
+            )
+        ),
+    ] = AffiliationSource.ALL,
 ) -> None:
     """Offer the bot every pair that may be a family and awaits review.
 
-    Runs the affiliation detection of the sources asked for — `itgraph tg
-    affiliates` and `itgraph yt affiliates` with no parameters — and raises
+    Runs the affiliation detection of the sources asked for — what
+    `itgraph affiliates --source tg` and `itgraph affiliates --source yt`
+    run with no parameters, and for `--source cross` the detection of the
+    pairs across the platforms — and raises
     for the bot every pair left awaiting review with a seed on a side that
     was never offered, strongest first; the bot sends each as a card, once
     a pair whatever came of it. Makes no request to Telegram and takes no
@@ -1538,6 +1603,7 @@ def offer_families(
     """
     from itgraph.db.session import Database
     from itgraph.derive.affiliation_offers import (
+        run_cross,
         run_telegram,
         run_youtube,
     )
@@ -1550,6 +1616,8 @@ def offer_families(
                 summaries.append(("telegram", await run_telegram(database)))
             if source.youtube:
                 summaries.append(("youtube", await run_youtube(database)))
+            if source.across:
+                summaries.append(("cross", await run_cross(database)))
         finally:
             await database.dispose()
         for platform, summary in summaries:
@@ -1661,6 +1729,15 @@ def _candidate_row(row: CandidateRow) -> str:
     )
 
 
+def _spelled(source: AffiliationSource, ref: int | str) -> str:
+    """A channel as a command line names it: its platform, and ``@`` before
+    a name — an id goes bare, as each platform's own lookup takes it.
+    """
+    if isinstance(ref, int) or CHANNEL_ID_SHAPE.match(ref):
+        return f"{source.value}:{ref}"
+    return f"{source.value}:@{ref}"
+
+
 def _candidate_lines(summary: DetectionSummary) -> list[str]:
     """The review list, with the pairs one handle proposed kept together.
 
@@ -1706,35 +1783,242 @@ def _candidate_lines(summary: DetectionSummary) -> list[str]:
         lines.extend(f"  {_candidate_row(other)}" for other in shown)
         # The confirmation, ready to run: retyping five usernames is
         # where a decision of this shape gets made wrong.
-        lines.append(f"  itgraph tg family {' '.join(group.members)}")
+        lines.append(
+            "  itgraph family "
+            + " ".join(
+                _spelled(AffiliationSource.TG, _channel_ref(member))
+                for member in group.members
+            )
+        )
     return lines
 
 
-@tg_app.command()
+# What each option of `affiliates` reaches: the reports that read it, and
+# the field of a report's parameters it fills. Said once here, and read by
+# the refusal, by the help and by the filling alike.
+_REPORT_OPTIONS: dict[str, dict[AffiliationSource, str]] = {
+    "min_out_edges": {AffiliationSource.TG: "min_out_edges"},
+    "max_share": {AffiliationSource.TG: "max_share_min"},
+    "min_token_length": {
+        AffiliationSource.TG: "min_token_length",
+        AffiliationSource.YT: "min_token_length",
+        AffiliationSource.CROSS: "min_token_length",
+    },
+    "max_token_channels": {
+        AffiliationSource.TG: "max_token_channels",
+        AffiliationSource.YT: "max_token_channels",
+        AffiliationSource.CROSS: "max_token_channels",
+    },
+    "min_token_coverage": {
+        AffiliationSource.TG: "min_token_coverage",
+        AffiliationSource.YT: "min_token_coverage",
+        AffiliationSource.CROSS: "min_token_coverage",
+    },
+    "min_mutual_edges": {AffiliationSource.TG: "min_mutual_edges"},
+    "max_handle_token_channels": {
+        AffiliationSource.TG: "max_handle_token_channels",
+    },
+    "weight_about": {AffiliationSource.TG: "about"},
+    "weight_handle": {AffiliationSource.TG: "handle"},
+    "weight_share": {AffiliationSource.TG: "share"},
+    "weight_token": {
+        AffiliationSource.TG: "token",
+        AffiliationSource.YT: "token",
+        AffiliationSource.CROSS: "token",
+    },
+    "weight_mutual": {AffiliationSource.TG: "mutual"},
+    "max_corroborated_channels": {
+        AffiliationSource.YT: "max_corroborated_channels",
+    },
+    "weight_reference": {AffiliationSource.YT: "reference"},
+    "weight_group": {AffiliationSource.YT: "group"},
+    "edge_kind": {AffiliationSource.TG: "edge_kinds"},
+    "min_link_posts": {AffiliationSource.CROSS: "min_link_posts"},
+    "min_link_days": {AffiliationSource.CROSS: "min_link_days"},
+    "min_link_share": {AffiliationSource.CROSS: "min_link_share"},
+    "min_videos": {AffiliationSource.CROSS: "min_videos"},
+    "weight_description": {AffiliationSource.CROSS: "description"},
+    "weight_same_handle": {AffiliationSource.CROSS: "same_handle"},
+    "weight_title": {AffiliationSource.CROSS: "title"},
+    "weight_links": {AffiliationSource.CROSS: "links"},
+    "weight_videos": {AffiliationSource.CROSS: "videos"},
+}
+
+
+def _report(source: AffiliationSource) -> str:
+    """A report, as a sentence names it."""
+    if source is AffiliationSource.TG:
+        return "the Telegram report"
+    if source is AffiliationSource.YT:
+        return "the YouTube report"
+    return "the report of the pairs across the platforms"
+
+
+def _read_by(readers: Mapping[AffiliationSource, str]) -> str:
+    """The reports that read an option, named in the sources' order."""
+    return " and ".join(
+        _report(one) for one in AffiliationSource if one in readers
+    )
+
+
+def _readers_of(readers: Mapping[AffiliationSource, str]) -> str:
+    """The sources to ask for to have an option read: its reports'."""
+    return " or ".join(
+        one.value for one in AffiliationSource if one in readers
+    )
+
+
+def _report_help(text: str, name: str) -> str:
+    """An option's help, saying which reports alone read it where not all
+    three do.
+    """
+    readers = _REPORT_OPTIONS[name]
+    if not all(report in readers for report in AffiliationSource.ALL.reports):
+        text += f" Read by {_read_by(readers)} alone."
+    return text
+
+
+def _given(value: Any) -> bool:
+    """Whether an option holds what the operator typed: a value option
+    given nothing is ``None``, and a list option nothing was added to is
+    empty.
+    """
+    return value is not None and value != ()
+
+
+def _under[Parameters: DataclassInstance](
+    source: AffiliationSource, defaults: Parameters, given: Mapping[str, Any]
+) -> Parameters:
+    """A platform's defaults under the values given that its report reads."""
+    names = {field.name for field in fields(defaults)}
+    changes: dict[str, Any] = {}
+    for name, readers in _REPORT_OPTIONS.items():
+        field = readers.get(source)
+        if field is not None and field in names and name in given:
+            changes[field] = given[name]
+    return replace(defaults, **changes)
+
+
+def _print_report(
+    coverage: Sequence[str], line: str, rows: Sequence[str]
+) -> None:
+    """One report: what its signals could read, its line, its list."""
+    for text in coverage:
+        typer.echo(text)
+    typer.echo(line)
+    if rows:
+        typer.echo("")
+        for text in rows:
+            typer.echo(text)
+
+
+def _cross_evidence(row: CrossCandidateRow) -> str:
+    """Why a pair across the platforms was proposed, in one column per
+    signal that fired, each with what it measured.
+    """
+    parts = []
+    if row.description_direction is not None:
+        parts.append(f"description:{row.description_direction}")
+    if row.same_handle:
+        parts.append("handle:same")
+    if row.same_title:
+        parts.append("title:same")
+    if row.shared_token is not None:
+        # The name the token sat in, and how much of each name it is.
+        field = f"{row.shared_token_field}:" if row.shared_token_field else ""
+        coverage = (
+            f"{row.shared_token_coverage:.2f}"
+            if row.shared_token_coverage is not None
+            else "-"
+        )
+        parts.append(
+            f"token:{field}{row.shared_token}/{row.shared_token_shared}={coverage}"
+        )
+    if row.link_posts is not None:
+        share = f"{row.link_share:.2f}" if row.link_share is not None else "-"
+        parts.append(
+            f"links:{row.link_posts} posts/{row.link_days} days={share}"
+        )
+    if row.video_count is not None:
+        through = (
+            f", {row.video_chat_count} through a chat"
+            if row.video_chat_count
+            else ""
+        )
+        parts.append(f"videos:{row.video_count}{through}")
+    return "  ".join(parts)
+
+
+def _cross_row(row: CrossCandidateRow) -> list[str]:
+    """One pair across the platforms on one line — the Telegram side, the
+    YouTube one, the why — and under it the statement that would confirm
+    it.
+    """
+    youtube = row.status_yt.value if row.status_yt is not None else "-"
+    line = (
+        f"{row.score:>6.3f}  "
+        f"{_side(row.username_tg, row.title_tg, row.tg_channel_id):<40}"
+        f"{row.status_tg.value:<10} "
+        f"{_yt_side(row.title_yt, row.handle_yt, row.yt_channel_id):<40}"
+        f"{youtube:<10} {_cross_evidence(row)}"
+    )
+    # A channel the inventory does not hold has no handle stored: its id
+    # is how the command line can name it.
+    handle = row.handle_yt if row.handle_yt is not None else row.yt_channel_id
+    telegram = (
+        row.username_tg
+        if row.username_tg is not None
+        else str(row.tg_channel_id)
+    )
+    return [
+        line,
+        "  itgraph family "
+        + _spelled(AffiliationSource.TG, _channel_ref(telegram))
+        + " "
+        + _spelled(AffiliationSource.YT, handle),
+    ]
+
+
+@app.command("affiliates")
 def affiliates(
+    ctx: typer.Context,
+    source: Annotated[
+        AffiliationSource,
+        typer.Option(
+            help=(
+                "Which report to print: a platform's, the pairs' across the "
+                "platforms, or all three."
+            )
+        ),
+    ] = AffiliationSource.ALL,
     min_out_edges: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-out-edges",
-            help="Ignore concentration for channels with fewer out-edges.",
+            help=_report_help(
+                "Ignore concentration for channels with fewer out-edges.",
+                "min_out_edges",
+            ),
         ),
-    ] = DEFAULT_THRESHOLDS.min_out_edges,
+    ] = None,
     max_share: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--max-share",
-            help="Share of one channel's out-edges to one target.",
+            help=_report_help(
+                "Share of one channel's out-edges to one target.", "max_share"
+            ),
         ),
-    ] = DEFAULT_THRESHOLDS.max_share_min,
+    ] = None,
     min_token_length: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-token-length",
-            help="Shortest token, in a username or a title.",
+            help="Shortest token, in a username, a title or a handle.",
         ),
-    ] = DEFAULT_THRESHOLDS.min_token_length,
+    ] = None,
     max_token_channels: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-token-channels",
             help=(
@@ -1742,9 +2026,9 @@ def affiliates(
                 "author."
             ),
         ),
-    ] = DEFAULT_THRESHOLDS.max_token_channels,
+    ] = None,
     min_token_coverage: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--min-token-coverage",
             help=(
@@ -1752,39 +2036,188 @@ def affiliates(
                 "be to propose a pair."
             ),
         ),
-    ] = DEFAULT_THRESHOLDS.min_token_coverage,
+    ] = None,
     min_mutual_edges: Annotated[
-        int,
+        int | None,
         typer.Option(
-            "--min-mutual-edges", help="Edges needed each way to count."
+            "--min-mutual-edges",
+            help=_report_help(
+                "Edges needed each way to count.", "min_mutual_edges"
+            ),
         ),
-    ] = DEFAULT_THRESHOLDS.min_mutual_edges,
+    ] = None,
     max_handle_token_channels: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-handle-token-channels",
-            help="Most channels one signed handle may name.",
+            help=_report_help(
+                "Most channels one signed handle may name.",
+                "max_handle_token_channels",
+            ),
         ),
-    ] = DEFAULT_THRESHOLDS.max_handle_token_channels,
+    ] = None,
     weight_about: Annotated[
-        float, typer.Option("--weight-about", help="Weight of a description.")
-    ] = DEFAULT_WEIGHTS.about,
+        float | None,
+        typer.Option(
+            "--weight-about",
+            help=_report_help("Weight of a description.", "weight_about"),
+        ),
+    ] = None,
     weight_handle: Annotated[
-        float,
-        typer.Option("--weight-handle", help="Weight of a signed handle."),
-    ] = DEFAULT_WEIGHTS.handle,
+        float | None,
+        typer.Option(
+            "--weight-handle",
+            help=_report_help("Weight of a signed handle.", "weight_handle"),
+        ),
+    ] = None,
     weight_share: Annotated[
-        float, typer.Option("--weight-share", help="Weight of concentration.")
-    ] = DEFAULT_WEIGHTS.share,
+        float | None,
+        typer.Option(
+            "--weight-share",
+            help=_report_help("Weight of concentration.", "weight_share"),
+        ),
+    ] = None,
     weight_token: Annotated[
-        float, typer.Option("--weight-token", help="Weight of a token.")
-    ] = DEFAULT_WEIGHTS.token,
+        float | None, typer.Option("--weight-token", help="Weight of a token.")
+    ] = None,
     weight_mutual: Annotated[
-        float, typer.Option("--weight-mutual", help="Weight of mutuality.")
-    ] = DEFAULT_WEIGHTS.mutual,
+        float | None,
+        typer.Option(
+            "--weight-mutual",
+            help=_report_help("Weight of mutuality.", "weight_mutual"),
+        ),
+    ] = None,
+    max_corroborated_channels: Annotated[
+        int | None,
+        typer.Option(
+            "--max-corroborated-channels",
+            help=_report_help(
+                (
+                    "Most channels one corroborated token may be carried by. "
+                    "Bounds the pairs it can propose, not its strength."
+                ),
+                "max_corroborated_channels",
+            ),
+        ),
+    ] = None,
+    weight_reference: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-reference",
+            help=_report_help(
+                "Weight of a description reference.", "weight_reference"
+            ),
+        ),
+    ] = None,
+    weight_group: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-group",
+            help=_report_help(
+                "Weight of a corroborated group.", "weight_group"
+            ),
+        ),
+    ] = None,
     edge_kind: Annotated[
         list[EdgeKind] | None,
-        typer.Option("--edge-kind", help="Count only these edge kinds."),
+        typer.Option(
+            "--edge-kind",
+            help=_report_help("Count only these edge kinds.", "edge_kind"),
+        ),
+    ] = None,
+    min_link_posts: Annotated[
+        int | None,
+        typer.Option(
+            "--min-link-posts",
+            help=_report_help(
+                "A family's own posts that must link one YouTube channel.",
+                "min_link_posts",
+            ),
+        ),
+    ] = None,
+    min_link_days: Annotated[
+        int | None,
+        typer.Option(
+            "--min-link-days",
+            help=_report_help(
+                "Distinct days those posts must fall on.", "min_link_days"
+            ),
+        ),
+    ] = None,
+    min_link_share: Annotated[
+        float | None,
+        typer.Option(
+            "--min-link-share",
+            help=_report_help(
+                (
+                    "Share of the family's links to YouTube that must name "
+                    "the channel."
+                ),
+                "min_link_share",
+            ),
+        ),
+    ] = None,
+    min_videos: Annotated[
+        int | None,
+        typer.Option(
+            "--min-videos",
+            help=_report_help(
+                (
+                    "Stored videos of one channel that must link one "
+                    "Telegram channel."
+                ),
+                "min_videos",
+            ),
+        ),
+    ] = None,
+    weight_description: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-description",
+            help=_report_help(
+                "Weight of a description link, across the platforms.",
+                "weight_description",
+            ),
+        ),
+    ] = None,
+    weight_same_handle: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-same-handle",
+            help=_report_help(
+                "Weight of the same handle on both platforms.",
+                "weight_same_handle",
+            ),
+        ),
+    ] = None,
+    weight_title: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-title",
+            help=_report_help(
+                "Weight of the same title on both platforms.", "weight_title"
+            ),
+        ),
+    ] = None,
+    weight_links: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-links",
+            help=_report_help(
+                "Weight of a family's posts linking the channel.",
+                "weight_links",
+            ),
+        ),
+    ] = None,
+    weight_videos: Annotated[
+        float | None,
+        typer.Option(
+            "--weight-videos",
+            help=_report_help(
+                "Weight of a channel's videos linking the channel.",
+                "weight_videos",
+            ),
+        ),
     ] = None,
     limit: Annotated[
         int | None,
@@ -1805,96 +2238,294 @@ def affiliates(
     """Find channels that may share an author, and rank them for review.
 
     Reads the inventory, the derived edges and the descriptions stored by
-    `itgraph tg metadata`. Makes no network request, so it is free to re-run
-    under different thresholds as often as you like — a re-run refreshes
-    every score and evidence column and never touches a decision you have
-    already made.
+    `itgraph tg metadata` on Telegram, and the inventory and the stored
+    channel payloads on YouTube. Makes no network request and spends no
+    quota, so it is free to re-run under different thresholds as often as
+    you like — a re-run refreshes every score and evidence column and never
+    touches a decision you have already made.
 
     It proposes and never decides: no run of this command writes a family
-    link. Confirm a pair with `itgraph tg family`.
+    link. Confirm a pair with `itgraph family`.
 
-    Five signals, and they rarely agree with each other, so any one of
-    them is enough to propose a pair and the weights mostly decide which
-    list you read first. A shared token is read from the channels'
+    `--source tg` prints Telegram's report, `--source yt` YouTube's,
+    `--source cross` the report of the pairs across the platforms, and
+    `all` every one, Telegram first and the pairs across the platforms
+    last. A parameter every report reads is taken by each when given and
+    by none when not, each then keeping its own documented default; one
+    a single report reads is refused under a source that does not read
+    it.
+
+    On Telegram five signals, and they rarely agree with each other, so any
+    one of them is enough to propose a pair and the weights mostly decide
+    which list you read first. A shared token is read from the channels'
     usernames or from their titles, never one against the other, and
-    proposes a pair when the two names share two tokens or when one is
-    at least `--min-token-coverage` of each name. A channel's own
-    discussion chat carries none.
+    proposes a pair when the two names share two tokens or when one is at
+    least `--min-token-coverage` of each name. A channel's own discussion
+    chat carries none. The pairs one signed handle proposed are printed as
+    a block with the `itgraph family` line that would confirm them: an
+    author's five channels are nine pairs and one decision.
 
-    The pairs one signed handle proposed are printed as a block with the
-    `itgraph tg family` line that would confirm them: an author's five
-    channels are nine pairs and one decision.
+    On YouTube three signals — tokens the titles or the handles share,
+    gated by how much of the two names they are; description references;
+    and token groups a reference between carriers corroborates — and any
+    one of them is enough to propose a pair. The weights order the list you
+    read; they are not calibration. A shared token proposes a pair when the
+    two names share two tokens or when one is at least
+    `--min-token-coverage` of each name. A corroborated group is printed as
+    one block with the `itgraph family` line that would confirm it: an
+    organisation's twenty-eight channels are three hundred and seventy-eight
+    pairs and one decision. A noisy block is one `itgraph family
+    --reject-token` away.
 
-    Only pairs with at least one seed in them are shown; the rest are
-    still computed and stored while a signal proposes them, and
-    `--any-status` shows them. A hidden pair no signal proposes any more
-    is removed by the run that left it out: nothing shown depends on it.
-    Nothing is lost by the default — edges and descriptions exist only
-    for channels the collector walked, and it walks seeds, so three of
-    the other four signals always have a seed on one side anyway.
+    Across the platforms six signals, and any one of them is enough to
+    propose a pair: a description link, either way; the same handle; the
+    same title; a shared token under the platforms' rule, its carriers
+    counted on each platform apart; a Telegram family's own posts linking
+    one YouTube channel, often — `--min-link-posts` posts on
+    `--min-link-days` days and `--min-link-share` of its links; and a
+    channel's stored videos linking one Telegram channel,
+    `--min-videos` of them. Each pair is one row, with the
+    `itgraph family` line that would confirm it.
+
+    Only pairs with at least one seed in them are shown; the rest are still
+    computed and stored while a signal proposes them, and `--any-status`
+    shows them. A hidden pair no signal proposes any more is removed by the
+    run that left it out: nothing shown depends on it. Nothing is lost by
+    the default — edges and descriptions exist only for channels the
+    collector walked, and it walks seeds, so three of Telegram's other four
+    signals always have a seed on one side anyway; and on YouTube a channel
+    accepted later turns a stored pair into a reviewable one without
+    recomputation.
     """
+    from itgraph.affiliation.detect import (
+        InvalidParameterError as CrossInvalidParameterError,
+    )
+    from itgraph.affiliation.run import run_detection as run_cross_detection
     from itgraph.db.session import Database
     from itgraph.tg.affiliation.detect import InvalidParameterError
     from itgraph.tg.affiliation.run import run_detection
-    from itgraph.tg.affiliation.signals import Thresholds, Weights
+    from itgraph.yt.affiliation.detect import (
+        InvalidParameterError as YtInvalidParameterError,
+    )
+    from itgraph.yt.affiliation.run import run_detection as run_yt_detection
 
-    thresholds = Thresholds(
-        min_out_edges=min_out_edges,
-        max_share_min=max_share,
-        min_token_length=min_token_length,
-        max_token_channels=max_token_channels,
-        min_token_coverage=min_token_coverage,
-        min_mutual_edges=min_mutual_edges,
-        max_handle_token_channels=max_handle_token_channels,
-    )
-    weights = Weights(
-        about=weight_about,
-        handle=weight_handle,
-        share=weight_share,
-        token=weight_token,
-        mutual=weight_mutual,
-    )
-    kinds = list(edge_kind) if edge_kind else list(EdgeKind)
+    # The options that were given, by the names they are declared under.
+    given = {
+        name: value for name, value in ctx.params.items() if _given(value)
+    }
+    for name, readers in _REPORT_OPTIONS.items():
+        if name in given and not any(
+            report in readers for report in source.reports
+        ):
+            raise typer.BadParameter(
+                f"--{name.replace('_', '-')} is read by "
+                f"{_read_by(readers)} alone: ask for it with "
+                f"--source {_readers_of(readers)} or all"
+            )
 
     async def run() -> None:
         database = Database()
         try:
-            summary = await run_detection(
-                database,
-                thresholds=thresholds,
-                weights=weights,
-                edge_kinds=kinds,
-                limit=limit,
-                include_decided=show_decided,
-                seeds_only=not any_status,
-            )
+            if source.telegram:
+                summary = await run_detection(
+                    database,
+                    thresholds=_under(
+                        AffiliationSource.TG, DEFAULT_THRESHOLDS, given
+                    ),
+                    weights=_under(
+                        AffiliationSource.TG, DEFAULT_WEIGHTS, given
+                    ),
+                    edge_kinds=list(edge_kind)
+                    if edge_kind
+                    else list(EdgeKind),
+                    limit=limit,
+                    include_decided=show_decided,
+                    seeds_only=not any_status,
+                )
+                _print_report(
+                    summary.coverage_lines(),
+                    summary.line(),
+                    _candidate_lines(summary),
+                )
+            if source.youtube:
+                youtube = await run_yt_detection(
+                    database,
+                    thresholds=_under(
+                        AffiliationSource.YT, YT_DEFAULT_THRESHOLDS, given
+                    ),
+                    weights=_under(
+                        AffiliationSource.YT, YT_DEFAULT_WEIGHTS, given
+                    ),
+                    limit=limit,
+                    include_decided=show_decided,
+                    seeds_only=not any_status,
+                )
+                _print_report(
+                    youtube.coverage_lines(),
+                    youtube.line(),
+                    _yt_candidate_lines(youtube),
+                )
+            if source.across:
+                across = await run_cross_detection(
+                    database,
+                    thresholds=_under(
+                        AffiliationSource.CROSS,
+                        CROSS_DEFAULT_THRESHOLDS,
+                        given,
+                    ),
+                    weights=_under(
+                        AffiliationSource.CROSS, CROSS_DEFAULT_WEIGHTS, given
+                    ),
+                    limit=limit,
+                    include_decided=show_decided,
+                    seeds_only=not any_status,
+                )
+                _print_report(
+                    [
+                        *across.coverage_lines(),
+                        *across.parameter_lines(),
+                    ],
+                    across.line(),
+                    [text for row in across.rows for text in _cross_row(row)],
+                )
         finally:
             await database.dispose()
 
-        for line in summary.coverage_lines():
-            typer.echo(line)
-        typer.echo(summary.line())
-        if not summary.rows:
-            return
-        typer.echo("")
-        for line in _candidate_lines(summary):
-            typer.echo(line)
-
     try:
         _run(run())
-    except InvalidParameterError as exc:
+    except (
+        InvalidParameterError,
+        YtInvalidParameterError,
+        CrossInvalidParameterError,
+    ) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
 
-@tg_app.command()
+async def _named(
+    session: AsyncSession, name: str
+) -> tuple[AffiliationSource, int | str]:
+    """The platform a statement's name is of, and the name as that
+    platform's own functions take it.
+
+    A prefixed name is its platform's, and an all-digit word is a
+    Telegram id: the functions look it up when the statement is made, and
+    fail with the platform's own message where nothing carries it. Any
+    other word goes through both platforms' own lookups, each as it
+    always took it, to learn which holds it: found on one, it is that
+    channel's; found on both, the statement is refused until the name is
+    spelled with its platform; found on neither, it is no channel. A
+    channel's own ambiguity — two rows on one platform — keeps that
+    platform's error.
+    """
+    from itgraph.db import tg_channels, yt_channels
+
+    prefix, _, rest = name.partition(":")
+    if prefix == "tg":
+        return AffiliationSource.TG, _channel_ref(rest)
+    if prefix == "yt":
+        return AffiliationSource.YT, rest.removeprefix("@")
+
+    word = name.removeprefix("@")
+    if word.lstrip("-").isdigit():
+        # A Telegram id, never looked for as a YouTube handle.
+        return AffiliationSource.TG, int(word)
+    telegram: Channel | None = None
+    youtube: YtChannel | None = None
+    with suppress(tg_channels.ChannelNotFoundError):
+        telegram = await tg_channels.find_channel(session, word)
+    with suppress(yt_channels.YtChannelNotFoundError):
+        youtube = await yt_channels.find_channel(session, word)
+    if telegram is not None and youtube is not None:
+        raise ValueError(
+            f"@{word} is carried by a Telegram channel and a YouTube one: "
+            f"name it tg:@{word} or yt:@{word}"
+        )
+    if telegram is not None:
+        return AffiliationSource.TG, word
+    if youtube is not None:
+        return AffiliationSource.YT, word
+    raise ValueError(f"no channel @{word} in either inventory")
+
+
+async def _across(
+    session: AsyncSession,
+    telegram: list[int | str],
+    youtube: list[str],
+    *,
+    reject: bool,
+    withdraw: bool,
+    note: str | None,
+) -> None:
+    """A statement naming channels of both platforms, made in the caller's
+    transaction.
+
+    Every pair among the channels named is recorded, each in the table of
+    its platforms: two of one platform as that platform's own command
+    records them, a Telegram channel with a YouTube one as a pair across
+    the platforms. A rejection and a withdrawal take one of each. The
+    channels are looked up by their ids first — a pair across the
+    platforms is kept by them — so one no inventory holds fails before
+    anything is written.
+    """
+    from itgraph.db import affiliation, tg_channels, yt_channels
+    from itgraph.db.affiliation import family_of_key, unified_family_keys
+
+    telegram_ids = [
+        (await tg_channels.find_channel(session, ref)).tg_id
+        for ref in telegram
+    ]
+    youtube_ids = [
+        (await yt_channels.find_channel(session, ref)).channel_id
+        for ref in youtube
+    ]
+    pairs = [(tg_id, yt_id) for tg_id in telegram_ids for yt_id in youtube_ids]
+    if reject or withdraw:
+        [pair] = pairs
+        if withdraw:
+            await affiliation.withdraw_affiliation(session, pair)
+            said = "decision withdrawn"
+        else:
+            await affiliation.reject_affiliation(session, pair, note=note)
+            said = "not affiliated"
+        typer.echo(f"tg:{pair[0]} and yt:{pair[1]}: {said}")
+        return
+    recorded = 0
+    if len(telegram) > 1:
+        group = await tg_channels.confirm_affiliation(
+            session, telegram, note=note
+        )
+        recorded += group.pairs
+    if len(youtube) > 1:
+        joined = await yt_channels.confirm_affiliation(
+            session, youtube, note=note
+        )
+        recorded += joined.pairs
+    for pair in pairs:
+        await affiliation.confirm_affiliation(session, pair, note=note)
+    # What the statement made, over both platforms: said as a merge is, so
+    # that joining two families by it is never silent.
+    keys = await unified_family_keys(session)
+    family = family_of_key(keys, f"tg:{telegram_ids[0]}")
+    channels = sum(1 for key in keys.values() if key == family)
+    typer.echo(
+        f"{recorded + len(pairs)} pairs recorded; "
+        f"family of {channels} channels"
+    )
+
+
+@app.command("family")
 def family(
     channel_refs: Annotated[
-        # Optional because `--reject-all` names no channel: it answers
-        # the whole review list in one statement.
+        # Optional because `--reject-token` and `--reject-all` name no
+        # channel: a bulk rejection is a statement about pairs, and the
+        # token — or the whole review list — identifies them.
         list[str] | None,
         typer.Argument(
             metavar="CHANNEL...",
-            help="The channels, by Telegram id or @username.",
+            help=(
+                "The channels: tg:@name, yt:@handle, an id, or a name one "
+                "inventory alone carries."
+            ),
         ),
     ] = None,
     reject: Annotated[
@@ -1906,11 +2537,23 @@ def family(
         typer.Option(
             "--reject-all",
             help=(
-                "Reject every pending pair the review list shows — a "
-                "seed on at least one side — after a typed confirmation."
+                "Reject every pending pair the review list shows, on "
+                "Telegram, on YouTube and across the platforms alike, "
+                "after one typed confirmation."
             ),
         ),
     ] = False,
+    reject_token: Annotated[
+        str | None,
+        typer.Option(
+            "--reject-token",
+            metavar="TOKEN",
+            help=(
+                "Reject every pending pair this corroborated token "
+                "proposed on YouTube, with a note naming it."
+            ),
+        ),
+    ] = None,
     withdraw: Annotated[
         bool,
         typer.Option(
@@ -1926,9 +2569,10 @@ def family(
 ) -> None:
     """Record that channels share an author — or that two do not.
 
-    This is the only command that records a family. `itgraph tg affiliates`
-    proposes pairs and ranks them; nothing it finds becomes a fact until
-    it is confirmed here.
+    This is the only command that records a family, on Telegram, on
+    YouTube and across the two alike. `itgraph affiliates` proposes pairs
+    and ranks them; nothing it finds becomes a fact until it is confirmed
+    here.
 
     A family is a set with no main channel. Name two channels or twenty —
     the statement is the same, and every pair among them is recorded. The
@@ -1936,42 +2580,53 @@ def family(
     happened to find: confirming a pair that bridges two families merges
     them, which is what saying "these share an author" means.
 
+    A channel is named with its platform — `tg:@name`, `yt:@handle`, or
+    an id — or by a name that one inventory alone carries; a name both
+    inventories hold is refused until it is spelled with its platform. A
+    statement may name channels of both: every pair among them is
+    recorded, a Telegram channel with a YouTube one as a pair across the
+    platforms, which joins the two families.
+
     A rejection takes exactly two channels — it is a statement about a
     pair — and it is stored so that pair stops being proposed at every
-    subsequent run. `--reject-all` is that statement made about every
-    pair the review list shows, for clearing a run whose noise outweighs
-    its findings: it names no channel, asks for the word `yes`, and
-    leaves hidden pairs and past decisions alone. `--withdraw` undoes
-    either decision, one pair at a time; a withdrawn pair splits its
-    family only if nothing else was connecting the two sides.
+    subsequent run. `--reject-token` declines every still-pending pair
+    one corroborated token proposed on YouTube: a noisy block costs one
+    review instead of one per pair, and a channel that later starts
+    carrying the token asks its questions anew. `--reject-all` is that
+    statement made about every pair the review list shows — on Telegram,
+    on YouTube and across the platforms alike, whatever proposed it — for
+    clearing a run whose noise outweighs its findings: it names no
+    channel, asks for the word `yes` once, and leaves hidden pairs and
+    past decisions alone. `--withdraw` undoes any of these, one pair at a
+    time; a withdrawn pair splits its family only if nothing else was
+    connecting the two sides.
 
     Channels no signal ever paired can be confirmed directly — you may
     simply know. Those pairs are recorded as having come from you rather
     than from a signal.
     """
+    from itgraph.db import affiliation, tg_channels, yt_channels
     from itgraph.db.session import Database
-    from itgraph.db.tg_channels import (
-        confirm_affiliation,
-        count_shown_pending,
-        reject_affiliation,
-        withdraw_affiliation,
-    )
-    from itgraph.db.tg_channels import (
-        reject_all as reject_all_pairs,
-    )
+    from itgraph.db.yt_channels import reject_token as reject_token_pairs
 
-    refs = [_channel_ref(ref) for ref in channel_refs or []]
-
-    if sum((reject, reject_all, withdraw)) > 1:
+    # The shape of the statement is checked before any session opens.
+    names = list(channel_refs or [])
+    if sum((reject, reject_all, withdraw, reject_token is not None)) > 1:
         raise typer.BadParameter(
-            "give at most one of --reject, --reject-all, --withdraw"
+            "give at most one of --reject, --reject-all, --reject-token, "
+            "--withdraw"
         )
-    if reject_all:
-        if refs:
-            raise typer.BadParameter("--reject-all takes no channels")
-    elif len(refs) < 2:
+    if reject_token is not None or reject_all:
+        if names:
+            flag = (
+                "--reject-token"
+                if reject_token is not None
+                else "--reject-all"
+            )
+            raise typer.BadParameter(f"{flag} takes no channels")
+    elif len(names) < 2:
         raise typer.BadParameter("name at least two channels")
-    if (reject or withdraw) and len(refs) != 2:
+    if (reject or withdraw) and len(names) != 2:
         # Rejecting or withdrawing says something about one pair. A group
         # form would have to invent which pairs it meant.
         raise typer.BadParameter(
@@ -1983,19 +2638,25 @@ def family(
         try:
             async with database.session() as session:
                 if reject_all:
-                    count = await count_shown_pending(session)
-                    if not count:
+                    on_telegram = await tg_channels.count_shown_pending(
+                        session
+                    )
+                    on_youtube = await yt_channels.count_shown_pending(session)
+                    across = await affiliation.count_shown_pending(session)
+                    if not on_telegram and not on_youtube and not across:
                         typer.echo("nothing awaits review")
                         return
                     typer.echo(
-                        f"{count} pairs await review. Rejecting records "
-                        "them all as not affiliated; undoing it afterwards "
-                        "is one pair at a time."
+                        f"Telegram: {on_telegram} pairs await review; "
+                        f"YouTube: {on_youtube}; across the platforms: "
+                        f"{across}. Rejecting records them all as not "
+                        "affiliated; undoing it afterwards is one pair at a "
+                        "time."
                     )
                     # The exact word, not a y/n default: this is one
-                    # statement retiring a whole list, so consent is
-                    # spelled out. EOF — a non-interactive context —
-                    # declines like anything else that is not `yes`.
+                    # statement retiring three lists, so consent is spelled
+                    # out. EOF — a non-interactive context — declines like
+                    # anything else that is not `yes`.
                     try:
                         answer = input("Type yes to continue: ")
                     except EOFError:
@@ -2003,23 +2664,83 @@ def family(
                     if answer != "yes":
                         typer.echo("nothing written")
                         raise typer.Exit(1)
-                    rejected = await reject_all_pairs(session, note=note)
-                    typer.echo(f"{rejected} pairs rejected")
-                elif withdraw:
-                    pair = await withdraw_affiliation(session, *refs)
-                    typer.echo(f"{pair[0]} and {pair[1]}: decision withdrawn")
-                elif reject:
-                    pair = await reject_affiliation(session, *refs, note=note)
-                    typer.echo(f"{pair[0]} and {pair[1]}: not affiliated")
-                else:
-                    group = await confirm_affiliation(session, refs, note=note)
-                    # The family can be larger than what was named, when a
-                    # pair bridged two of them. Saying so is what keeps a
-                    # merge from being silent.
+                    # One session, so the one statement has one outcome: a
+                    # refusal on a later list takes the earlier ones back.
+                    rejected = await tg_channels.reject_all(session, note=note)
+                    typer.echo(f"{rejected} Telegram pairs rejected")
+                    rejected = await yt_channels.reject_all(session, note=note)
+                    typer.echo(f"{rejected} YouTube pairs rejected")
+                    rejected = await affiliation.reject_all(session, note=note)
                     typer.echo(
-                        f"{group.pairs} pairs recorded; "
-                        f"family of {group.channels} channels"
+                        f"{rejected} pairs across the platforms rejected"
                     )
+                elif reject_token is not None:
+                    count = await reject_token_pairs(
+                        session, reject_token, note=note
+                    )
+                    typer.echo(
+                        f"{count} pairs rejected over token '{reject_token}'"
+                    )
+                else:
+                    # Every name is placed on its platform, and a channel of
+                    # both is looked up, before anything is written.
+                    named = [await _named(session, name) for name in names]
+                    telegram = [
+                        ref
+                        for platform, ref in named
+                        if platform is AffiliationSource.TG
+                    ]
+                    # A YouTube name is always text: a handle or an id.
+                    youtube = [
+                        str(ref)
+                        for platform, ref in named
+                        if platform is AffiliationSource.YT
+                    ]
+                    if telegram and youtube:
+                        await _across(
+                            session,
+                            telegram,
+                            youtube,
+                            reject=reject,
+                            withdraw=withdraw,
+                            note=note,
+                        )
+                    else:
+                        source, refs, platform = (
+                            (AffiliationSource.TG, telegram, tg_channels)
+                            if telegram
+                            else (AffiliationSource.YT, youtube, yt_channels)
+                        )
+                        # The platform's functions return the pair as ids; the
+                        # line says which platform's ids they are.
+                        prefix = f"{source.value}:"
+                        if withdraw:
+                            pair = await platform.withdraw_affiliation(
+                                session, *refs
+                            )
+                            typer.echo(
+                                f"{prefix}{pair[0]} and {prefix}{pair[1]}: "
+                                "decision withdrawn"
+                            )
+                        elif reject:
+                            pair = await platform.reject_affiliation(
+                                session, *refs, note=note
+                            )
+                            typer.echo(
+                                f"{prefix}{pair[0]} and {prefix}{pair[1]}: "
+                                "not affiliated"
+                            )
+                        else:
+                            group = await platform.confirm_affiliation(
+                                session, refs, note=note
+                            )
+                            # The family can be larger than what was named,
+                            # when a pair bridged two of them. Saying so is
+                            # what keeps a merge from being silent.
+                            typer.echo(
+                                f"{group.pairs} pairs recorded; "
+                                f"family of {group.channels} channels"
+                            )
         finally:
             await database.dispose()
 
@@ -4252,10 +4973,10 @@ def yt_channels(
 
 # --- YouTube affiliation ------------------------------------------------
 #
-# `affiliates`'s mirror, over the YouTube signals: the review list is
-# printed the same way — both sides, their statuses, the per-signal
-# evidence — with corroborated groups as blocks carrying the ready
-# `itgraph yt family` line. A family of twenty-eight channels is three
+# The YouTube half of `affiliates`'s review list, over the YouTube signals:
+# printed the way Telegram's is — both sides, their statuses, the
+# per-signal evidence — with corroborated groups as blocks carrying the
+# ready `itgraph family` line. A family of twenty-eight channels is three
 # hundred and seventy-eight pairs and one decision.
 
 
@@ -4313,7 +5034,11 @@ def _yt_confirm_line(members: Sequence[str]) -> list[str]:
     terminal an operator reads it on. The backslashes keep the wrapped
     command one command, so it is pastable as it stands.
     """
-    words = ["itgraph", "yt", "family", *members]
+    words = [
+        "itgraph",
+        "family",
+        *(_spelled(AffiliationSource.YT, member) for member in members),
+    ]
     wrapped: list[list[str]] = [[]]
     for word in words:
         line = wrapped[-1]
@@ -4374,328 +5099,6 @@ def _yt_candidate_lines(summary: YtDetectionSummary) -> list[str]:
         lines.extend(f"  {_yt_candidate_row(other)}" for other in shown)
         lines.extend(_yt_confirm_line(group.members))
     return lines
-
-
-@yt_app.command("affiliates")
-def yt_affiliates(
-    min_token_length: Annotated[
-        int,
-        typer.Option(
-            "--min-token-length",
-            help="Shortest token, in a title or a handle, of any script.",
-        ),
-    ] = YT_DEFAULT_THRESHOLDS.min_token_length,
-    max_token_channels: Annotated[
-        int,
-        typer.Option(
-            "--max-token-channels",
-            help=(
-                "A token on more channels than this is a subject, "
-                "not an owner."
-            ),
-        ),
-    ] = YT_DEFAULT_THRESHOLDS.max_token_channels,
-    min_token_coverage: Annotated[
-        float,
-        typer.Option(
-            "--min-token-coverage",
-            help=(
-                "How much of each of the two names one shared token must "
-                "be to propose a pair."
-            ),
-        ),
-    ] = YT_DEFAULT_THRESHOLDS.min_token_coverage,
-    max_corroborated_channels: Annotated[
-        int,
-        typer.Option(
-            "--max-corroborated-channels",
-            help=(
-                "Most channels one corroborated token may be carried by. "
-                "Bounds the pairs it can propose, not its strength."
-            ),
-        ),
-    ] = YT_DEFAULT_THRESHOLDS.max_corroborated_channels,
-    weight_reference: Annotated[
-        float,
-        typer.Option(
-            "--weight-reference", help="Weight of a description reference."
-        ),
-    ] = YT_DEFAULT_WEIGHTS.reference,
-    weight_group: Annotated[
-        float,
-        typer.Option("--weight-group", help="Weight of a corroborated group."),
-    ] = YT_DEFAULT_WEIGHTS.group,
-    weight_token: Annotated[
-        float,
-        typer.Option("--weight-token", help="Weight of a shared title token."),
-    ] = YT_DEFAULT_WEIGHTS.token,
-    limit: Annotated[
-        int | None,
-        typer.Option("--limit", min=1, help="Show at most this many pairs."),
-    ] = None,
-    show_decided: Annotated[
-        bool,
-        typer.Option("--all", help="Include pairs already decided."),
-    ] = False,
-    any_status: Annotated[
-        bool,
-        typer.Option(
-            "--any-status",
-            help="Also show pairs in which neither channel is a seed.",
-        ),
-    ] = False,
-) -> None:
-    """Find YouTube channels that may share an owner, and rank them.
-
-    Reads the inventory and the stored channel payloads; makes no
-    request to YouTube and spends no quota, so it is free to re-run
-    under different thresholds as often as you like — a re-run refreshes
-    every score and evidence column and never touches a decision you
-    have already made.
-
-    Three signals — tokens the titles or the handles share, gated by how
-    much of the two names they are; description references; and token
-    groups a reference between carriers corroborates — and any one of
-    them is enough to propose a pair. The weights order the list you
-    read; they are not calibration. A shared token proposes a pair when
-    the two names share two tokens or when one is at least
-    `--min-token-coverage` of each name.
-
-    A corroborated group is printed as one block with the
-    `itgraph yt family` line that would confirm it: an organisation's
-    twenty-eight channels are three hundred and seventy-eight pairs and
-    one decision. A noisy block is one `--reject-token` away.
-
-    Only pairs with at least one seed in them are shown; the rest are
-    still computed and stored while a signal proposes them, and
-    `--any-status` shows them. A hidden pair no signal proposes any more
-    is removed by the run that left it out: nothing shown depends on it.
-    Nothing is lost by the default — a channel accepted later turns a
-    stored pair into a reviewable one without recomputation.
-
-    It proposes and never decides: no run of this command writes a
-    family link. Confirm a pair with `itgraph yt family`.
-    """
-    from itgraph.db.session import Database
-    from itgraph.yt.affiliation.detect import InvalidParameterError
-    from itgraph.yt.affiliation.run import run_detection
-    from itgraph.yt.affiliation.signals import Thresholds, Weights
-
-    thresholds = Thresholds(
-        min_token_length=min_token_length,
-        max_token_channels=max_token_channels,
-        min_token_coverage=min_token_coverage,
-        max_corroborated_channels=max_corroborated_channels,
-    )
-    weights = Weights(
-        reference=weight_reference,
-        group=weight_group,
-        token=weight_token,
-    )
-
-    async def run() -> None:
-        database = Database()
-        try:
-            summary = await run_detection(
-                database,
-                thresholds=thresholds,
-                weights=weights,
-                limit=limit,
-                include_decided=show_decided,
-                seeds_only=not any_status,
-            )
-        finally:
-            await database.dispose()
-
-        for line in summary.coverage_lines():
-            typer.echo(line)
-        typer.echo(summary.line())
-        if not summary.rows:
-            return
-        typer.echo("")
-        for line in _yt_candidate_lines(summary):
-            typer.echo(line)
-
-    try:
-        _run_yt(run())
-    except InvalidParameterError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-
-
-@yt_app.command("family")
-def yt_family(
-    channel_refs: Annotated[
-        # Optional because `--reject-token` and `--reject-all` name no
-        # channel: a bulk rejection is a statement about pairs, and the
-        # token — or the whole review list — identifies them.
-        list[str] | None,
-        typer.Argument(
-            metavar="CHANNEL...",
-            help="The channels, by UC… id or @handle.",
-        ),
-    ] = None,
-    reject: Annotated[
-        bool,
-        typer.Option("--reject", help="Record that they are not affiliated."),
-    ] = False,
-    reject_all: Annotated[
-        bool,
-        typer.Option(
-            "--reject-all",
-            help=(
-                "Reject every pending pair the review list shows — a "
-                "seed on at least one side — after a typed confirmation."
-            ),
-        ),
-    ] = False,
-    reject_token: Annotated[
-        str | None,
-        typer.Option(
-            "--reject-token",
-            metavar="TOKEN",
-            help=(
-                "Reject every pending pair this corroborated token "
-                "proposed, with a note naming it."
-            ),
-        ),
-    ] = None,
-    withdraw: Annotated[
-        bool,
-        typer.Option(
-            "--withdraw", help="Undo a decision and reopen the pair."
-        ),
-    ] = False,
-    note: Annotated[
-        str | None,
-        typer.Option(
-            "--note", help="Free-text note stored with the decision."
-        ),
-    ] = None,
-) -> None:
-    """Record that YouTube channels share an owner — or that two do not.
-
-    The only command that records a YouTube family. `itgraph yt
-    affiliates` proposes pairs and ranks them; nothing it finds becomes
-    a fact until it is confirmed here.
-
-    A family is a set with no main channel. Name two channels or
-    twenty-eight — the statement is the same, and every pair among them
-    is recorded. The order does not matter, and neither does which pairs
-    detection happened to find: confirming a pair that bridges two
-    families merges them, which is what saying "these share an owner"
-    means.
-
-    A rejection takes exactly two channels — it is a statement about a
-    pair — and it is stored so that pair stops being proposed at every
-    subsequent run. `--reject-token` declines every still-pending pair
-    one corroborated token proposed: a noisy block costs one review
-    instead of one per pair, and a channel that later starts carrying
-    the token asks its questions anew. `--reject-all` is that statement
-    made about every pair the review list shows, whatever token
-    proposed it, for clearing a run whose noise outweighs its findings:
-    it names no channel, asks for the word `yes`, and leaves hidden
-    pairs and past decisions alone. `--withdraw` undoes any of these,
-    one pair at a time; a withdrawn pair splits its family only if
-    nothing else was connecting the two sides.
-
-    Channels no signal ever paired can be confirmed directly — you may
-    simply know. Those pairs are recorded as having come from you rather
-    than from a signal.
-    """
-    from itgraph.db.session import Database
-    from itgraph.db.yt_channels import (
-        confirm_affiliation,
-        count_shown_pending,
-        reject_affiliation,
-        withdraw_affiliation,
-    )
-    from itgraph.db.yt_channels import (
-        reject_all as reject_all_pairs,
-    )
-    from itgraph.db.yt_channels import (
-        reject_token as reject_token_pairs,
-    )
-
-    refs = channel_refs or []
-    if sum((reject, reject_all, withdraw, reject_token is not None)) > 1:
-        raise typer.BadParameter(
-            "give at most one of --reject, --reject-all, --reject-token, "
-            "--withdraw"
-        )
-    if reject_token is not None or reject_all:
-        if refs:
-            flag = (
-                "--reject-token"
-                if reject_token is not None
-                else "--reject-all"
-            )
-            raise typer.BadParameter(f"{flag} takes no channels")
-    elif len(refs) < 2:
-        raise typer.BadParameter("name at least two channels")
-    if (reject or withdraw) and len(refs) != 2:
-        # Rejecting or withdrawing says something about one pair. A group
-        # form would have to invent which pairs it meant.
-        raise typer.BadParameter(
-            "--reject and --withdraw take exactly two channels"
-        )
-
-    async def run() -> None:
-        database = Database()
-        try:
-            async with database.session() as session:
-                if reject_all:
-                    count = await count_shown_pending(session)
-                    if not count:
-                        typer.echo("nothing awaits review")
-                        return
-                    typer.echo(
-                        f"{count} pairs await review. Rejecting records "
-                        "them all as not affiliated; undoing it afterwards "
-                        "is one pair at a time."
-                    )
-                    # The exact word, not a y/n default: this is one
-                    # statement retiring a whole list, so consent is
-                    # spelled out. EOF — a non-interactive context —
-                    # declines like anything else that is not `yes`.
-                    try:
-                        answer = input("Type yes to continue: ")
-                    except EOFError:
-                        answer = ""
-                    if answer != "yes":
-                        typer.echo("nothing written")
-                        raise typer.Exit(1)
-                    rejected = await reject_all_pairs(session, note=note)
-                    typer.echo(f"{rejected} pairs rejected")
-                elif reject_token is not None:
-                    count = await reject_token_pairs(
-                        session, reject_token, note=note
-                    )
-                    typer.echo(
-                        f"{count} pairs rejected over token '{reject_token}'"
-                    )
-                elif withdraw:
-                    pair = await withdraw_affiliation(session, *refs)
-                    typer.echo(f"{pair[0]} and {pair[1]}: decision withdrawn")
-                elif reject:
-                    pair = await reject_affiliation(session, *refs, note=note)
-                    typer.echo(f"{pair[0]} and {pair[1]}: not affiliated")
-                else:
-                    group = await confirm_affiliation(session, refs, note=note)
-                    # The family can be larger than what was named, when a
-                    # pair bridged two of them. Saying so is what keeps a
-                    # merge from being silent.
-                    typer.echo(
-                        f"{group.pairs} pairs recorded; "
-                        f"family of {group.channels} channels"
-                    )
-        finally:
-            await database.dispose()
-
-    try:
-        _run_yt(run())
-    except ValueError as exc:
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(1) from exc
 
 
 @app.command()

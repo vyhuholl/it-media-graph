@@ -1512,6 +1512,96 @@ family_closed "$work/families.txt"
 ok 'the two cards whose pair became one family are closed by an edit that says so and takes their buttons, and nothing else is asked of the chat'
 psql_in "$namespace" "DELETE FROM tg_channels WHERE tg_id BETWEEN 9900000011 AND 9900000014" >/dev/null
 
+# --- a pair across the platforms offered to the bot -----------------------------------
+
+say 'a pair across the platforms is offered to the bot, «Да» on its card sends the review of a YouTube channel the inventory does not hold, and a pass makes its record'
+# A Telegram seed of the suite's own whose stored description links a YouTube channel by its
+# handle, and a stored lookup naming that handle: a channel the inventory holds no record of,
+# as such a link often is. The job raises the pair and says so in a line of counts, and the
+# bot sends it as one card into the Telegram topic. «Да» sends at once, under it, the card
+# that reviews the channel, where «Может быть» is pressed; `apply-reviews`, run by hand,
+# makes the channel's record, confirms the pair — one family over the two platforms — and
+# lands the review.
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO tg_channels (tg_id, username, title, discovered_via, status, kind, resolved_at) VALUES
+	  (9900000015, 'fake_e2e_kern_video', 'Kernel Video', 'manual', 'seed', 'personal', now());
+	INSERT INTO tg_raw_channels (channel_id, payload) VALUES
+	  (9900000015, '{\"full_chat\": {\"about\": \"Our podcast: https://www.youtube.com/@fake_e2e_kern_podcast\"}}');
+	INSERT INTO yt_raw_lookups (kind, value, channel_id, fetched_at) VALUES
+	  ('handle', 'fake_e2e_kern_podcast', 'UCfakeE2EPodcast00000000', now())" >/dev/null
+kubectl -n "$namespace" create job e2e-cross-family --from=cronjob/itgraph-offer-families >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-cross-family --timeout=180s >/dev/null || fail 'the job that offers possible families failed'
+# The scheduled run may have raised the pair first: how many it raised is not what is read here.
+said="$(kubectl -n "$namespace" logs "job/e2e-cross-family" | sed -n 's/^cross: //p')"
+kubectl -n "$namespace" delete job e2e-cross-family >/dev/null
+case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
+ok 'the job run by hand raises the pair across the platforms, and says so in a line of counts'
+cross_card_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 1 ]; }
+until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' cross_card_in_topic
+read -r family_cross family_cross_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
+	WHERE tg_channel_id = 9900000015 AND yt_channel_id = 'UCfakeE2EPodcast00000000' AND delivered_at IS NOT NULL")"
+[ -n "${family_cross_message:-}" ] || fail 'no offer of the pair across the platforms has its card sent'
+
+# What the two cards say, as `bot/family.py` spells them.
+family_cross_card='🌳 Возможно, семья: <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a> и <a href="https://www.youtube.com/channel/UCfakeE2EPodcast00000000">UCfakeE2EPodcast00000000</a>
+
+Склеит: @fake_e2e_kern_video и UCfakeE2EPodcast00000000 — пока по одному.
+
+В описании @fake_e2e_kern_video есть ссылка на YouTube-канал.'
+family_cross_review='🌱 Канал из новой семьи
+<a href="https://www.youtube.com/channel/UCfakeE2EPodcast00000000">UCfakeE2EPodcast00000000</a>
+Теперь в одной семье с <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a>. Разметить?'
+family_press "cf:$family_cross:yes" "$family_cross_message" "cf:$family_cross:yes"
+cross_review_sent() { [ "$(read_rows "SELECT review_yt_delivered_at IS NOT NULL AND review_yt_message_id IS NOT NULL FROM affiliation_offers WHERE id = $family_cross")" = t ]; }
+until_true 120 '«Да» did not record the pair'"'"'s decision and send the channel'"'"'s card' cross_review_sent
+read -r family_cross_review_message <<<"$(read_rows "SELECT review_yt_message_id FROM affiliation_offers WHERE id = $family_cross")"
+family_press "cy:$family_cross:maybe" "$family_cross_review_message" "cy:$family_cross:maybe"
+cross_review_recorded() { [ "$(read_rows "SELECT review_yt_decision::text FROM affiliation_offers WHERE id = $family_cross")" = maybe ]; }
+until_true 120 '«Может быть» did not record the channel'"'"'s review' cross_review_recorded
+telegram_calls >"$work/cross.txt"
+cross_pressed() { # <the recording>: the pair's card in the topic, decided by a press, the channel's card sent under it, and that decided by a press too
+	jq -s -e --arg chat -100000003 --arg cross "$family_cross" --arg cross_message "$family_cross_message" \
+		--arg review_message "$family_cross_review_message" --arg card "$family_cross_card" --arg review "$family_cross_review" '
+		def sent($text; $reply): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
+			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and (($reply == "" or ((.fields.reply_parameters // "") | test("\"message_id\": ?" + $reply)))));
+		def edited($message; $text): .[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $message
+			and (.fields | has("reply_markup") | not) and .fields.text == $text);
+		([sent($card; "")] | length == 1)
+		and ([sent($card; "")] | first | (.fields.reply_markup | fromjson | .inline_keyboard) == [[
+			{text: "✅ Да", callback_data: "cf:" + $cross + ":yes"}, {text: "❌ Нет", callback_data: "cf:" + $cross + ":no"}]])
+		and ([edited($cross_message; $card + "\n\n✅ Семья")] | length == 1)
+		and ([.[] | select(.method == "editMessageText" and .fields.message_id == $cross_message)] | length == 1)
+		and ([sent($review; $cross_message)] | length == 1)
+		and ([sent($review; $cross_message)] | first | (.fields.reply_markup | fromjson | .inline_keyboard) == [[
+			{text: "🌱 В сиды", callback_data: "cy:" + $cross + ":seed"}, {text: "🤔 Может быть", callback_data: "cy:" + $cross + ":maybe"},
+			{text: "🚫 Отклонить", callback_data: "cy:" + $cross + ":reject"}]])
+		and ([edited($review_message; $review + "\n\n🤔 Может быть")] | length == 1)
+		and ([.[] | select(.method == "editMessageText" and .fields.message_id == $review_message)] | length == 1)
+		and ([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat
+			and (.fields.text | test("^🌳 Возможно, семья: |^🌱 Канал из новой семьи")))] | map(.fields.text) == [$card, $review])
+		and ([.[] | select(.method == "answerCallbackQuery")] | length == 2)' "$1" >/dev/null ||
+		fail 'the pair across the platforms did not go into the Telegram topic as one card naming both channels, what it joins and its evidence, with the two buttons of its offer and no preview; or «Да» did not turn it to its decision and send the channel'"'"'s card once under it, where «Может быть» did not turn that card to its decision'
+}
+cross_pressed "$work/cross.txt"
+ok 'a pair across the platforms goes to the Telegram topic as one card, «Да» turns it to its decision and sends the card of a YouTube channel the inventory does not hold under it as a reply, and «Может быть» there turns that card to its decision'
+
+kubectl -n "$namespace" create job e2e-cross-reviews --from=cronjob/itgraph-detect --dry-run=client -o json |
+	jq '.spec.template.spec.containers = [.spec.template.spec.containers[] | select(.name == "reviews")]' |
+	kubectl -n "$namespace" create -f - >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-cross-reviews --timeout=180s >/dev/null || fail 'apply-reviews failed by hand'
+kubectl -n "$namespace" delete job e2e-cross-reviews >/dev/null
+cross_record="$(read_rows "SELECT status::text || ':' || discovered_via::text FROM yt_channels WHERE channel_id = 'UCfakeE2EPodcast00000000'")"
+[ "$cross_record" = 'maybe:affiliation' ] || fail "after apply-reviews the channel is: ${cross_record:-not recorded}"
+cross_one="$(read_rows "SELECT count(DISTINCT family_key) || ' family of ' || count(*) || ' channels' FROM channel_families
+	WHERE (platform = 'tg' AND channel_id = '9900000015') OR channel_id = 'UCfakeE2EPodcast00000000'")"
+[ "$cross_one" = '1 family of 2 channels' ] || fail "after apply-reviews the two channels are: $cross_one"
+ok 'apply-reviews run by hand lands both decisions: the confirmed pair makes the record of a channel the inventory did not hold, with the review pressed for it, and makes the two channels one family'
+psql_in "$namespace" "DELETE FROM tg_channels WHERE tg_id = 9900000015; DELETE FROM yt_raw_lookups WHERE value = 'fake_e2e_kern_podcast';
+	DELETE FROM yt_channels WHERE channel_id = 'UCfakeE2EPodcast00000000'" >/dev/null
+
 # --- a summary written into an alert sent without one ----------------------------------
 
 say 'a summary stored after an alert went is written into the message that carried it on its own'

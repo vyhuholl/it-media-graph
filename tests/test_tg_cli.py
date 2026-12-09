@@ -841,8 +841,14 @@ def seed_affiliation_fixture(url: str) -> None:
     asyncio.run(build())
 
 
-def seed_handle_group_fixture(url: str) -> None:
-    """Three channels sharing a handle, one of them signing it.
+def seed_handle_group_fixture(
+    url: str,
+    token: str = "gonzo",
+    first: int = KNOWN,
+    satellites: tuple[str, ...] = ("logs", "files"),
+) -> None:
+    """A hub signing a handle and its satellites, all seeds: three
+    channels by default.
 
     The shape the named-handle signal was written for: a hub whose
     description reads "@gonzo" and satellites whose usernames carry the
@@ -853,6 +859,8 @@ def seed_handle_group_fixture(url: str) -> None:
 
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    members = [("tg", "Hub"), *((name, name.title()) for name in satellites)]
 
     async def build() -> None:
         engine = create_async_engine(url)
@@ -866,11 +874,21 @@ def seed_handle_group_fixture(url: str) -> None:
                         "INSERT INTO tg_channels "
                         "(tg_id, username, title, discovered_via, status) "
                         "VALUES "
-                        "(:a, 'tg_gonzo', 'Hub', 'manual', 'seed'), "
-                        "(:b, 'logs_gonzo', 'Logs', 'manual', 'seed'), "
-                        "(:c, 'files_gonzo', 'Files', 'manual', 'seed')"
+                        + ", ".join(
+                            f"(:id{index}, :name{index}, :title{index}, "
+                            "'manual', 'seed')"
+                            for index in range(len(members))
+                        )
                     ),
-                    {"a": KNOWN, "b": KNOWN + 1, "c": KNOWN + 2},
+                    {
+                        key: value
+                        for index, (prefix, title) in enumerate(members)
+                        for key, value in (
+                            (f"id{index}", first + index),
+                            (f"name{index}", f"{prefix}_{token}"),
+                            (f"title{index}", title),
+                        )
+                    },
                 )
                 await session.execute(
                     text(
@@ -878,8 +896,8 @@ def seed_handle_group_fixture(url: str) -> None:
                         "VALUES (:a, :payload)"
                     ),
                     {
-                        "a": KNOWN,
-                        "payload": '{"full_chat": {"about": "@gonzo"}}',
+                        "a": first,
+                        "payload": f'{{"full_chat": {{"about": "@{token}"}}}}',
                     },
                 )
         finally:
@@ -893,7 +911,7 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
     assert "candidate pairs proposed" in result.output
@@ -909,7 +927,7 @@ def test_affiliates_reports_description_coverage(cli_database: str) -> None:
     """A short list over 40% coverage is not a small problem."""
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert "descriptions: 1 of 2 channels have one, 1 do not" in result.output
 
@@ -924,7 +942,7 @@ def test_affiliates_writes_no_family_link(cli_database: str) -> None:
 
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
     assert result.exit_code == 0, result.output
 
     async def read() -> list[Any]:
@@ -953,7 +971,7 @@ def test_affiliates_needs_no_telegram_session(
     monkeypatch.setattr(tg_client, "connected", refuse)
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
 
@@ -964,8 +982,9 @@ def test_affiliates_thresholds_reach_the_signals(cli_database: str) -> None:
     result = runner.invoke(
         app,
         [
-            "tg",
             "affiliates",
+            "--source",
+            "tg",
             "--min-out-edges",
             "500",
             "--max-token-channels",
@@ -986,7 +1005,9 @@ def test_affiliates_thresholds_reach_the_signals(cli_database: str) -> None:
 def test_affiliates_limit_bounds_the_output(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates", "--limit", "1"])
+    result = runner.invoke(
+        app, ["affiliates", "--source", "tg", "--limit", "1"]
+    )
 
     assert result.exit_code == 0, result.output
     assert result.output.count("@fake_gonzo_main") == 1
@@ -997,7 +1018,9 @@ def test_affiliates_refuses_a_share_outside_its_range(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates", "--max-share", "1.5"])
+    result = runner.invoke(
+        app, ["affiliates", "--source", "tg", "--max-share", "1.5"]
+    )
 
     assert result.exit_code != 0
     assert "max_share_min" in result.output
@@ -1007,7 +1030,7 @@ def test_affiliates_refuses_a_token_cap_below_two(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(
-        app, ["tg", "affiliates", "--max-token-channels", "1"]
+        app, ["affiliates", "--source", "tg", "--max-token-channels", "1"]
     )
 
     assert result.exit_code != 0
@@ -1051,7 +1074,7 @@ def seed_title_pair_fixture(url: str) -> None:
 def test_affiliates_reads_a_token_from_titles(cli_database: str) -> None:
     seed_title_pair_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
     assert "1 candidate pairs proposed over 2 channels" in result.output
@@ -1071,8 +1094,9 @@ def test_affiliates_minimum_coverage_gates_the_token_signal(
         return runner.invoke(
             app,
             [
-                "tg",
                 "affiliates",
+                "--source",
+                "tg",
                 "--max-handle-token-channels",
                 "2",
                 "--min-token-coverage",
@@ -1103,7 +1127,8 @@ def test_affiliates_refuses_a_minimum_coverage_outside_its_range(
 
     for outside in ("0", "1.5"):
         result = runner.invoke(
-            app, ["tg", "affiliates", "--min-token-coverage", outside]
+            app,
+            ["affiliates", "--source", "tg", "--min-token-coverage", outside],
         )
 
         assert result.exit_code != 0
@@ -1176,7 +1201,7 @@ def test_affiliates_reports_a_pair_measured_before_the_token_named_its_name(
 ) -> None:
     seed_ungated_pair_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates", "--all"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg", "--all"])
 
     assert result.exit_code == 0, result.output
     # Said as it was before the token said which name it sat in.
@@ -1188,7 +1213,7 @@ def test_family_confirms_and_the_listing_shows_it(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
     confirmed = runner.invoke(
-        app, ["tg", "family", "@fake_gonzo_main", "@fake_gonzo_pod"]
+        app, ["family", "tg:@fake_gonzo_main", "tg:@fake_gonzo_pod"]
     )
     listing = runner.invoke(
         app, ["tg", "channels", "--family", "@fake_gonzo_pod"]
@@ -1209,21 +1234,20 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["tg", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "tg"])
     rejected = runner.invoke(
         app,
         [
-            "tg",
             "family",
-            "@fake_gonzo_main",
-            "@fake_gonzo_pod",
+            "tg:@fake_gonzo_main",
+            "tg:@fake_gonzo_pod",
             "--reject",
             "--note",
             "different people",
         ],
     )
-    pending = runner.invoke(app, ["tg", "affiliates"])
-    everything = runner.invoke(app, ["tg", "affiliates", "--all"])
+    pending = runner.invoke(app, ["affiliates", "--source", "tg"])
+    everything = runner.invoke(app, ["affiliates", "--source", "tg", "--all"])
 
     assert rejected.exit_code == 0, rejected.output
     assert "not affiliated" in rejected.output
@@ -1235,9 +1259,9 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
 def test_family_withdraws_a_confirmation(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["tg", "family", str(KNOWN), str(KNOWN + 1)])
+    runner.invoke(app, ["family", f"tg:{KNOWN}", f"tg:{KNOWN + 1}"])
     result = runner.invoke(
-        app, ["tg", "family", str(KNOWN), str(KNOWN + 1), "--withdraw"]
+        app, ["family", f"tg:{KNOWN}", f"tg:{KNOWN + 1}", "--withdraw"]
     )
     summary = runner.invoke(app, ["tg", "channels"])
 
@@ -1249,17 +1273,18 @@ def test_family_withdraws_a_confirmation(cli_database: str) -> None:
 def test_family_reject_all_clears_the_review_list(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["tg", "affiliates"])
-    result = runner.invoke(
-        app, ["tg", "family", "--reject-all"], input="yes\n"
-    )
-    pending = runner.invoke(app, ["tg", "affiliates"])
-    everything = runner.invoke(app, ["tg", "affiliates", "--all"])
+    runner.invoke(app, ["affiliates", "--source", "tg"])
+    result = runner.invoke(app, ["family", "--reject-all"], input="yes\n")
+    pending = runner.invoke(app, ["affiliates", "--source", "tg"])
+    everything = runner.invoke(app, ["affiliates", "--source", "tg", "--all"])
 
     assert result.exit_code == 0, result.output
-    assert "1 pairs await review" in result.output
+    assert (
+        "Telegram: 1 pairs await review; YouTube: 0; across the platforms: 0."
+        in result.output
+    )
     assert "Type yes to continue:" in result.output
-    assert "1 pairs rejected" in result.output
+    assert "1 Telegram pairs rejected" in result.output
     assert "@fake_gonzo_main" not in pending.output
     # Kept, not deleted: a bulk rejection is still a rejection.
     assert "@fake_gonzo_main" in everything.output
@@ -1268,14 +1293,12 @@ def test_family_reject_all_clears_the_review_list(cli_database: str) -> None:
 def test_family_reject_all_declined_writes_nothing(cli_database: str) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["tg", "affiliates"])
-    declined = runner.invoke(
-        app, ["tg", "family", "--reject-all"], input="no\n"
-    )
+    runner.invoke(app, ["affiliates", "--source", "tg"])
+    declined = runner.invoke(app, ["family", "--reject-all"], input="no\n")
     # Empty stdin is EOF: a non-interactive context declines rather than
     # hangs.
-    eof = runner.invoke(app, ["tg", "family", "--reject-all"], input="")
-    pending = runner.invoke(app, ["tg", "affiliates"])
+    eof = runner.invoke(app, ["family", "--reject-all"], input="")
+    pending = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert declined.exit_code == 1
     assert "nothing written" in declined.output
@@ -1289,7 +1312,7 @@ def test_family_reject_all_with_nothing_pending_prompts_nothing(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "family", "--reject-all"])
+    result = runner.invoke(app, ["family", "--reject-all"])
 
     assert result.exit_code == 0, result.output
     assert "nothing awaits review" in result.output
@@ -1304,16 +1327,15 @@ def test_family_reject_all_refuses_other_decisions_and_channels(
     combined = runner.invoke(
         app,
         [
-            "tg",
             "family",
-            "@fake_gonzo_main",
-            "@fake_gonzo_pod",
+            "tg:@fake_gonzo_main",
+            "tg:@fake_gonzo_pod",
             "--reject",
             "--reject-all",
         ],
     )
     with_channels = runner.invoke(
-        app, ["tg", "family", "@fake_gonzo_main", "--reject-all"]
+        app, ["family", "tg:@fake_gonzo_main", "--reject-all"]
     )
 
     assert combined.exit_code != 0
@@ -1327,9 +1349,9 @@ def test_affiliates_stops_proposing_a_confirmed_pair(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["tg", "affiliates"])
-    runner.invoke(app, ["tg", "family", str(KNOWN), str(KNOWN + 1)])
-    result = runner.invoke(app, ["tg", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "tg"])
+    runner.invoke(app, ["family", f"tg:{KNOWN}", f"tg:{KNOWN + 1}"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
     assert "0 candidate pairs proposed" in result.output
@@ -1358,8 +1380,10 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(cli_database: str) -> None:
 
     asyncio.run(unreview())
 
-    hidden = runner.invoke(app, ["tg", "affiliates"])
-    shown = runner.invoke(app, ["tg", "affiliates", "--any-status"])
+    hidden = runner.invoke(app, ["affiliates", "--source", "tg"])
+    shown = runner.invoke(
+        app, ["affiliates", "--source", "tg", "--any-status"]
+    )
 
     assert hidden.exit_code == 0, hidden.output
     assert "@fake_gonzo_main" not in hidden.output
@@ -1398,7 +1422,7 @@ def test_affiliates_shows_a_pair_with_one_seed_in_it(
 
     asyncio.run(unreview_one())
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
     assert "@fake_gonzo_main" in result.output
@@ -1455,7 +1479,7 @@ def test_family_assembles_a_group_from_pairs_that_form_no_star(
     # a-b, a-c, d-b, e-b: no channel is in every pair, and d-b bridges
     # what would otherwise be two separate groups.
     for first, second in ((a, b), (a, c), (d, b), (e, b)):
-        result = runner.invoke(app, ["tg", "family", str(first), str(second)])
+        result = runner.invoke(app, ["family", f"tg:{first}", f"tg:{second}"])
         assert result.exit_code == 0, result.output
 
     listing = runner.invoke(app, ["tg", "channels", "--family", str(e)])
@@ -1469,9 +1493,7 @@ def test_family_confirms_a_whole_group_in_one_command(
 ) -> None:
     ids = seed_vacancies_group(cli_database)
 
-    result = runner.invoke(
-        app, ["tg", "family", *(str(tg_id) for tg_id in ids)]
-    )
+    result = runner.invoke(app, ["family", *(f"tg:{tg_id}" for tg_id in ids)])
     listing = runner.invoke(app, ["tg", "channels", "--family", str(ids[2])])
 
     assert result.exit_code == 0, result.output
@@ -1486,9 +1508,9 @@ def test_family_reports_a_merge_rather_than_performing_it_silently(
 ) -> None:
     a, b, c, d, _ = seed_vacancies_group(cli_database)
 
-    runner.invoke(app, ["tg", "family", str(a), str(b)])
-    runner.invoke(app, ["tg", "family", str(c), str(d)])
-    bridged = runner.invoke(app, ["tg", "family", str(b), str(c)])
+    runner.invoke(app, ["family", f"tg:{a}", f"tg:{b}"])
+    runner.invoke(app, ["family", f"tg:{c}", f"tg:{d}"])
+    bridged = runner.invoke(app, ["family", f"tg:{b}", f"tg:{c}"])
 
     assert bridged.exit_code == 0, bridged.output
     # One pair written, four channels in the family it produced.
@@ -1499,7 +1521,7 @@ def test_family_no_longer_accepts_canonical(cli_database: str) -> None:
     a, b, *_ = seed_vacancies_group(cli_database)
 
     result = runner.invoke(
-        app, ["tg", "family", str(a), str(b), "--canonical", str(a)]
+        app, ["family", f"tg:{a}", f"tg:{b}", "--canonical", str(a)]
     )
 
     assert result.exit_code != 0
@@ -1509,7 +1531,7 @@ def test_family_no_longer_accepts_canonical(cli_database: str) -> None:
 def test_family_needs_at_least_two_channels(cli_database: str) -> None:
     a, *_ = seed_vacancies_group(cli_database)
 
-    result = runner.invoke(app, ["tg", "family", str(a)])
+    result = runner.invoke(app, ["family", f"tg:{a}"])
 
     assert result.exit_code != 0
     assert "at least two" in result.output
@@ -1521,7 +1543,7 @@ def test_family_reject_takes_exactly_two_channels(cli_database: str) -> None:
     a, b, c, *_ = seed_vacancies_group(cli_database)
 
     result = runner.invoke(
-        app, ["tg", "family", str(a), str(b), str(c), "--reject"]
+        app, ["family", f"tg:{a}", f"tg:{b}", f"tg:{c}", "--reject"]
     )
 
     assert result.exit_code != 0
@@ -1533,9 +1555,9 @@ def test_family_withdrawal_splits_only_what_it_held_together(
 ) -> None:
     a, b, c, *_ = seed_vacancies_group(cli_database)
 
-    runner.invoke(app, ["tg", "family", str(a), str(b)])
-    runner.invoke(app, ["tg", "family", str(b), str(c)])
-    runner.invoke(app, ["tg", "family", str(a), str(b), "--withdraw"])
+    runner.invoke(app, ["family", f"tg:{a}", f"tg:{b}"])
+    runner.invoke(app, ["family", f"tg:{b}", f"tg:{c}"])
+    runner.invoke(app, ["family", f"tg:{a}", f"tg:{b}", "--withdraw"])
 
     listing = runner.invoke(app, ["tg", "channels", "--family", str(b)])
 
@@ -2160,12 +2182,15 @@ def test_affiliates_prints_a_handle_group_as_one_block(
     printed together with the command that would confirm them."""
     seed_handle_group_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "tg"])
 
     assert result.exit_code == 0, result.output
     assert "@gonzo — 3 channels, 3 pairs" in result.output
     assert "handle:gonzo/3" in result.output
-    assert "itgraph tg family tg_gonzo logs_gonzo files_gonzo" in result.output
+    assert (
+        "itgraph family tg:@tg_gonzo tg:@logs_gonzo tg:@files_gonzo"
+        in result.output
+    )
     # One block, not one heading per pair.
     assert result.output.count("@gonzo — ") == 1
 
@@ -2177,7 +2202,9 @@ def test_affiliates_reports_the_pairs_a_limit_hides_from_a_group(
     the whole of one."""
     seed_handle_group_fixture(cli_database)
 
-    result = runner.invoke(app, ["tg", "affiliates", "--limit", "2"])
+    result = runner.invoke(
+        app, ["affiliates", "--source", "tg", "--limit", "2"]
+    )
 
     assert result.exit_code == 0, result.output
     assert "@gonzo — 3 channels, 3 pairs, 1 not shown" in result.output
@@ -2190,8 +2217,9 @@ def test_affiliates_handle_cap_reaches_the_signal(cli_database: str) -> None:
     result = runner.invoke(
         app,
         [
-            "tg",
             "affiliates",
+            "--source",
+            "tg",
             "--max-handle-token-channels",
             "2",
             "--min-token-coverage",
@@ -2210,9 +2238,9 @@ def test_affiliates_handle_cap_reaches_the_signal(cli_database: str) -> None:
 def test_affiliates_handle_weight_reaches_the_score(cli_database: str) -> None:
     seed_handle_group_fixture(cli_database)
 
-    default = runner.invoke(app, ["tg", "affiliates"])
+    default = runner.invoke(app, ["affiliates", "--source", "tg"])
     heavier = runner.invoke(
-        app, ["tg", "affiliates", "--weight-handle", "2.0"]
+        app, ["affiliates", "--source", "tg", "--weight-handle", "2.0"]
     )
 
     assert " 1.000  " in default.output
@@ -2223,7 +2251,8 @@ def test_affiliates_refuses_a_handle_cap_below_two(cli_database: str) -> None:
     seed_handle_group_fixture(cli_database)
 
     result = runner.invoke(
-        app, ["tg", "affiliates", "--max-handle-token-channels", "1"]
+        app,
+        ["affiliates", "--source", "tg", "--max-handle-token-channels", "1"],
     )
 
     assert result.exit_code != 0

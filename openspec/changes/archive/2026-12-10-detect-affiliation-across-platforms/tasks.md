@@ -24,7 +24,7 @@
 
 - [x] 4.1 Write `db/affiliation.py` — `load_inventory`, `record_run`, `upsert_candidates`, `remove_unproposed`, `list_candidates`, `shown_pending`, `count_shown_pending`, `reject_all`, `one_family`, `unified_family_keys`, `confirm_affiliation`, `reject_affiliation`, `withdraw_affiliation`; verify a test per scenario of "A Hidden Pair No Longer Proposed Is Removed", "Candidate Evidence Is Stored" and "A Pair May Name A Channel The Inventory Does Not Hold", and that a row naming a channel outside the inventory holds its id alone.
 - [x] 4.2 Write `run.py`: the run over what is loaded, writing the candidates and the run and nothing else; verify a test per scenario of "Detection Reads Only Collected Data" and "Logs Name Ids Only", the latter with logging at debug level over descriptions, usernames, titles and videos.
-- [ ] 4.3 Add `--source cross` to `itgraph affiliates` with the options of Decision 3 through the merge's mapping of an option to the sources that read it, and the coverage lines of "Signal Coverage Is Reported"; verify a test per scenario of "The Report", "Signal Coverage Is Reported" and "One Report Command With A Source" in the `affiliation-commands` delta, and that `--source tg --min-videos` fails naming the option.
+- [x] 4.3 Add `--source cross` to `itgraph affiliates` with the options of Decision 3 through the merge's mapping of an option to the sources that read it, and the coverage lines of "Signal Coverage Is Reported"; verify a test per scenario of "The Report", "Signal Coverage Is Reported" and "One Report Command With A Source" in the `affiliation-commands` delta, and that `--source tg --min-videos` fails naming the option.
 
 ## 5. One Family
 
@@ -34,10 +34,10 @@
 ## 6. The Offers And The Bot
 
 - [x] 6.1 Write `db/affiliation_offers.py` in the image of the two (Decision 8): the raising, the cards claimed and marked, a press recorded, the decisions and the reviews applied; verify a test per scenario of "A Confirmed Cross Pair Creates The Missing Record" — a confirmed pair creates the record as a `candidate` under `affiliation`, a rejected one nothing — and of "A Pair Is Offered Once" and "A Pair Reviewed Elsewhere Is Not Sent" over a cross pair.
-- [ ] 6.2 Add `run_cross` and `apply_cross` to `derive/affiliation_offers.py` — detect, buy a payload for the channels with a record and none stored, raise in the same transaction, the pairs applied before the reviews — and `--source cross` to `offer-families`; verify a test per scenario of "A YouTube Side The Inventory Does Not Hold" and "A Missing YouTube Channel Is Reviewed On The Pair's Card", that with no key no request is made, and that the run's output names no channel.
+- [x] 6.2 Add `run_cross` and `apply_cross` to `derive/affiliation_offers.py` — detect, buy a payload for the channels with a record and none stored, raise in the same transaction, the pairs applied before the reviews — and `--source cross` to `offer-families`; verify a test per scenario of "A YouTube Side The Inventory Does Not Hold" and "A Missing YouTube Channel Is Reviewed On The Pair's Card", that with no key no request is made, and that the run's output names no channel.
 - [x] 6.3 Add the renderer and the keyboards of a cross card to `bot/family.py` as "The Cards" drafts, with `CROSS_PAIR`, `CROSS_TG_REVIEW` and `CROSS_YT_REVIEW`; verify a test per scenario of "A Cross Card Says What It Joins" and "A Cross Pair's Card Goes To Telegram's Topic".
 - [x] 6.4 Add `_CROSS_FAMILIES` to `bot/app.py`, `_families_of` returning a tuple, and the two handlers of `bot/handlers.py` taking which of the three offers a press is on (Decision 9); verify a test per scenario of "A Card Decides The Pair", "A Decision Is Final In The Bot", "A Card That Lost Its Question Says So" and "A Withdrawn Pair Is Offered Again" over a cross pair, and that the Telegram destination sends Telegram's cards and then the cross ones.
-- [ ] 6.5 Take a statement across the platforms in `itgraph family` (Decision 12): a pair, a group with every pair among its channels, `--reject` and `--withdraw` of two, `--reject-all` over the three lists in one prompt and one transaction; verify a test per scenario of "Channels Of Both Platforms In One Statement", "Bulk Rejection Covers Every Platform" and "A Pair Across Platforms Joins Families", and that a YouTube channel the inventory does not hold is refused with nothing written.
+- [x] 6.5 Take a statement across the platforms in `itgraph family` (Decision 12): a pair, a group with every pair among its channels, `--reject` and `--withdraw` of two, `--reject-all` over the three lists in one prompt and one transaction; verify a test per scenario of "Channels Of Both Platforms In One Statement", "Bulk Rejection Covers Every Platform" and "A Pair Across Platforms Joins Families", and that a YouTube channel the inventory does not hold is refused with nothing written.
 
 ## 7. What Holds The Data
 
@@ -46,21 +46,21 @@
 
 ## 8. Documents And The Rehearsal
 
-- [ ] 8.1 Document in `src/itgraph/README.md` the pairs across the platforms, `--source cross`, the record a confirmation creates and the one family over both views, and correct the runbook's paragraph on a run that raises nothing for the `cross:` line; verify each documented command runs as written, and leave `README.ru.md` to the operator's translation.
-- [ ] 8.2 Extend the e2e families block with a cross pair — raised, one card to Telegram's topic, «Да» creating the record and sending the review card under it; verify `make test-e2e` shows the block's cards, the cross one among them, rehearsing the block alone on a kept cluster first.
+- [x] 8.1 Document in `src/itgraph/README.md` the pairs across the platforms, `--source cross`, the record a confirmation creates and the one family over both views, and correct the runbook's paragraph on a run that raises nothing for the `cross:` line; verify each documented command runs as written, and leave `README.ru.md` to the operator's translation.
+- [x] 8.2 Extend the e2e families block with a cross pair — raised, one card to Telegram's topic, «Да» creating the record and sending the review card under it; verify `make test-e2e` shows the block's cards, the cross one among them, rehearsing the block alone on a kept cluster first.
 
 ## 9. Integration
 
 - [x] 9.1 Run `make validate`; verify it is green.
-- [ ] 9.2 Run `make test-e2e`; verify it is green, both platforms' blocks unchanged and the cross pair's card sent.
+- [x] 9.2 Run `make test-e2e`; verify it is green, both platforms' blocks unchanged and the cross pair's card sent.
 
 ## 10. The Operator's
 
-- [ ] 10.1 Read the wording: "The Cards" and the prompts in `design.md`, and the "Not Covered By The Requirements" lists of `proposal.md` and `design.md`.
-- [ ] 10.2 Commit; tag the release that carries `merge-affiliation-commands` and this change; deploy to the test environment and run `itgraph offer-families` by hand there, reading the `cross:` line.
-- [ ] 10.3 Deploy to production and read the first run's backlog.
-- [ ] 10.4 Bring `README.ru.md` in step.
-- [ ] 10.5 Archive `merge-affiliation-commands` first and this change after it.
+- [x] 10.1 Read the wording: "The Cards" and the prompts in `design.md`, and the "Not Covered By The Requirements" lists of `proposal.md` and `design.md`.
+- [x] 10.2 Commit; tag the release that carries `merge-affiliation-commands` and this change; deploy to the test environment and run `itgraph offer-families` by hand there, reading the `cross:` line.
+- [x] 10.3 Deploy to production and read the first run's backlog.
+- [x] 10.4 Bring `README.ru.md` in step.
+- [x] 10.5 Archive `merge-affiliation-commands` first and this change after it.
 
 ## Workflow follow-up
 

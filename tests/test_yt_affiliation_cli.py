@@ -1,11 +1,12 @@
-"""The `itgraph yt affiliates` and `itgraph yt family` commands.
+"""The YouTube half of `itgraph affiliates` and `itgraph family`.
 
 ``test_tg_cli.py``'s affiliation tests, carried over to the YouTube tables:
 the list is ranked with its evidence on screen, a re-run never touches
 a decision, and the family commands record what the review decided. What
 is YouTube's own here is the corroborated-group block — one decision for
 a whole token's carriers, bounded honestly under ``--limit`` — and the
-token rejection that prices a noisy block at one review.
+token rejection that prices a noisy block at one review. What the two
+platforms' commands share once merged is ``test_affiliation_cli.py``'s.
 """
 
 import asyncio
@@ -208,7 +209,7 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     assert "candidate pairs proposed" in result.output
@@ -217,7 +218,10 @@ def test_affiliates_ranks_pairs_and_shows_its_evidence(
     assert "ref:a_to_b" in result.output
     # The block carries the confirmation, ready to run.
     assert "token acme — 3 channels, 3 pairs" in result.output
-    assert "itgraph yt family acmemain acmeblog acmeextra" in result.output
+    assert (
+        "itgraph family yt:@acmemain yt:@acmeblog yt:@acmeextra"
+        in result.output
+    )
 
 
 def test_affiliates_shows_a_multi_signal_pair_once_with_all_evidence(
@@ -227,12 +231,16 @@ def test_affiliates_shows_a_multi_signal_pair_once_with_all_evidence(
     are named — once, inside its group."""
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
+    # The block's confirmation names every handle of the group as well;
+    # what is counted here are the pair's own lines.
     lines = [
         line
         for line in result.output.splitlines()
-        if "@acmemain" in line and "@acmeblog" in line
+        if "@acmemain" in line
+        and "@acmeblog" in line
+        and not line.startswith("  itgraph family")
     ]
     assert len(lines) == 1
     assert "group:acme/3" in lines[0]
@@ -242,7 +250,7 @@ def test_affiliates_shows_a_multi_signal_pair_once_with_all_evidence(
 def test_affiliates_reports_coverage(cli_database: str, offline: None) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert "payloads: 5 of 5 channels have one, 0 do not" in result.output
     assert "descriptions: 5 of 5 channels have one" in result.output
@@ -255,8 +263,10 @@ def test_affiliates_group_weight_reaches_the_score(
     every pair scores for it, the ones it alone proposes included."""
     seed_affiliation_fixture(cli_database)
 
-    default = runner.invoke(app, ["yt", "affiliates"])
-    heavier = runner.invoke(app, ["yt", "affiliates", "--weight-group", "2.0"])
+    default = runner.invoke(app, ["affiliates", "--source", "yt"])
+    heavier = runner.invoke(
+        app, ["affiliates", "--source", "yt", "--weight-group", "2.0"]
+    )
 
     assert heavier.exit_code == 0, heavier.output
     assert " 1.000  " in default.output
@@ -275,7 +285,7 @@ def test_affiliates_reads_a_token_from_handles(
         (2, "fakey_two", "Beta Two"),
     )
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     assert "1 candidate pairs proposed over 2 channels" in result.output
@@ -295,9 +305,9 @@ def test_affiliates_minimum_coverage_gates_the_token_signal(
         (3, "acmepod", "Acme Pod"),
     )
 
-    default = runner.invoke(app, ["yt", "affiliates"])
+    default = runner.invoke(app, ["affiliates", "--source", "yt"])
     lowered = runner.invoke(
-        app, ["yt", "affiliates", "--min-token-coverage", "0.4"]
+        app, ["affiliates", "--source", "yt", "--min-token-coverage", "0.4"]
     )
 
     assert default.exit_code == 0, default.output
@@ -319,7 +329,7 @@ def test_affiliates_reports_a_pair_measured_before_the_token_named_its_name(
     )
     seed_a_pair_rejected_under_the_old_rule(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates", "--all"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt", "--all"])
 
     assert result.exit_code == 0, result.output
     # Said as it was before the token said which name it sat in.
@@ -335,7 +345,7 @@ def test_affiliates_says_when_a_signal_could_not_run(
     nothing — the token signal still has work to show."""
     seed_undescribed_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     assert "payloads: 3 of 3 channels have one, 0 do not" in result.output
@@ -355,24 +365,12 @@ def test_affiliates_writes_no_family_link(
     """The one thing detection may never do, whatever the scores."""
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
     assert result.exit_code == 0, result.output
 
     assert (
         scalar(cli_database, "SELECT count(*) FROM yt_channel_families") == 0
     )
-
-
-def test_affiliates_documents_its_defaults(cli_database: str) -> None:
-
-    result = runner.invoke(app, ["yt", "affiliates", "--help"])
-
-    assert result.exit_code == 0, result.output
-    assert "[default: 4]" in result.output  # min token length
-    assert "[default: 3]" in result.output  # max token channels
-    assert "[default: 50]" in result.output  # max corroborated channels
-    assert "[default: 1.0]" in result.output  # reference and group weights
-    assert "[default: 0.6]" in result.output  # token weight
 
 
 def test_affiliates_refuses_a_parameter_and_writes_nothing(
@@ -381,7 +379,7 @@ def test_affiliates_refuses_a_parameter_and_writes_nothing(
     seed_affiliation_fixture(cli_database)
 
     result = runner.invoke(
-        app, ["yt", "affiliates", "--max-token-channels", "1"]
+        app, ["affiliates", "--source", "yt", "--max-token-channels", "1"]
     )
 
     assert result.exit_code != 0
@@ -402,7 +400,8 @@ def test_affiliates_refuses_a_minimum_coverage_outside_its_range(
 
     for outside in ("0", "1.5"):
         result = runner.invoke(
-            app, ["yt", "affiliates", "--min-token-coverage", outside]
+            app,
+            ["affiliates", "--source", "yt", "--min-token-coverage", outside],
         )
 
         assert result.exit_code != 0
@@ -419,8 +418,8 @@ def test_affiliates_states_what_awaits_review(
     """Both counts, because they diverge for two different reasons."""
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["yt", "family", A, B, "--reject"])
-    result = runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["family", f"yt:{A}", f"yt:{B}", "--reject"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     # Proposed still counts the rejected pair — it is computed, stored and
@@ -464,8 +463,10 @@ def test_affiliates_hides_a_pair_with_no_seed_in_it(
 
     asyncio.run(kindred_and_unreviewed())
 
-    hidden = runner.invoke(app, ["yt", "affiliates"])
-    shown = runner.invoke(app, ["yt", "affiliates", "--any-status"])
+    hidden = runner.invoke(app, ["affiliates", "--source", "yt"])
+    shown = runner.invoke(
+        app, ["affiliates", "--source", "yt", "--any-status"]
+    )
 
     assert hidden.exit_code == 0, hidden.output
     assert "@deltadiary" not in hidden.output
@@ -483,23 +484,28 @@ def test_a_truncated_block_says_what_is_not_shown(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "affiliates", "--limit", "2"])
+    result = runner.invoke(
+        app, ["affiliates", "--source", "yt", "--limit", "2"]
+    )
 
     assert result.exit_code == 0, result.output
     # The bound holds over pairs; the block it cut says so, and still
     # names every channel a confirmation would have to mention.
     assert "token acme — 3 channels, 3 pairs, 1 not shown" in result.output
-    assert "itgraph yt family acmemain acmeblog acmeextra" in result.output
+    assert (
+        "itgraph family yt:@acmemain yt:@acmeblog yt:@acmeextra"
+        in result.output
+    )
 
 
 def test_a_partly_decided_group_shows_the_rest(
     cli_database: str, offline: None
 ) -> None:
     seed_affiliation_fixture(cli_database)
-    runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
 
-    confirmed = runner.invoke(app, ["yt", "family", B, C])
-    result = runner.invoke(app, ["yt", "affiliates"])
+    confirmed = runner.invoke(app, ["family", f"yt:{B}", f"yt:{C}"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert confirmed.exit_code == 0, confirmed.output
     assert result.exit_code == 0, result.output
@@ -544,7 +550,7 @@ def test_the_confirm_line_wraps_as_a_shell_reads_it(
 
     asyncio.run(build())
 
-    result = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     assert "token acme — 12 channels, 66 pairs" in result.output
@@ -552,7 +558,7 @@ def test_the_confirm_line_wraps_as_a_shell_reads_it(
     start = next(
         index
         for index, line in enumerate(lines)
-        if line.startswith("  itgraph yt family")
+        if line.startswith("  itgraph family")
     )
     confirm = []
     for line in lines[start:]:
@@ -574,9 +580,9 @@ def test_family_confirms_and_the_run_leaves_it_alone(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    confirmed = runner.invoke(app, ["yt", "family", "@acmemain", "@acmeblog"])
-    after = runner.invoke(app, ["yt", "affiliates"])
-    everything = runner.invoke(app, ["yt", "affiliates", "--all"])
+    confirmed = runner.invoke(app, ["family", "yt:@acmemain", "yt:@acmeblog"])
+    after = runner.invoke(app, ["affiliates", "--source", "yt"])
+    everything = runner.invoke(app, ["affiliates", "--source", "yt", "--all"])
 
     assert confirmed.exit_code == 0, confirmed.output
     assert "1 pairs recorded; family of 2 channels" in confirmed.output
@@ -591,21 +597,20 @@ def test_family_rejects_and_the_pair_leaves_the_review_list(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
     rejected = runner.invoke(
         app,
         [
-            "yt",
             "family",
-            A,
-            B,
+            f"yt:{A}",
+            f"yt:{B}",
             "--reject",
             "--note",
             "different owners",
         ],
     )
-    pending = runner.invoke(app, ["yt", "affiliates"])
-    everything = runner.invoke(app, ["yt", "affiliates", "--all"])
+    pending = runner.invoke(app, ["affiliates", "--source", "yt"])
+    everything = runner.invoke(app, ["affiliates", "--source", "yt", "--all"])
 
     assert rejected.exit_code == 0, rejected.output
     assert "not affiliated" in rejected.output
@@ -626,13 +631,13 @@ def test_family_rejects_a_whole_token(
     cli_database: str, offline: None
 ) -> None:
     seed_affiliation_fixture(cli_database)
-    runner.invoke(app, ["yt", "affiliates"])
-    runner.invoke(app, ["yt", "family", B, C])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
+    runner.invoke(app, ["family", f"yt:{B}", f"yt:{C}"])
 
     rejected = runner.invoke(
-        app, ["yt", "family", "--reject-token", "acme", "--note", "a subject"]
+        app, ["family", "--reject-token", "acme", "--note", "a subject"]
     )
-    after = runner.invoke(app, ["yt", "affiliates"])
+    after = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert rejected.exit_code == 0, rejected.output
     assert "2 pairs rejected over token 'acme'" in rejected.output
@@ -660,9 +665,9 @@ def test_a_token_rejection_without_a_note_names_the_token(
     cli_database: str, offline: None
 ) -> None:
     seed_affiliation_fixture(cli_database)
-    runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
 
-    rejected = runner.invoke(app, ["yt", "family", "--reject-token", "acme"])
+    rejected = runner.invoke(app, ["family", "--reject-token", "acme"])
 
     assert rejected.exit_code == 0, rejected.output
     assert (
@@ -679,20 +684,21 @@ def test_family_reject_all_clears_the_review_list(
     cli_database: str, offline: None
 ) -> None:
     seed_affiliation_fixture(cli_database)
-    runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
     # One pair decided beforehand: a bulk rejection never rewrites a
     # decision, in either direction.
-    runner.invoke(app, ["yt", "family", B, C])
+    runner.invoke(app, ["family", f"yt:{B}", f"yt:{C}"])
 
-    result = runner.invoke(
-        app, ["yt", "family", "--reject-all"], input="yes\n"
-    )
-    after = runner.invoke(app, ["yt", "affiliates"])
+    result = runner.invoke(app, ["family", "--reject-all"], input="yes\n")
+    after = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
-    assert "2 pairs await review" in result.output
+    assert (
+        "Telegram: 0 pairs await review; YouTube: 2; across the platforms: 0."
+        in result.output
+    )
     assert "Type yes to continue:" in result.output
-    assert "2 pairs rejected" in result.output
+    assert "2 YouTube pairs rejected" in result.output
     assert "0 awaiting review" in after.output
     assert (
         scalar(
@@ -716,17 +722,18 @@ def test_family_reject_all_declined_writes_nothing(
     cli_database: str, offline: None
 ) -> None:
     seed_affiliation_fixture(cli_database)
-    runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", "yt"])
 
-    declined = runner.invoke(
-        app, ["yt", "family", "--reject-all"], input="no\n"
-    )
+    declined = runner.invoke(app, ["family", "--reject-all"], input="no\n")
     # Empty stdin is EOF: a non-interactive context declines rather than
     # hangs.
-    eof = runner.invoke(app, ["yt", "family", "--reject-all"], input="")
+    eof = runner.invoke(app, ["family", "--reject-all"], input="")
 
     assert declined.exit_code == 1
-    assert "3 pairs await review" in declined.output
+    assert (
+        "Telegram: 0 pairs await review; YouTube: 3; across the platforms: 0."
+        in declined.output
+    )
     assert "nothing written" in declined.output
     assert eof.exit_code == 1
     assert "nothing written" in eof.output
@@ -745,7 +752,7 @@ def test_family_reject_all_with_nothing_pending_prompts_nothing(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "family", "--reject-all"])
+    result = runner.invoke(app, ["family", "--reject-all"])
 
     assert result.exit_code == 0, result.output
     assert "nothing awaits review" in result.output
@@ -758,11 +765,11 @@ def test_family_reject_all_refuses_other_decisions_and_channels(
     seed_affiliation_fixture(cli_database)
 
     with_token = runner.invoke(
-        app, ["yt", "family", "--reject-all", "--reject-token", "acme"]
+        app, ["family", "--reject-all", "--reject-token", "acme"]
     )
-    with_channels = runner.invoke(app, ["yt", "family", A, "--reject-all"])
+    with_channels = runner.invoke(app, ["family", f"yt:{A}", "--reject-all"])
     and_reject = runner.invoke(
-        app, ["yt", "family", A, B, "--reject", "--reject-all"]
+        app, ["family", f"yt:{A}", f"yt:{B}", "--reject", "--reject-all"]
     )
 
     assert with_token.exit_code != 0
@@ -777,9 +784,9 @@ def test_family_withdraws_a_confirmation(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    runner.invoke(app, ["yt", "family", A, B])
-    result = runner.invoke(app, ["yt", "family", A, B, "--withdraw"])
-    after = runner.invoke(app, ["yt", "affiliates"])
+    runner.invoke(app, ["family", f"yt:{A}", f"yt:{B}"])
+    result = runner.invoke(app, ["family", f"yt:{A}", f"yt:{B}", "--withdraw"])
+    after = runner.invoke(app, ["affiliates", "--source", "yt"])
 
     assert result.exit_code == 0, result.output
     assert "decision withdrawn" in result.output
@@ -790,13 +797,15 @@ def test_family_withdraws_a_confirmation(
 
 def test_family_refuses_shapes_that_name_no_pair(cli_database: str) -> None:
 
-    one = runner.invoke(app, ["yt", "family", A])
-    three = runner.invoke(app, ["yt", "family", A, B, C, "--reject"])
+    one = runner.invoke(app, ["family", f"yt:{A}"])
+    three = runner.invoke(
+        app, ["family", f"yt:{A}", f"yt:{B}", f"yt:{C}", "--reject"]
+    )
     both_flags = runner.invoke(
-        app, ["yt", "family", A, B, "--reject", "--withdraw"]
+        app, ["family", f"yt:{A}", f"yt:{B}", "--reject", "--withdraw"]
     )
     token_and_channels = runner.invoke(
-        app, ["yt", "family", A, "--reject-token", "acme"]
+        app, ["family", f"yt:{A}", "--reject-token", "acme"]
     )
 
     assert one.exit_code != 0
@@ -813,7 +822,7 @@ def test_family_fails_on_an_unknown_channel_writing_nothing(
 ) -> None:
     seed_affiliation_fixture(cli_database)
 
-    result = runner.invoke(app, ["yt", "family", A, channel_id(99)])
+    result = runner.invoke(app, ["family", f"yt:{A}", f"yt:{channel_id(99)}"])
 
     assert result.exit_code != 0
     assert "no YouTube channel" in result.output

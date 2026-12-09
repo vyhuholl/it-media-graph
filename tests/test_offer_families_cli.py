@@ -19,6 +19,9 @@ import httpx
 import pytest
 from conftest import fake_api
 from sqlalchemy import select, text
+from test_cross_offer_families import (
+    a_pair_naming_a_channel_with_a_record_and_no_payload,
+)
 from typer.testing import CliRunner
 from ytfakes import (
     FakeYouTube,
@@ -418,6 +421,8 @@ def test_a_run_says_counts_alone(
 
 
 def test_both_sources_say_a_line_each(cli_database: str) -> None:
+    """And under `all` the pairs across the platforms say theirs, last:
+    nothing proposes one here."""
     for platform in BOTH:
         asyncio.run(seed(cli_database, platform, {n: SEED for n in GROUP}))
 
@@ -427,6 +432,7 @@ def test_both_sources_say_a_line_each(cli_database: str) -> None:
     assert result.output.splitlines() == [
         line(TELEGRAM, 3, 3),
         line(YOUTUBE, 3, 3),
+        "cross: 0 pair(s) proposed, 0 raised for the bot",
     ]
 
 
@@ -444,6 +450,25 @@ def test_a_source_leaves_the_other_platform_alone(
     assert result.output == line(platform, 3, 3) + "\n"
     assert asyncio.run(table(cli_database, other, other.offers)) == []
     assert asyncio.run(table(cli_database, other, other.runs)) == []
+
+
+def test_the_pairs_across_the_platforms_say_a_line_of_their_own(
+    cli_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--source cross` raises the pairs across the platforms alone and
+    says so; where no key is configured, nothing is asked for them."""
+    monkeypatch.setattr(settings, "youtube_api_key", None)
+    asyncio.run(
+        a_pair_naming_a_channel_with_a_record_and_no_payload(
+            Database(cli_database)
+        )
+    )
+
+    result = runner.invoke(app, ["offer-families", "--source", "cross"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "cross: 1 pair(s) proposed, 1 raised for the bot\n"
+    assert asyncio.run(table(cli_database, TELEGRAM, TELEGRAM.offers)) == []
 
 
 @pytest.mark.parametrize("platform", BOTH)
@@ -467,7 +492,7 @@ def test_the_run_stores_what_the_hand_command_stores(
     )
     [first_run] = asyncio.run(table(cli_database, platform, platform.runs))
 
-    hand = runner.invoke(app, [platform.source, "affiliates"])
+    hand = runner.invoke(app, ["affiliates", "--source", platform.source])
 
     assert hand.exit_code == 0, hand.output
     # Each run points the candidates at itself; all else is the same.
@@ -587,7 +612,7 @@ def test_a_decided_pair_is_not_raised(
     cli_database: str, platform: Platform, decision: str
 ) -> None:
     asyncio.run(seed(cli_database, platform, {n: SEED for n in GROUP}))
-    runner.invoke(app, [platform.source, "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", platform.source])
     asyncio.run(decide_pair(cli_database, platform, 1, 2, decision))
 
     result = run(platform)
@@ -608,7 +633,7 @@ def test_two_channels_already_in_one_family_are_not_raised(
     """The pair of the hub and the second channel was proposed, and still
     awaits review; both belong to one family through the fourth channel."""
     asyncio.run(seed(cli_database, platform, {n: SEED for n in range(1, 6)}))
-    runner.invoke(app, [platform.source, "affiliates"])
+    runner.invoke(app, ["affiliates", "--source", platform.source])
     asyncio.run(decide_pair(cli_database, platform, 1, 4, "confirmed"))
     asyncio.run(decide_pair(cli_database, platform, 4, 2, "confirmed"))
 
