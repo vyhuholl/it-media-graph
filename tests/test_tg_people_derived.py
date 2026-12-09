@@ -40,8 +40,8 @@ from itgraph.db.tg_channels import (
 from itgraph.db.tg_raw import store_messages
 from itgraph.derive.comments import telegram_order
 from itgraph.derive.metrics import counters_of
-from itgraph.derive.references import extract_references
 from itgraph.derive.tg_edges import derive_graph
+from itgraph.derive.tg_references import extract_references
 from itgraph.derive.tg_youtube import is_own, read_post
 from itgraph.tg.payload import without_people
 

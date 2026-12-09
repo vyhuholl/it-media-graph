@@ -32,7 +32,7 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from itgraph.derive.references import slice_utf16
+from itgraph.derive.tg_references import slice_utf16
 from itgraph.derive.yt_references import SHORTENERS, LinkKind, read_link
 
 __all__ = [

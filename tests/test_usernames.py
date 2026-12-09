@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from itgraph.derive.references import normalize_username
+from itgraph.derive.tg_references import normalize_username
 from itgraph.usernames import EntryError, parse_entries, read_entries
 
 # --- the forms a person pastes ---------------------------------------
@@ -73,7 +73,7 @@ def test_the_refusal_names_the_entry_and_where_it_was() -> None:
 
 def test_the_error_message_describes_the_rule_the_project_enforces() -> None:
     # The message spells the shape out for the operator; the rule itself
-    # lives in `derive.references`. This is what keeps the two in step.
+    # lives in `derive.tg_references`. This is what keeps the two in step.
     with pytest.raises(EntryError) as caught:
         parse_entries(["abc"])
     reason = caught.value.invalid[0].reason

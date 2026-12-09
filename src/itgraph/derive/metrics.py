@@ -1,7 +1,7 @@
 """A stored payload, read as the four counters worth watching.
 
 Pure: a mapping in, a small dataclass out. No network, no session, no
-database — the same shape as ``derive/references.py``, and for the same
+database — the same shape as ``derive/tg_references.py``, and for the same
 reason. What a payload means is a question that will be re-asked over
 data already collected, so the answer must be re-computable and testable
 without any of the machinery that fetched it.

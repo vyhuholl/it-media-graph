@@ -1,4 +1,4 @@
-"""Reading references out of a payload, one shape at a time.
+"""Reading Telegram references out of a payload, one shape at a time.
 
 This is where derivation breaks — a peer shape misread, an entity offset
 counted in the wrong units — so every shape gets its own case. No
@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from itgraph.derive.references import (
+from itgraph.derive.tg_references import (
     Forward,
     Reference,
     extract_references,

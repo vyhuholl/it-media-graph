@@ -51,7 +51,7 @@ from dataclasses import dataclass
 
 from itgraph.affiliation_tokens import read_name, shared_token_pairs
 from itgraph.db.models import AboutDirection, TokenField
-from itgraph.derive.references import extract_text_references
+from itgraph.derive.tg_references import extract_text_references
 
 __all__ = [
     "DEFAULT_THRESHOLDS",
@@ -72,7 +72,7 @@ __all__ = [
 ]
 
 # A handle as it is written in a description, deliberately looser than
-# `_TEXT_MENTION` in `derive/references.py`: the first character may be a
+# `_TEXT_MENTION` in `derive/tg_references.py`: the first character may be a
 # digit, which no Telegram username may be.
 #
 # The two patterns answer different questions and have different failure

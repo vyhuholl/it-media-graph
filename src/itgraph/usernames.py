@@ -5,7 +5,7 @@ a bare name, an ``@name``, a ``t.me`` link — turned into the bare
 usernames a lookup takes. Pure: no Telethon, no database, no network.
 
 What counts as a username is **not** decided here. That rule lives in
-:mod:`itgraph.derive.references`, where every username in the project
+:mod:`itgraph.derive.tg_references`, where every username in the project
 already crosses the same boundary, and it is imported rather than
 restated — a list that `add` accepted and `derive` would have dropped
 would be two different projects sharing a table.
@@ -25,12 +25,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from itgraph.derive.references import normalize_username, parse_tme_link
+from itgraph.derive.tg_references import normalize_username, parse_tme_link
 
 __all__ = ["EntryError", "InvalidEntry", "parse_entries", "read_entries"]
 
 # What a username has to look like, in words, for an error message. The
-# rule itself is `_USERNAME` in `derive/references`; this only has to be
+# rule itself is `_USERNAME` in `derive/tg_references`; this only has to be
 # true of it, and is checked against it by test.
 _SHAPE = (
     "4-32 characters of letters, digits or underscore, starting with a letter"

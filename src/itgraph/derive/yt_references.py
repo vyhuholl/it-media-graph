@@ -22,7 +22,7 @@ carries and nothing else: measured on the seeds, it named a known
 handle 5–47 times less often than a link did, and most of what it names
 are people's accounts elsewhere. The rule is ``tg/affiliation/signals.py``'s
 — a loose reader is safe against a closed set and nowhere else.
-Telegram's ``derive/references.py`` is no use here either way: its
+Telegram's ``derive/tg_references.py`` is no use here either way: its
 grammar has no dot and no hyphen, and would read ``@fake.seed.two`` as
 ``fake``, which is somebody else.
 

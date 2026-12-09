@@ -1,11 +1,13 @@
-"""Reading references out of a stored message payload.
+"""Reading Telegram references out of a stored message payload.
 
-Pure functions over the JSON the raw layer holds: no database, no
-network, no Telethon object. Each one turns a payload — or a fragment of
-one — into the channel it points at, and this is where the whole
-derivation earns or loses its correctness. The pass that calls these is
-mechanical; the branching that decides *what* a message references lives
-here, one shape at a time, so it can be tested one shape at a time.
+Telegram's reader alone, beside ``derive/yt_references.py``, which reads
+YouTube's: a username's grammar is its platform's. Pure functions over
+the JSON the raw layer holds: no database, no network, no Telethon
+object. Each one turns a payload — or a fragment of one — into the
+channel it points at, and this is where the whole derivation earns or
+loses its correctness. The pass that calls these is mechanical; the
+branching that decides *what* a message references lives here, one shape
+at a time, so it can be tested one shape at a time.
 
 Two references leave here: an id (from a forward header or a
 ``t.me/c/<id>`` link) and a username (from an ``@mention`` or a

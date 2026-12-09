@@ -49,7 +49,7 @@ from itgraph.db.tg_edges import (
     load_channel_index,
     truncate_derived,
 )
-from itgraph.derive.references import extract_references, forward_target
+from itgraph.derive.tg_references import extract_references, forward_target
 
 __all__ = ["DERIVATION_SOURCE_STATUSES", "DeriveSummary", "derive_graph"]
 
