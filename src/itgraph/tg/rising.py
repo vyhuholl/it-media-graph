@@ -14,14 +14,16 @@ resolution. It asks Telegram nothing when any of these holds:
   identity.
 
 Otherwise it resolves, ahead of the ranking, a channel of a raised pair
-that has no identity yet and was never tried — the strongest pair's
-first — and failing that the first candidate of the ranking awaiting
-one, with the resolution pass's own steps — a channel by id, a pending
-name by name — paced as that pass is, journaled under ``watch``. A wait
-Telegram names is recorded and ends the turn at once, never slept off:
-polls and walks go on, and the record holds resolution until the wait
-is over. A failure is recorded where the resolution pass records it, and
-is not tried again; a pair's card then goes naming its channel by id.
+— Telegram's or one across the platforms — that has no identity yet and
+was never tried: the strongest pair's first, and Telegram's pairs before
+those across the platforms. Failing that, the first candidate of the
+ranking awaiting one, with the resolution pass's own steps — a channel by
+id, a pending name by name — paced as that pass is, journaled under
+``watch``. A wait Telegram names is recorded and ends the turn at once,
+never slept off: polls and walks go on, and the record holds resolution
+until the wait is over. A failure is recorded where the resolution pass
+records it, and is not tried again; a pair's card then goes naming its
+channel by id.
 
 A pending name is never logged here: the loop's log is kept, and the name
 may be a person's.
@@ -35,9 +37,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 
 from itgraph.config import settings
+from itgraph.db import affiliation_offers as cross_families
+from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db.models import CollectionCommand
 from itgraph.db.session import Database
-from itgraph.db.tg_affiliation_offers import channel_awaiting_identity
 from itgraph.db.tg_floods import held_until
 from itgraph.db.tg_rising import (
     load_rising_rows,
@@ -84,6 +87,17 @@ class ResolutionTurn:
     halt: FloodWaitTooLong | None = None
 
 
+async def _pair_awaiting_identity(session: AsyncSession) -> int | None:
+    """The Telegram channel a live, unsent card waits for: the strongest
+    pair of Telegram's, and where none waits, the strongest pair across
+    the platforms. Their scores are two detections', and are not
+    compared."""
+    waiting = await tg_families.channel_awaiting_identity(session)
+    if waiting is None:
+        waiting = await cross_families.channel_awaiting_identity(session)
+    return waiting
+
+
 async def resolve_rising_once(
     client: TelegramClient,
     database: Database,
@@ -99,7 +113,7 @@ async def resolve_rising_once(
             return ResolutionTurn()
         # A pair's channel goes ahead of the ranking's head: its card is
         # waiting for it.
-        pair_channel = await channel_awaiting_identity(session)
+        pair_channel = await _pair_awaiting_identity(session)
     if pair_channel is not None:
         logger.info(
             "resolving channel %d of a pair awaiting its card", pair_channel

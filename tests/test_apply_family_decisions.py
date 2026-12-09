@@ -26,6 +26,8 @@ from test_family_delivery import (
     read,
 )
 from typer.testing import CliRunner
+from xplat import offered, reviewed_on, telegram
+from ytfakes import channel_id
 
 from itgraph.cli import app
 from itgraph.db import session as db_session
@@ -40,6 +42,8 @@ from itgraph.derive.affiliation_offers import (
 
 runner = CliRunner()
 MAYBE, REJECTED_CHANNEL = ChannelStatus.MAYBE, ChannelStatus.REJECTED
+# The Telegram channel of the pair across the platforms `sown` stores.
+CROSS_TG = 1001
 
 # What an offer recorded of applying: the pair's decision and the review
 # on the same row. `None` is a review never decided on the card.
@@ -384,7 +388,9 @@ async def sown(database_url: str) -> None:
     """Telegram: a pair confirmed on its card and its candidate's review
     — both to land. YouTube: a pair confirmed on its card and rejected by
     a family command since, and its candidate's review on a channel marked
-    a seed since — both not to land."""
+    a seed since — both not to land. Across the platforms: a pair
+    confirmed on its card, naming a YouTube channel the inventory does not
+    hold, and its review — both to land."""
     database = Database(database_url)
     try:
         offer_id = await TELEGRAM.offered_for_review(database)
@@ -393,6 +399,9 @@ async def sown(database_url: str) -> None:
         await press_review(database, YOUTUBE, offer_id, SEED)
         await YOUTUBE.decide(database, SEED_N, 2, "rejected")
         await YOUTUBE.marked(database, 2, SEED)
+        await telegram(database, (CROSS_TG, "fake_cross", "Fake Cross", SEED))
+        offer_id = await offered(database, (CROSS_TG, channel_id(9)))
+        await reviewed_on(database, offer_id, "yt", channel_id(9))
     finally:
         await database.dispose()
 
@@ -421,9 +430,17 @@ def test_the_command_s_lines_count_both_platforms_and_both_kinds(
         f"{not_applied_pair}; 0 review decision(s) applied, 1 "
         f"{not_applied_review}"
     )
+    # A review under a pair across the platforms goes unapplied for one
+    # reason more: its pair's own decision did not land.
+    cross_line = (
+        "cross: 1 pair decision(s) applied, 0 "
+        f"{not_applied_pair}; 1 review decision(s) applied, 0 "
+        f"{not_applied_review}, or its pair's decision did not land"
+    )
     assert result.output.splitlines() == [
         telegram_line,
         youtube_line,
+        cross_line,
         # The rising offers' decisions, as before.
         f"0 decision(s) applied, 0 {not_applied_review}",
         f"youtube: 0 decision(s) applied, 0 {not_applied_review}",

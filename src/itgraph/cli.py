@@ -1473,7 +1473,9 @@ def apply_reviews() -> None:
     On possible families first, each platform's: a pair's decision, as
     `itgraph tg family` and `itgraph yt family` would record it, to a
     pair that still awaits review and whose offer was not withdrawn; then
-    the review of a candidate on its card. Then the rising offers',
+    the review of a candidate on its card. Then the same for the pairs
+    across the platforms, a confirmation of which makes the record of a
+    YouTube channel the inventory does not hold. Then the rising offers',
     both platforms' each once, oldest first, as `itgraph tg mark` and
     `itgraph yt mark` would apply them, to a channel still a candidate
     or a maybe. A pair or a channel decided some other way since keeps
@@ -1481,6 +1483,12 @@ def apply_reviews() -> None:
     counts only.
     """
     from itgraph.db.session import Database
+    from itgraph.derive.affiliation_offers import (
+        CROSS_REVIEW_NOT_LANDED,
+    )
+    from itgraph.derive.affiliation_offers import (
+        apply_cross as apply_cross_families,
+    )
     from itgraph.derive.affiliation_offers import (
         apply_telegram as apply_telegram_families,
     )
@@ -1495,12 +1503,16 @@ def apply_reviews() -> None:
         try:
             telegram_families = await apply_telegram_families(database)
             youtube_families = await apply_youtube_families(database)
+            cross_families = await apply_cross_families(database)
             telegram = await run_apply(database)
             youtube = await run_yt_apply(database)
         finally:
             await database.dispose()
         typer.echo(telegram_families.line("telegram"))
         typer.echo(youtube_families.line("youtube"))
+        typer.echo(
+            cross_families.line("cross", review_reason=CROSS_REVIEW_NOT_LANDED)
+        )
         typer.echo(telegram.line())
         typer.echo(youtube.line())
 

@@ -25,6 +25,7 @@ from tgfakes import (
     FakeTelegramClient,
     tl_channel,
 )
+from ytfakes import channel_id
 
 from itgraph.config import settings
 from itgraph.db.models import (
@@ -32,8 +33,13 @@ from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     CollectionCommand,
+    CrossAffiliationOffer,
     DiscoverySource,
     EdgeKind,
+    YtChannel,
+    YtChannelKind,
+    YtDiscoverySource,
+    YtLang,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_backfill import record_complete
@@ -1775,6 +1781,76 @@ async def test_the_strongest_pair_s_channel_is_resolved_first(
     await watch(client, database, max_cycles=10)
 
     assert client.resolved == [OTHER_RISING, RISING]
+
+
+async def cross_pair_awaiting(
+    database: Database, tg_id: int, *, score: float
+) -> None:
+    """A pair across the platforms raised for the bot, its card unsent: a
+    YouTube seed and a Telegram channel the inventory knows only by id."""
+    async with database.session() as session:
+        await create_discovered_channels(
+            session, tg_ids=[tg_id], discovered_via=DiscoverySource.FORWARD
+        )
+        session.add(
+            YtChannel(
+                channel_id=channel_id(1),
+                status=ChannelStatus.SEED,
+                kind=YtChannelKind.PERSONAL,
+                lang=YtLang.EN,
+                discovered_via=YtDiscoverySource.MANUAL,
+            )
+        )
+        session.add(
+            CrossAffiliationOffer(
+                tg_channel_id=tg_id, yt_channel_id=channel_id(1), score=score
+            )
+        )
+        await session.commit()
+
+
+async def test_a_cross_pair_s_channel_is_resolved_ahead_of_the_head_too(
+    database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pair across the platforms is a raised pair: its card waits on its
+    Telegram channel as Telegram's own does, and the loop names it by its
+    id in the log it keeps."""
+    await seed(database, FIRST, SECOND)
+    await rising_names(database, "fake_head")
+    await cross_pair_awaiting(database, RISING, score=1.0)
+    client = rising_client(
+        entities_by_id={RISING: tl_channel(RISING, username="fake_pair")}
+    )
+
+    with caplog.at_level(logging.INFO, logger="itgraph.tg.rising"):
+        stats = await watch(client, database, max_cycles=10)
+
+    assert client.resolved == [RISING]
+    assert stats.resolutions == 1
+    assert await journal(database) == [("watch", "id", "channel")]
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert f"resolving channel {RISING} of a pair awaiting its card" in logged
+    assert "fake_pair" not in logged
+
+
+async def test_a_pair_of_telegram_s_is_resolved_before_one_across_the_platforms(
+    database: Database, no_gap: None
+) -> None:
+    """However strong the one across the platforms reads: the two
+    detections' scores are not compared."""
+    await seed(database, FIRST, SECOND)
+    await pair_awaiting(database, RISING, score=1.0)
+    await cross_pair_awaiting(database, OTHER_RISING, score=9.0)
+    client = rising_client(
+        entities_by_id={
+            RISING: tl_channel(RISING, username="fake_pair"),
+            OTHER_RISING: tl_channel(OTHER_RISING, username="fake_next"),
+        }
+    )
+
+    await watch(client, database, max_cycles=10)
+
+    assert client.resolved == [RISING, OTHER_RISING]
 
 
 async def test_the_cap_holds_a_pair_s_channel(
