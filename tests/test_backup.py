@@ -236,7 +236,8 @@ def test_the_inventory_dump_keeps_the_affiliation_reviews(
     tmp_path: Path, fake_run: list[list[str]]
 ) -> None:
     """The family review itself — every confirm and reject, on both
-    platforms; the runs that proposed the pairs are re-computable."""
+    platforms and across them; the runs that proposed the pairs are
+    re-computable."""
     take_backup(inventory_kind(), tmp_path, now=NOW)
 
     tables = [
@@ -246,8 +247,10 @@ def test_the_inventory_dump_keeps_the_affiliation_reviews(
     ]
     assert "tg_affiliation_candidates" in tables
     assert "yt_affiliation_candidates" in tables
+    assert "affiliation_candidates" in tables
     assert "tg_affiliation_runs" not in tables
     assert "yt_affiliation_runs" not in tables
+    assert "affiliation_runs" not in tables
 
 
 @pytest.mark.parametrize("kind", [inventory_kind, full_kind])

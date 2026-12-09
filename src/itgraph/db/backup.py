@@ -59,8 +59,8 @@ logger = logging.getLogger(__name__)
 # search queries are the operator's words too, and which were tried is
 # what steers the next round of candidates. The affiliation candidates
 # are the family review itself — every confirm and reject — on both
-# platforms; today only the weekly full dump carries Telegram's, which
-# this closes while the list is open.
+# platforms and across them; today only the weekly full dump carries
+# Telegram's, which this closes while the list is open.
 INVENTORY_TABLES = (
     "tg_channels",
     "tg_backfill_state",
@@ -68,6 +68,7 @@ INVENTORY_TABLES = (
     "yt_channels",
     "yt_search_queries",
     "yt_affiliation_candidates",
+    "affiliation_candidates",
 )
 
 # UTC, and said so in the name: a dump taken at 13:08 local is stamped

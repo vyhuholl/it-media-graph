@@ -24,6 +24,7 @@ from tg_people_cases import ALL, CASES, ONE_OF_EACH, Case, newest_rule
 
 from itgraph.db.models import Base
 from itgraph.db.session import Database
+from itgraph.derive.affiliation_offers import ApplySummary, apply_cross
 from itgraph.yt.comments import AUTHOR_FIELDS, strip_authors
 
 FILES = ANSIBLE_DIR / "itgraph" / "files"
@@ -700,6 +701,22 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
             )
             is None
         )
+        # And the detection pass on the copy applies nothing of what was
+        # pressed in production: the channel's record is not made, and no
+        # family is recorded.
+        assert await apply_cross(database) == ApplySummary(0, 0, 0, 0)
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM yt_channels WHERE channel_id = $1",
+                FAKE_YT_OUTSIDE,
+            )
+            == 0
+        )
+        assert (
+            await connection.fetchval(
+                "SELECT decision FROM affiliation_candidates"
+            )
+        ) == "pending"
         # YouTube data is what the copy is for, as posts are.
         assert (
             await connection.fetchval(
