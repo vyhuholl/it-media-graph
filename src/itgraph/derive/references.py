@@ -86,7 +86,19 @@ _TEXT_LINK = re.compile(
     r"(?:https?://)?(?:www\.)?(?:t|telegram)\.(?:me|dog)/\S+",
     re.IGNORECASE,
 )
-_TEXT_MENTION = re.compile(r"@([A-Za-z][A-Za-z0-9_]{3,31})")
+
+# An e-mail address is no mention: in `hi@example.com` the `@` joins a
+# local part to a domain and names no channel `example`. So the
+# look-behind refuses an `@` written straight after a local part's
+# character, and the look-ahead a name that runs on into a domain's dot.
+# The look-ahead refuses a name cut short as well, which is what keeps
+# `@example.com` from being read as a shorter name when the whole one
+# fails — and a run longer than any username from being read as its
+# first 32 characters. A full stop that ends a sentence is no domain's:
+# no letter follows it.
+_TEXT_MENTION = re.compile(
+    r"(?<![\w.%+-])@([A-Za-z][A-Za-z0-9_]{3,31})(?![A-Za-z0-9_]|\.\w)"
+)
 
 # Punctuation a link picks up when it ends a sentence or sits in
 # brackets. Stripped before parsing — see `extract_text_references`.
@@ -293,7 +305,8 @@ def extract_text_references(text: str) -> list[Reference]:
     is the dominant form by a wide margin — 155 mentions against 34
     ``t.me``-shaped substrings, of which 22 name a channel — so the
     mention branch carries the signal and the link branch is the tidy
-    part.
+    part. An e-mail address in the text names nothing, not even as a
+    handle that resolves to no channel: see ``_TEXT_MENTION``.
 
     Deduplication is the caller's job, as it is for the entity reader.
     """

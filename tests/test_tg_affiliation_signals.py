@@ -80,6 +80,20 @@ def test_a_handle_outside_the_inventory_is_counted_not_proposed() -> None:
     assert result.refs_outside_inventory == 1
 
 
+def test_an_e_mail_address_is_no_mention() -> None:
+    """A contact e-mail at a host a channel carries as its username names
+    nobody: no pair with that channel, and nothing counted as outside the
+    inventory. A mention in the same description still proposes."""
+    result = description_references(
+        {A: "Подкаст @example_pod. По вопросам: hi@example_host.com"},
+        channel_by_username={"example_pod": B, "example_host": C},
+        known_channels=frozenset({A, B, C}),
+    )
+
+    assert [signal.pair for signal in result.signals] == [(A, B)]
+    assert result.refs_outside_inventory == 0
+
+
 def test_a_description_naming_its_own_channel_proposes_nothing() -> None:
     result = description_references(
         {A: "Это @example_main"},

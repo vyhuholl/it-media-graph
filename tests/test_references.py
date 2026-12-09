@@ -414,3 +414,29 @@ def test_the_same_channel_twice_is_two_references() -> None:
         Reference(username="example_main"),
         Reference(username="example_main"),
     ]
+
+
+# --- e-mail addresses, which are no mention ---------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A local part before the `@`, and a domain's dot after the name.
+        "По вопросам: hi@example_pod.com",
+        # The look-behind alone: a local part, and no domain's dot.
+        "Почта hi@example_pod",
+        # The look-ahead alone: no local part, and the name runs on into
+        # a domain's dot. Without it the name is cut to `example_po`.
+        "@example_pod.com",
+    ],
+)
+def test_an_e_mail_address_is_no_mention(text: str) -> None:
+    assert extract_text_references(text) == []
+
+
+def test_a_mention_ending_a_sentence_is_still_read() -> None:
+    """A full stop that ends a sentence is no domain's."""
+    assert extract_text_references("Читайте @example_pod.") == [
+        Reference(username="example_pod")
+    ]
