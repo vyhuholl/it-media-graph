@@ -144,6 +144,7 @@ from itgraph.bot.yt_review import (
     first_step as yt_first_step,
 )
 from itgraph.config import settings
+from itgraph.db import affiliation_offers as cross_families
 from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db import tg_weekly
 from itgraph.db import yt_affiliation_offers as yt_families
@@ -1360,6 +1361,10 @@ class _Drawn:
     # A candidate's card goes under its pair's, where that message is
     # known: a reply, which keeps the topic.
     reply_to: int | None = None
+    # Of a pair across the platforms a candidate is of either platform:
+    # whether the reviewed channel is YouTube's, which says where its
+    # card's delivery and decision are recorded.
+    youtube: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1373,9 +1378,9 @@ class _Retired:
 
 
 type _Mark = Callable[
-    [AsyncSession, int, datetime, int | None], Awaitable[None]
+    [AsyncSession, _Drawn, datetime, int | None], Awaitable[None]
 ]
-type _Fail = Callable[[AsyncSession, int, str], Awaitable[None]]
+type _Fail = Callable[[AsyncSession, _Drawn, str], Awaitable[None]]
 type _Due = Callable[
     [AsyncSession, YtAlertRoute | None], Awaitable[Sequence[_Drawn]]
 ]
@@ -1383,9 +1388,11 @@ type _Due = Callable[
 
 @dataclass(frozen=True, slots=True)
 class _Families:
-    """One platform's family offers as the pass reaches them — the cards
-    drawn, the records written — so that the pass is written once."""
+    """One source's family offers as the pass reaches them — the cards
+    drawn, the records written — so that the pass is written once: a
+    platform's pairs', or the pairs across the platforms'."""
 
+    offers: family.Offers
     said: str
     due_reviews: _Due
     review_sent: _Mark
@@ -1399,7 +1406,9 @@ class _Families:
     card_lost: Callable[[AsyncSession, int, datetime], Awaitable[None]]
 
 
-def _tg_named(side: tg_families.Side, channel_id: int) -> family.Named:
+def _tg_named(
+    side: tg_families.Side | cross_families.TelegramSide, channel_id: int
+) -> family.Named:
     """A Telegram channel as a family card names it: by its username,
     linked; by its id where its resolution gave it none."""
     return family.Named(
@@ -1410,9 +1419,12 @@ def _tg_named(side: tg_families.Side, channel_id: int) -> family.Named:
     )
 
 
-def _yt_named(side: yt_families.Side, channel_id: str) -> family.Named:
+def _yt_named(
+    side: yt_families.Side | cross_families.YoutubeSide, channel_id: str
+) -> family.Named:
     """A YouTube channel as a family card names it: by its title, linked
-    to its channel; by its id where no payload holds a title."""
+    to its channel; by its id where no payload holds a title — for a
+    channel the inventory does not hold, which has neither."""
     view = read_channel(side.payload)
     return family.Named(
         name=view.title,
@@ -1494,7 +1506,7 @@ async def _yt_due_reviews(
                 _yt_named(review.channel, review.review_channel_id),
                 _yt_named(review.other, review.other_channel_id),
             ),
-            family.first_step(review.id, youtube=True),
+            family.first_step(review.id, family.Offers.YOUTUBE),
             reply_to=review.message_id,
         )
         if not review.reviewed_elsewhere
@@ -1529,7 +1541,7 @@ def _yt_pair(card: yt_families.Card) -> _Drawn:
             _yt_named(card.b, card.channel_b),
             card.evidence,
         ),
-        family.pair_step(card.id, youtube=True),
+        family.pair_step(card.id, family.Offers.YOUTUBE),
     )
 
 
@@ -1542,8 +1554,87 @@ def _yt_retired(
     return _retiring(yt_families.stale_cards(session, route), _yt_pair, limit)
 
 
+# --- the pairs across the platforms ---------------------------------------
+
+
+async def _cross_due_reviews(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """The candidate's cards of the pairs across the platforms that are
+    due, as the pass sends them: a candidate's of either platform, its
+    buttons the reviewed channel's platform's; one whose channel was
+    reviewed some other way drawn closed."""
+    drawn: list[_Drawn] = []
+    for review in await cross_families.claim_reviews(session):
+        youtube = review.platform == "yt"
+        channel = (
+            _yt_named(review.youtube, str(review.review_channel_id))
+            if youtube
+            else _tg_named(review.telegram, int(review.review_channel_id))
+        )
+        other = (
+            _tg_named(review.telegram, int(review.other_channel_id))
+            if youtube
+            else _yt_named(review.youtube, str(review.other_channel_id))
+        )
+        drawn.append(
+            _Drawn(
+                review.id,
+                family.render_review(channel, other),
+                family.first_step(
+                    review.id, family.Offers.CROSS, youtube=youtube
+                ),
+                reply_to=review.message_id,
+                youtube=youtube,
+            )
+            if not review.reviewed_elsewhere
+            else _Drawn(review.id, closed=True, youtube=youtube)
+        )
+    return drawn
+
+
+async def _cross_due_cards(
+    session: AsyncSession, route: YtAlertRoute | None
+) -> Sequence[_Drawn]:
+    """The pairs across the platforms' cards that are due, as the pass
+    sends them: one whose pair no longer awaits review, or is one family
+    now, drawn closed; one with no seed on a side left out, as the review
+    list leaves it."""
+    return [
+        _cross_pair(card)
+        if card.decision is AffiliationDecision.PENDING and not card.one_family
+        else _Drawn(card.id, closed=True)
+        for card in await cross_families.claim_cards(session)
+        if card.has_seed
+    ]
+
+
+def _cross_pair(card: cross_families.Card) -> _Drawn:
+    """A pair across the platforms' card, as the pass sends it."""
+    return _Drawn(
+        card.id,
+        family.render_cross_pair(
+            _tg_named(card.telegram, card.tg_channel_id),
+            _yt_named(card.youtube, card.yt_channel_id),
+            card.evidence,
+            (card.joins_tg, card.joins_yt),
+        ),
+        family.pair_step(card.id, family.Offers.CROSS),
+    )
+
+
+def _cross_retired(
+    session: AsyncSession, route: YtAlertRoute | None, limit: int
+) -> Awaitable[Sequence[_Retired]]:
+    """The pairs across the platforms' sent cards that lost their
+    question, strongest first as they were sent, at most ``limit``."""
+    return _retiring(cross_families.stale_cards(session), _cross_pair, limit)
+
+
 async def _retiring(
-    stale: Awaitable[Sequence[tg_families.Card | yt_families.Card]],
+    stale: Awaitable[
+        Sequence[tg_families.Card | yt_families.Card | cross_families.Card]
+    ],
     draw: Callable[[Any], _Drawn],
     limit: int,
 ) -> Sequence[_Retired]:
@@ -1581,24 +1672,23 @@ def _family_turn() -> asyncio.Lock:
 
 
 _TELEGRAM_FAMILIES = _Families(
+    offers=family.Offers.TELEGRAM,
     said="telegram",
     due_reviews=_tg_due_reviews,
-    review_sent=lambda session, offer_id, at, message_id: (
+    review_sent=lambda session, card, at, message_id: (
         tg_families.mark_review_sent(
-            session, offer_id, at=at, message_id=message_id
+            session, card.id, at=at, message_id=message_id
         )
     ),
-    review_failed=lambda session, offer_id, error: (
-        tg_families.mark_review_failed(session, offer_id, error=error)
+    review_failed=lambda session, card, error: tg_families.mark_review_failed(
+        session, card.id, error=error
     ),
     due_cards=_tg_due_cards,
-    card_sent=lambda session, offer_id, at, message_id: (
-        tg_families.mark_card_sent(
-            session, offer_id, at=at, message_id=message_id
-        )
+    card_sent=lambda session, card, at, message_id: tg_families.mark_card_sent(
+        session, card.id, at=at, message_id=message_id
     ),
-    card_failed=lambda session, offer_id, error: tg_families.mark_card_failed(
-        session, offer_id, error=error
+    card_failed=lambda session, card, error: tg_families.mark_card_failed(
+        session, card.id, error=error
     ),
     retired=_tg_retired,
     card_lost=lambda session, offer_id, at: tg_families.mark_card_lost(
@@ -1607,24 +1697,23 @@ _TELEGRAM_FAMILIES = _Families(
 )
 
 _YOUTUBE_FAMILIES = _Families(
+    offers=family.Offers.YOUTUBE,
     said="youtube",
     due_reviews=_yt_due_reviews,
-    review_sent=lambda session, offer_id, at, message_id: (
+    review_sent=lambda session, card, at, message_id: (
         yt_families.mark_review_sent(
-            session, offer_id, at=at, message_id=message_id
+            session, card.id, at=at, message_id=message_id
         )
     ),
-    review_failed=lambda session, offer_id, error: (
-        yt_families.mark_review_failed(session, offer_id, error=error)
+    review_failed=lambda session, card, error: yt_families.mark_review_failed(
+        session, card.id, error=error
     ),
     due_cards=_yt_due_cards,
-    card_sent=lambda session, offer_id, at, message_id: (
-        yt_families.mark_card_sent(
-            session, offer_id, at=at, message_id=message_id
-        )
+    card_sent=lambda session, card, at, message_id: yt_families.mark_card_sent(
+        session, card.id, at=at, message_id=message_id
     ),
-    card_failed=lambda session, offer_id, error: yt_families.mark_card_failed(
-        session, offer_id, error=error
+    card_failed=lambda session, card, error: yt_families.mark_card_failed(
+        session, card.id, error=error
     ),
     retired=_yt_retired,
     card_lost=lambda session, offer_id, at: yt_families.mark_card_lost(
@@ -1632,19 +1721,59 @@ _YOUTUBE_FAMILIES = _Families(
     ),
 )
 
+_CROSS_FAMILIES = _Families(
+    offers=family.Offers.CROSS,
+    said="cross",
+    due_reviews=_cross_due_reviews,
+    # A review of either platform: written in the group of the one the
+    # reviewed channel is of.
+    review_sent=lambda session, card, at, message_id: (
+        cross_families.mark_review_sent(
+            session,
+            card.id,
+            platform="yt" if card.youtube else "tg",
+            at=at,
+            message_id=message_id,
+        )
+    ),
+    review_failed=lambda session, card, error: (
+        cross_families.mark_review_failed(
+            session,
+            card.id,
+            platform="yt" if card.youtube else "tg",
+            error=error,
+        )
+    ),
+    due_cards=_cross_due_cards,
+    card_sent=lambda session, card, at, message_id: (
+        cross_families.mark_card_sent(
+            session, card.id, at=at, message_id=message_id
+        )
+    ),
+    card_failed=lambda session, card, error: cross_families.mark_card_failed(
+        session, card.id, error=error
+    ),
+    retired=_cross_retired,
+    card_lost=lambda session, offer_id, at: cross_families.mark_card_lost(
+        session, offer_id, at=at
+    ),
+)
 
-def _families_of(destination: Destination) -> _Families | None:
-    """The platform's family offers a destination takes: Telegram's to its
-    own destination, YouTube's to a topic of its chat — or ``None`` where
-    this destination takes none."""
+
+def _families_of(destination: Destination) -> tuple[_Families, ...]:
+    """The family offers a destination takes, in the order it sends them:
+    to Telegram's destination its own pairs' and then the pairs across the
+    platforms' — a pair of which always has a Telegram channel; to a topic
+    of YouTube's chat YouTube's pairs'. Nothing where this destination
+    takes none."""
     if destination.platform is Platform.TELEGRAM:
-        return _TELEGRAM_FAMILIES
+        return _TELEGRAM_FAMILIES, _CROSS_FAMILIES
     if (
         destination.platform is Platform.YOUTUBE
         and destination.route is not None
     ):
-        return _YOUTUBE_FAMILIES
-    return None
+        return (_YOUTUBE_FAMILIES,)
+    return ()
 
 
 async def _deliver_family_cards(
@@ -1656,7 +1785,7 @@ async def _deliver_family_cards(
     now: datetime,
 ) -> None:
     """Send this destination's possible families, raised by the unattended
-    detection: first a candidate's cards, then the pairs'.
+    detection: each source's candidate's cards, then its pairs'.
 
     A candidate's card was asked for by a press — the operator's own act
     — and goes whatever the hour, under its pair's card where that
@@ -1671,38 +1800,40 @@ async def _deliver_family_cards(
     Telegram a card also waits for a channel that has no identity yet and
     was never tried — the claim leaves it out, and the poll loop resolves
     the channel ahead of its ranking; one that was tried and failed is
-    sent naming the channel by its id.
+    sent naming the channel by its id. A YouTube channel the inventory
+    does not hold waits for nothing: its card names it by its id.
 
-    Telegram's pairs go to Telegram's destination. A YouTube pair goes to
-    the Russian topic when a seed on a side is `ru` and to the English one
-    otherwise, each topic claiming its own.
+    Telegram's pairs go to Telegram's destination, and the pairs across
+    the platforms after them, whatever the language of a YouTube seed on a
+    side. A YouTube pair goes to the Russian topic when a seed on a side
+    is `ru` and to the English one otherwise, each topic claiming its own.
     """
-    families = _families_of(destination)
-    if families is None:
-        return
-    await _send_family_reviews(database, destination, sender, stats, families)
-    if destination.is_quiet(now):
-        return
-    async with database.session() as session:
-        cards = await families.due_cards(session, destination.route)
-    for card in cards:
-        if card.closed:
-            logger.info(
-                "family card %d (%s) closed unsent: its pair was decided "
-                "or made one family some other way",
-                card.id,
-                families.said,
-            )
-    await _send_family_cards(
-        database,
-        destination,
-        sender,
-        stats,
-        cards,
-        said=families.said,
-        mark=families.card_sent,
-        fail=families.card_failed,
-    )
+    for families in _families_of(destination):
+        await _send_family_reviews(
+            database, destination, sender, stats, families
+        )
+        if destination.is_quiet(now):
+            continue
+        async with database.session() as session:
+            cards = await families.due_cards(session, destination.route)
+        for card in cards:
+            if card.closed:
+                logger.info(
+                    "family card %d (%s) closed unsent: its pair was decided "
+                    "or made one family some other way",
+                    card.id,
+                    families.said,
+                )
+        await _send_family_cards(
+            database,
+            destination,
+            sender,
+            stats,
+            cards,
+            said=families.said,
+            mark=families.card_sent,
+            fail=families.card_failed,
+        )
 
 
 async def _send_family_reviews(
@@ -1752,8 +1883,12 @@ async def send_family_review(
     destination: Destination,
     sender: Sender,
     offer_id: int,
+    *,
+    offers: family.Offers,
 ) -> None:
-    """Send the candidate's card a press on a pair's card just asked for.
+    """Send the candidate's card a press on a pair's card just asked for,
+    on the offers the press is on — its id alone would name an offer of
+    another source's as well.
 
     Whatever the hour — the operator's own act — and under the pair's
     card, as a later pass would send it: the same drawing and the same
@@ -1762,7 +1897,10 @@ async def send_family_review(
     card is not due to this destination: its channel was reviewed some
     other way in the meantime, or it belongs to another topic.
     """
-    families = _families_of(destination)
+    families = next(
+        (one for one in _families_of(destination) if one.offers is offers),
+        None,
+    )
     if families is None:
         return
     await _send_family_reviews(
@@ -1794,7 +1932,7 @@ async def _send_family_cards(
     for card in drawn:
         if card.closed:
             async with database.session() as session:
-                await mark(session, card.id, datetime.now(UTC), None)
+                await mark(session, card, datetime.now(UTC), None)
             continue
         try:
             message_id = await sender.send(
@@ -1815,13 +1953,11 @@ async def _send_family_cards(
                 exc_info=True,
             )
             async with database.session() as session:
-                await fail(
-                    session, card.id, f"{type(exc).__name__}: {exc}"[:500]
-                )
+                await fail(session, card, f"{type(exc).__name__}: {exc}"[:500])
             stats.failed += 1
             return
         async with database.session() as session:
-            await mark(session, card.id, datetime.now(UTC), message_id)
+            await mark(session, card, datetime.now(UTC), message_id)
         stats.families += 1
 
 
@@ -1849,37 +1985,35 @@ async def _close_family_cards(
     pass; a message the chat no longer holds — deleted by hand — is given
     up and marked, so that it is not asked for on every pass for ever.
     """
-    families = _families_of(destination)
-    if families is None:
-        return
-    async with database.session() as session:
-        due = await families.retired(session, destination.route, BATCH)
-    for card in due:
-        try:
-            outcome = await sender.close_card(
-                destination, card.message_id, card.text
-            )
-        except Exception:
-            logger.warning(
-                "could not close family card %d (%s)",
-                card.id,
-                families.said,
-                exc_info=True,
-            )
-            stats.failed += 1
-            continue
-        if outcome is Edit.GONE:
-            logger.info(
-                "the message of family card %d (%s) is gone; its closing "
-                "is given up",
-                card.id,
-                families.said,
-            )
-            stats.given_up += 1
-        else:
-            stats.closed += 1
+    for families in _families_of(destination):
         async with database.session() as session:
-            await families.card_lost(session, card.id, datetime.now(UTC))
+            due = await families.retired(session, destination.route, BATCH)
+        for card in due:
+            try:
+                outcome = await sender.close_card(
+                    destination, card.message_id, card.text
+                )
+            except Exception:
+                logger.warning(
+                    "could not close family card %d (%s)",
+                    card.id,
+                    families.said,
+                    exc_info=True,
+                )
+                stats.failed += 1
+                continue
+            if outcome is Edit.GONE:
+                logger.info(
+                    "the message of family card %d (%s) is gone; its closing "
+                    "is given up",
+                    card.id,
+                    families.said,
+                )
+                stats.given_up += 1
+            else:
+                stats.closed += 1
+            async with database.session() as session:
+                await families.card_lost(session, card.id, datetime.now(UTC))
 
 
 # What one item of a list's parts is: an entry, a second wind entry, or the

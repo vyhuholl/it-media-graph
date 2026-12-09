@@ -17,6 +17,7 @@ from itgraph.bot.family import (
     NO,
     YES,
     Named,
+    Offers,
     PairPress,
     closed_line,
     first_step,
@@ -501,7 +502,7 @@ def test_a_pair_s_card_carries_yes_and_no() -> None:
         (YES, f"tf:{OFFER}:yes"),
         (NO, f"tf:{OFFER}:no"),
     ]
-    assert buttons(pair_step(OFFER, youtube=True)) == [
+    assert buttons(pair_step(OFFER, Offers.YOUTUBE)) == [
         (YES, f"yf:{OFFER}:yes"),
         (NO, f"yf:{OFFER}:no"),
     ]
@@ -525,11 +526,12 @@ def test_each_label_and_step_equals_the_rising_card_s(youtube: bool) -> None:
     review = yt_review if youtube else tg_review
     prefix = "yr" if youtube else "tr"
     spelled = prefix + ":"
+    offers = Offers.YOUTUBE if youtube else Offers.TELEGRAM
     for mine, theirs in zip(
         (
-            first_step(OFFER, youtube=youtube),
-            kinds(OFFER, youtube=youtube),
-            reasons(OFFER, youtube=youtube),
+            first_step(OFFER, offers),
+            kinds(OFFER, offers),
+            reasons(OFFER, offers),
         ),
         (review.first_step(OFFER), review.kinds(OFFER), review.reasons(OFFER)),
         strict=True,
@@ -569,7 +571,7 @@ def test_a_press_round_trips() -> None:
     assert parse_pair(f"tf:{OFFER}:yes") == PairPress(
         OFFER, AffiliationDecision.CONFIRMED
     )
-    assert parse_pair(f"yf:{OFFER}:no", youtube=True) == PairPress(
+    assert parse_pair(f"yf:{OFFER}:no", Offers.YOUTUBE) == PairPress(
         OFFER, AffiliationDecision.REJECTED
     )
     assert parse_tg_review(f"tr:{OFFER}:reason:other_scene") == Press(
@@ -624,7 +626,7 @@ def test_a_pair_s_parser_refuses_another_prefix_s_data(
 def test_youtube_s_pair_parser_refuses_another_prefix_s_data(
     data: str | None,
 ) -> None:
-    assert parse_pair(data, youtube=True) is None
+    assert parse_pair(data, Offers.YOUTUBE) is None
 
 
 @pytest.mark.parametrize(
@@ -652,9 +654,9 @@ def test_every_builder_is_reached_by_a_press() -> None:
         (lambda: first_step(1), parse_tg_review),
         (lambda: kinds(1), parse_tg_review),
         (lambda: reasons(1), parse_tg_review),
-        (lambda: first_step(1, youtube=True), parse_yt_review),
-        (lambda: kinds(1, youtube=True), parse_yt_review),
-        (lambda: reasons(1, youtube=True), parse_yt_review),
+        (lambda: first_step(1, Offers.YOUTUBE), parse_yt_review),
+        (lambda: kinds(1, Offers.YOUTUBE), parse_yt_review),
+        (lambda: reasons(1, Offers.YOUTUBE), parse_yt_review),
         (lambda: languages(1, YtChannelKind.MEDIA), parse_yt_review),
     ]
     for build, read in keyboards:

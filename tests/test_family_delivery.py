@@ -128,6 +128,13 @@ class Platform:
         return self.offers.replace("_offers", "_candidates")
 
     @property
+    def pressed_on(self) -> family.Offers:
+        """Which offers a press on the platform's cards is on."""
+        return (
+            family.Offers.YOUTUBE if self.youtube else family.Offers.TELEGRAM
+        )
+
+    @property
     def inventory(self) -> str:
         """The platform's table of channels, which a review is written
         into."""
@@ -838,7 +845,7 @@ async def test_a_candidate_s_card_a_press_could_not_send_is_sent_under_the_pair(
     assert card[0] == candidate_card(platform)
     assert card[1].topic_id == platform.topic
     assert card[2] is False
-    assert card[3] == first_step(offer_id, youtube=platform.youtube)
+    assert card[3] == first_step(offer_id, offers=platform.pressed_on)
     assert card[4] == 501
     [row] = await platform.rows(database)
     assert (row["review_sent"], row["review_message_id"]) == (True, 7001)
@@ -924,7 +931,13 @@ async def test_a_press_and_a_pass_at_once_send_the_candidate_once(
     a_pass = asyncio.create_task(deliver(database, sender))
     await asyncio.wait_for(sender.entered.wait(), timeout=10)
     pressed = asyncio.create_task(
-        send_family_review(database, destination, sender, offer_id)
+        send_family_review(
+            database,
+            destination,
+            sender,
+            offer_id,
+            offers=platform.pressed_on,
+        )
     )
 
     # A second is far more than a press's own send takes, unheld.

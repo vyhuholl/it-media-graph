@@ -23,11 +23,13 @@ only its own handler — and what a press records names nobody: the
 handlers read the button's data and the message, never who pressed.
 
 So is a press on a possible family's cards (`bot/family.py`): a pair's
-card — `tf:` on Telegram, `yf:` on YouTube — records «Да» or «Нет» on the
-pair's row, and where «Да» lands on a pair with a candidate, sends that
-channel's card at once under the pair's, whatever the hour; the
-candidate's card — `tr:` and `yr:` — records its review on the same row.
-Each prefix answers only its own handler. A
+card — `tf:` on Telegram, `yf:` on YouTube, `cf:` on a pair across the
+platforms — records «Да» or «Нет» on the pair's row, and where «Да» lands
+on a pair with a candidate, sends that channel's card at once under the
+pair's, whatever the hour; the candidate's card — `tr:` and `yr:`, and
+`ct:` or `cy:` for a candidate of either platform on a pair across the
+platforms — records its review on the same row. Each prefix answers only
+its own handler. A
 press on an alert's top-comments button (`tg:` or `yt:`) is taken the same
 way, and sends the top comments of its post or video as a reply to the
 message it is on; it writes nothing, and the button stays.
@@ -36,6 +38,7 @@ message it is on; it writes nothing, and the button stays.
 import logging
 from collections.abc import Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -99,14 +102,18 @@ from itgraph.bot.yt_review import (
     reasons as yt_reasons,
 )
 from itgraph.config import settings
+from itgraph.db import affiliation_offers as cross_families
 from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db import yt_affiliation_offers as yt_families
 from itgraph.db.models import (
     AffiliationDecision,
+    ChannelKind,
     ChannelStatus,
+    RejectReason,
     YtAlertRoute,
     YtChannelKind,
     YtLang,
+    YtRejectReason,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_offers import offer_state, record_decision
@@ -134,12 +141,16 @@ YT_REVIEW_BUTTON = r"^yv:"
 # What an alert's top-comments button sends, on either platform;
 # `bot/top_comments.py` reads the rest.
 TOP_COMMENTS_BUTTON = r"^(tg|yt):\d+$"
-# What a possible family's cards send: a pair's on Telegram and on
-# YouTube, and a candidate's on either; `bot/family.py` reads the rest.
+# What a possible family's cards send: a pair's on Telegram, on YouTube
+# and across the platforms, and a candidate's on either — of either
+# platform, for a pair across the platforms; `bot/family.py` reads the
+# rest.
 TG_FAMILY_BUTTON = r"^tf:"
 YT_FAMILY_BUTTON = r"^yf:"
 TG_FAMILY_REVIEW_BUTTON = r"^tr:"
 YT_FAMILY_REVIEW_BUTTON = r"^yr:"
+CROSS_FAMILY_BUTTON = r"^cf:"
+CROSS_FAMILY_REVIEW_BUTTON = r"^c[ty]:"
 
 # What a press is answered with when it decides nothing.
 DECIDED = "уже размечено"
@@ -520,22 +531,49 @@ def build_dispatcher(
     @dispatcher.callback_query(F.data.regexp(TG_FAMILY_BUTTON))
     async def tg_family(query: CallbackQuery) -> None:
         """A press on a Telegram pair's card."""
-        await _decide_pair(query, database, destinations, youtube=False)
+        await _decide_pair(
+            query, database, destinations, offers=family.Offers.TELEGRAM
+        )
 
     @dispatcher.callback_query(F.data.regexp(YT_FAMILY_BUTTON))
     async def yt_family(query: CallbackQuery) -> None:
         """A press on a YouTube pair's card."""
-        await _decide_pair(query, database, destinations, youtube=True)
+        await _decide_pair(
+            query, database, destinations, offers=family.Offers.YOUTUBE
+        )
+
+    @dispatcher.callback_query(F.data.regexp(CROSS_FAMILY_BUTTON))
+    async def cross_family(query: CallbackQuery) -> None:
+        """A press on the card of a pair across the platforms."""
+        await _decide_pair(
+            query, database, destinations, offers=family.Offers.CROSS
+        )
 
     @dispatcher.callback_query(F.data.regexp(TG_FAMILY_REVIEW_BUTTON))
     async def tg_family_review(query: CallbackQuery) -> None:
         """A press on a Telegram candidate's card."""
-        await _review_family(query, database, youtube=False)
+        await _review_family(
+            query, database, offers=family.Offers.TELEGRAM, youtube=False
+        )
 
     @dispatcher.callback_query(F.data.regexp(YT_FAMILY_REVIEW_BUTTON))
     async def yt_family_review(query: CallbackQuery) -> None:
         """A press on a YouTube candidate's card."""
-        await _review_family(query, database, youtube=True)
+        await _review_family(
+            query, database, offers=family.Offers.YOUTUBE, youtube=True
+        )
+
+    @dispatcher.callback_query(F.data.regexp(CROSS_FAMILY_REVIEW_BUTTON))
+    async def cross_family_review(query: CallbackQuery) -> None:
+        """A press on a candidate's card under a pair across the platforms:
+        of whichever platform's channel the card is for, as its prefix
+        says."""
+        await _review_family(
+            query,
+            database,
+            offers=family.Offers.CROSS,
+            youtube=(query.data or "").startswith(family.CROSS_YT_REVIEW),
+        )
 
     @dispatcher.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
     async def top_comments(query: CallbackQuery) -> None:
@@ -635,9 +673,10 @@ async def _decide_pair(
     database: Database,
     destinations: Sequence[Destination],
     *,
-    youtube: bool,
+    offers: family.Offers,
 ) -> None:
-    """A press on a possible family's card, on either platform.
+    """A press on a possible family's card, on the offers named: a
+    platform's pairs', or the pairs across the platforms'.
 
     «Да» or «Нет» records the pair's decision once — on a card the bot
     sent that has none and was not withdrawn — and the card then says it
@@ -648,7 +687,7 @@ async def _decide_pair(
     was withdrawn; on a card this database does not know, that there is
     no such offer. Who pressed is never read.
     """
-    press = family.parse_pair(query.data, youtube=youtube)
+    press = family.parse_pair(query.data, offers=offers)
     message = query.message
     bot = query.bot
     if press is None or bot is None or not isinstance(message, Message):
@@ -656,23 +695,23 @@ async def _decide_pair(
         return
 
     async with database.session() as session:
-        state = await _pair_state(session, press.offer_id, youtube=youtube)
+        state = await _pair_state(session, press.offer_id, offers)
         recorded = (
             state is not None
             and state.sent
             and not state.withdrawn
             and state.decision is None
             and await _record_pair(
-                session, press.offer_id, press.decision, youtube=youtube
+                session, press.offer_id, press.decision, offers=offers
             )
         )
         started = (
             recorded
             and press.decision is AffiliationDecision.CONFIRMED
-            and await _start_review(session, press.offer_id, youtube=youtube)
+            and await _start_review(session, press.offer_id, offers=offers)
         )
         if not recorded:
-            state = await _pair_state(session, press.offer_id, youtube=youtube)
+            state = await _pair_state(session, press.offer_id, offers)
 
     if state is None or not state.sent:
         await query.answer(UNKNOWN)
@@ -687,8 +726,13 @@ async def _decide_pair(
         )
         if started:
             # The topic the pair's card is in is among the destinations;
-            # the others have nothing due for this offer and send none.
-            platform = Platform.YOUTUBE if youtube else Platform.TELEGRAM
+            # the others have nothing due for this offer and send none. A
+            # pair across the platforms has its card in Telegram's.
+            platform = (
+                Platform.YOUTUBE
+                if offers is family.Offers.YOUTUBE
+                else Platform.TELEGRAM
+            )
             sender = BotSender(bot)
             for destination in destinations:
                 if (
@@ -696,7 +740,11 @@ async def _decide_pair(
                     and destination.chat_id == message.chat.id
                 ):
                     await send_family_review(
-                        database, destination, sender, press.offer_id
+                        database,
+                        destination,
+                        sender,
+                        press.offer_id,
+                        offers=offers,
                     )
         return
     if state.decision is not None:
@@ -709,12 +757,21 @@ async def _decide_pair(
 
 
 async def _pair_state(
-    session: AsyncSession, offer_id: int, *, youtube: bool
-) -> tg_families.OfferState | yt_families.OfferState | None:
-    """Where a pressed pair's offer stands, on its platform."""
-    if youtube:
-        return await yt_families.offer_state(session, offer_id)
-    return await tg_families.offer_state(session, offer_id)
+    session: AsyncSession, offer_id: int, offers: family.Offers
+) -> (
+    tg_families.OfferState
+    | yt_families.OfferState
+    | cross_families.OfferState
+    | None
+):
+    """Where a pressed pair's offer stands, on the offers a press is on."""
+    match offers:
+        case family.Offers.CROSS:
+            return await cross_families.offer_state(session, offer_id)
+        case family.Offers.YOUTUBE:
+            return await yt_families.offer_state(session, offer_id)
+        case _:
+            return await tg_families.offer_state(session, offer_id)
 
 
 async def _record_pair(
@@ -722,139 +779,287 @@ async def _record_pair(
     offer_id: int,
     decision: AffiliationDecision,
     *,
-    youtube: bool,
+    offers: family.Offers,
 ) -> bool:
-    if youtube:
-        return await yt_families.record_decision(
-            session, offer_id, decision=decision
-        )
-    return await tg_families.record_decision(
-        session, offer_id, decision=decision
-    )
+    match offers:
+        case family.Offers.CROSS:
+            return await cross_families.record_decision(
+                session, offer_id, decision=decision
+            )
+        case family.Offers.YOUTUBE:
+            return await yt_families.record_decision(
+                session, offer_id, decision=decision
+            )
+        case _:
+            return await tg_families.record_decision(
+                session, offer_id, decision=decision
+            )
 
 
 def _candidate[Id: (int, str)](
-    *sides: tuple[Id, ChannelStatus],
+    *sides: tuple[Id, ChannelStatus | None],
 ) -> Id | None:
     """The channel of a pair that is still a candidate, where there is
     one. A pair is shown with a seed on a side, so there is at most
-    one."""
+    one. A channel the inventory does not hold has no status, and is
+    reviewed as a candidate is: its record is what the review lands on
+    once the pair's confirmation made it."""
     for channel_id, status in sides:
-        if status is ChannelStatus.CANDIDATE:
+        if status is None or status is ChannelStatus.CANDIDATE:
             return channel_id
     return None
 
 
 async def _start_review(
-    session: AsyncSession, offer_id: int, *, youtube: bool
+    session: AsyncSession, offer_id: int, *, offers: family.Offers
 ) -> bool:
     """Say which channel of a confirmed pair is to be reviewed; whether
     there was one to review."""
+    match offers:
+        case family.Offers.CROSS:
+            card = await cross_families.card(session, offer_id)
+            if card is None:
+                return False
+            # A shown pair holds at most one channel that is not a seed.
+            if card.telegram.status is ChannelStatus.CANDIDATE:
+                return await cross_families.start_review(
+                    session,
+                    offer_id,
+                    platform="tg",
+                    channel_id=card.tg_channel_id,
+                )
+            reviewed = _candidate((card.yt_channel_id, card.youtube.status))
+            return reviewed is not None and await cross_families.start_review(
+                session, offer_id, platform="yt", channel_id=reviewed
+            )
+        case family.Offers.YOUTUBE:
+            yt_card = await yt_families.card(session, offer_id)
+            if yt_card is None:
+                return False
+            yt_channel_id = _candidate(
+                (yt_card.channel_a, yt_card.a.status),
+                (yt_card.channel_b, yt_card.b.status),
+            )
+            return (
+                yt_channel_id is not None
+                and await yt_families.start_review(
+                    session, offer_id, channel_id=yt_channel_id
+                )
+            )
+        case _:
+            tg_card = await tg_families.card(session, offer_id)
+            if tg_card is None:
+                return False
+            tg_channel_id = _candidate(
+                (tg_card.channel_a, tg_card.a.status),
+                (tg_card.channel_b, tg_card.b.status),
+            )
+            return (
+                tg_channel_id is not None
+                and await tg_families.start_review(
+                    session, offer_id, channel_id=tg_channel_id
+                )
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class _Review:
+    """A candidate's review as the press handler reads it, from whichever
+    offers it is on: its card's delivery, its decision and its choices — a
+    Telegram review's kind and reason, a YouTube review's kind, language
+    and reason — and the reviewed YouTube channel's payload language."""
+
+    sent: bool
+    withdrawn: bool
+    decision: ChannelStatus | None = None
+    kind: ChannelKind | None = None
+    reason: RejectReason | None = None
+    yt_kind: YtChannelKind | None = None
+    language: YtLang | None = None
+    yt_reason: YtRejectReason | None = None
+    known_language: YtLang | None = None
+
+
+async def _review_state(
+    session: AsyncSession, offer_id: int, offers: family.Offers
+) -> _Review | None:
+    """Where a pressed candidate's review stands, on the offers a press is
+    on; ``None`` for an id this database lacks."""
+    match offers:
+        case family.Offers.CROSS:
+            cross = await cross_families.offer_state(session, offer_id)
+            if cross is None:
+                return None
+            return _Review(
+                cross.review_sent,
+                cross.withdrawn,
+                cross.review_decision,
+                kind=cross.review_kind,
+                reason=cross.review_reason,
+                yt_kind=cross.review_yt_kind,
+                language=cross.review_language,
+                yt_reason=cross.review_yt_reason,
+                known_language=cross.known_language,
+            )
+        case family.Offers.YOUTUBE:
+            youtube = await yt_families.offer_state(session, offer_id)
+            if youtube is None:
+                return None
+            return _Review(
+                youtube.review_sent,
+                youtube.withdrawn,
+                youtube.review_decision,
+                yt_kind=youtube.review_kind,
+                language=youtube.review_language,
+                yt_reason=youtube.review_reason,
+                known_language=youtube.known_language,
+            )
+        case _:
+            telegram = await tg_families.offer_state(session, offer_id)
+            if telegram is None:
+                return None
+            return _Review(
+                telegram.review_sent,
+                telegram.withdrawn,
+                telegram.review_decision,
+                kind=telegram.review_kind,
+                reason=telegram.review_reason,
+            )
+
+
+def _review_press(
+    data: str | None, offers: family.Offers, *, youtube: bool
+) -> Press | YtPress | None:
+    """A candidate's button data as the rising review's press, on the
+    offers a press is on and for a channel of the platform named;
+    ``None`` for anything else."""
+    match (offers, youtube):
+        case (family.Offers.CROSS, True):
+            return family.parse_cross_yt_review(data)
+        case (family.Offers.CROSS, False):
+            return family.parse_cross_tg_review(data)
+        case (_, True):
+            return family.parse_yt_review(data)
+        case _:
+            return family.parse_tg_review(data)
+
+
+def _decided(
+    press: Press | YtPress, state: _Review, *, youtube: bool
+) -> Decision | YtDecision | None:
+    """What a deciding press decides, as the platform's `mark` command
+    would record it; ``None`` for a press that decides nothing."""
     if youtube:
-        yt_card = await yt_families.card(session, offer_id)
-        if yt_card is None:
-            return False
-        yt_channel_id = _candidate(
-            (yt_card.channel_a, yt_card.a.status),
-            (yt_card.channel_b, yt_card.b.status),
+        assert isinstance(press, YtPress)
+        return press.decision(state.known_language)
+    assert isinstance(press, Press)
+    return press.decision
+
+
+async def _record_review(
+    session: AsyncSession,
+    offer_id: int,
+    offers: family.Offers,
+    decision: Decision | YtDecision,
+    *,
+    youtube: bool,
+) -> bool:
+    """Record a deciding press on the candidate's card, on the pair's row
+    in the offers a press is on; whether it did."""
+    if youtube:
+        assert isinstance(decision, YtDecision)
+        if offers is family.Offers.CROSS:
+            return await cross_families.record_youtube_review(
+                session,
+                offer_id,
+                status=decision.status,
+                kind=decision.kind,
+                language=decision.language,
+                reason=decision.reason,
+            )
+        return await yt_families.record_review(
+            session,
+            offer_id,
+            status=decision.status,
+            kind=decision.kind,
+            language=decision.language,
+            reason=decision.reason,
         )
-        return yt_channel_id is not None and await yt_families.start_review(
-            session, offer_id, channel_id=yt_channel_id
+    assert isinstance(decision, Decision)
+    if offers is family.Offers.CROSS:
+        return await cross_families.record_telegram_review(
+            session,
+            offer_id,
+            status=decision.status,
+            kind=decision.kind,
+            reason=decision.reason,
         )
-    tg_card = await tg_families.card(session, offer_id)
-    if tg_card is None:
-        return False
-    tg_channel_id = _candidate(
-        (tg_card.channel_a, tg_card.a.status),
-        (tg_card.channel_b, tg_card.b.status),
+    return await tg_families.record_review(
+        session,
+        offer_id,
+        status=decision.status,
+        kind=decision.kind,
+        reason=decision.reason,
     )
-    return tg_channel_id is not None and await tg_families.start_review(
-        session, offer_id, channel_id=tg_channel_id
-    )
+
+
+def _review_line(decision: Decision | YtDecision) -> str:
+    """The line a candidate's card gains once its review is decided."""
+    if isinstance(decision, YtDecision):
+        return yt_decision_line(decision)
+    return decision_line(decision)
 
 
 async def _review_family(
-    query: CallbackQuery, database: Database, *, youtube: bool
+    query: CallbackQuery,
+    database: Database,
+    *,
+    offers: family.Offers,
+    youtube: bool,
 ) -> None:
-    """A press on a candidate's card, on either platform: as on a rising
-    offer's.
+    """A press on a candidate's card: as on a rising offer's.
+
+    The card is on the offers named — a platform's pairs', or the pairs
+    across the platforms — and for a channel of the platform ``youtube``
+    names: of either, under a pair across the platforms.
 
     Seed and reject show their second step and back the first, writing
-    nothing — on YouTube a kind press opens the languages where the
-    channel's payload names neither `en` nor `ru`, as on a rising card. A
-    deciding press records the review once on the pair's row, and the
+    nothing — for a YouTube channel a kind press opens the languages where
+    the channel's payload names neither `en` nor `ru`, as on a rising card.
+    A deciding press records the review once on the pair's row, and the
     card then says it and loses its buttons. A press on a decided card
     answers «уже размечено»; on a withdrawn one, that the pair's decision
     was withdrawn; on a card this database does not know, that there is
     no such offer. Who pressed is never read.
     """
-    tg_press = family.parse_tg_review(query.data) if not youtube else None
-    yt_press = family.parse_yt_review(query.data) if youtube else None
-    offer_id = (
-        yt_press.offer_id
-        if yt_press is not None
-        else tg_press.offer_id
-        if tg_press
-        else None
-    )
+    press = _review_press(query.data, offers, youtube=youtube)
+    offer_id = press.offer_id if press is not None else None
     message = query.message
     bot = query.bot
     if offer_id is None or bot is None or not isinstance(message, Message):
         await query.answer()
         return
 
-    tg_decision: Decision | None = None
-    yt_decision: YtDecision | None = None
     recorded = False
+    decision: Decision | YtDecision | None = None
     async with database.session() as session:
-        if youtube:
-            yt_state = await yt_families.offer_state(session, offer_id)
-            if (
-                yt_state is not None
-                and yt_state.review_sent
-                and not yt_state.withdrawn
-                and yt_state.review_decision is None
-            ):
-                assert yt_press is not None
-                yt_decision = yt_press.decision(yt_state.known_language)
-                if yt_decision is not None:
-                    recorded = await yt_families.record_review(
-                        session,
-                        offer_id,
-                        status=yt_decision.status,
-                        kind=yt_decision.kind,
-                        language=yt_decision.language,
-                        reason=yt_decision.reason,
-                    )
-            if not recorded:
-                yt_state = await yt_families.offer_state(session, offer_id)
-        else:
-            tg_state = await tg_families.offer_state(session, offer_id)
-            if (
-                tg_state is not None
-                and tg_state.review_sent
-                and not tg_state.withdrawn
-                and tg_state.review_decision is None
-            ):
-                assert tg_press is not None
-                tg_decision = tg_press.decision
-                if tg_decision is not None:
-                    recorded = await tg_families.record_review(
-                        session,
-                        offer_id,
-                        status=tg_decision.status,
-                        kind=tg_decision.kind,
-                        reason=tg_decision.reason,
-                    )
-            if not recorded:
-                tg_state = await tg_families.offer_state(session, offer_id)
+        state = await _review_state(session, offer_id, offers)
+        if (
+            state is not None
+            and state.sent
+            and not state.withdrawn
+            and state.decision is None
+        ):
+            assert press is not None
+            decision = _decided(press, state, youtube=youtube)
+            if decision is not None:
+                recorded = await _record_review(
+                    session, offer_id, offers, decision, youtube=youtube
+                )
+        if not recorded:
+            state = await _review_state(session, offer_id, offers)
 
-    state: tg_families.OfferState | yt_families.OfferState | None
-    if youtube:
-        state = yt_state
-    else:
-        state = tg_state
-    if state is None or not state.review_sent:
+    if state is None or not state.sent:
         await query.answer(UNKNOWN)
         return
     if state.withdrawn:
@@ -862,58 +1067,40 @@ async def _review_family(
         return
     if recorded:
         await query.answer()
+        assert decision is not None
+        await _show_decision(bot, message, _review_line(decision))
+        return
+    if state.decision is not None:
+        await query.answer(DECIDED)
         line = (
-            yt_decision_line(yt_decision)
-            if youtube and yt_decision is not None
-            else decision_line(tg_decision)
-            if tg_decision is not None
-            else ""
+            yt_decision_line(
+                YtDecision(
+                    state.decision,
+                    kind=state.yt_kind,
+                    language=state.language,
+                    reason=state.yt_reason,
+                )
+            )
+            if youtube
+            else decision_line(
+                Decision(state.decision, kind=state.kind, reason=state.reason)
+            )
         )
         await _show_decision(bot, message, line)
         return
-    if state.review_decision is not None:
-        await query.answer(DECIDED)
-        if youtube and isinstance(state, yt_families.OfferState):
-            await _show_decision(
-                bot,
-                message,
-                yt_decision_line(
-                    YtDecision(
-                        state.review_decision,
-                        kind=state.review_kind,
-                        language=state.review_language,
-                        reason=state.review_reason,
-                    )
-                ),
-            )
-        elif isinstance(state, tg_families.OfferState):
-            await _show_decision(
-                bot,
-                message,
-                decision_line(
-                    Decision(
-                        state.review_decision,
-                        kind=state.review_kind,
-                        reason=state.review_reason,
-                    )
-                ),
-            )
-        return
     await query.answer()
+    assert press is not None
     if youtube:
-        assert yt_press is not None
-        assert isinstance(state, yt_families.OfferState)
-        step = family.under(
-            _yt_step(yt_press, state.known_language), youtube=True
-        )
+        assert isinstance(press, YtPress)
+        step = _yt_step(press, state.known_language)
     else:
-        assert tg_press is not None
-        step = family.under(_step(tg_press))
+        assert isinstance(press, Press)
+        step = _step(press)
     with suppress(TelegramBadRequest):
         await bot.edit_message_reply_markup(
             chat_id=message.chat.id,
             message_id=message.message_id,
-            reply_markup=markup(step),
+            reply_markup=markup(family.under(step, offers, youtube=youtube)),
         )
 
 

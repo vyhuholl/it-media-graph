@@ -9,19 +9,24 @@ A pair's card heads «🌳 Возможно, семья:» with both channels �
 by username, on YouTube by title, linked, or by id where it has neither
 — and follows with one line naming every signal that proposed the pair
 and what it measured, without a score. Everything from a channel is
-escaped.
+escaped. A pair across the platforms says besides what confirming it
+would join: on each side the channel alone, or its family with how many
+channels it holds on each platform.
 
-A pair's buttons are `tf:<offer id>:yes|no` and `yf:<offer id>:yes|no`.
-A candidate's card carries the rising review's own buttons — built from
-`bot/tg_review.py`'s and `bot/yt_review.py`'s keyboards, never a second
-copy of them — under `tr:` and `yr:`, for the pair's row. At most 64
-bytes, as the Bot API requires; every label is one to three words with a
-leading emoji and no trailing punctuation, as `AGENTS.md` asks of a
-button.
+A pair's buttons are `tf:<offer id>:yes|no`, `yf:<offer id>:yes|no` and
+`cf:<offer id>:yes|no`. A candidate's card carries the rising review's own
+buttons — built from `bot/tg_review.py`'s and `bot/yt_review.py`'s
+keyboards, never a second copy of them — under `tr:` and `yr:`, and for
+the pairs across the platforms, whose candidate is of either platform,
+under `ct:` and `cy:`, for the pair's row. At most 64 bytes, as the Bot
+API requires; every label is one to three words with a leading emoji and
+no trailing punctuation, as `AGENTS.md` asks of a button.
 """
 
 import html
 from dataclasses import dataclass
+from enum import Enum, auto
+from types import ModuleType
 
 from itgraph.bot import tg_review, yt_review
 from itgraph.bot.tg_review import (
@@ -30,9 +35,12 @@ from itgraph.bot.tg_review import (
     Press,
 )
 from itgraph.bot.yt_review import Press as YtPress
+from itgraph.db.affiliation_offers import Evidence as CrossEvidence
+from itgraph.db.affiliation_offers import Joins
 from itgraph.db.models import (
     AboutDirection,
     AffiliationDecision,
+    DescriptionDirection,
     TokenField,
     YtChannelKind,
     YtRefDirection,
@@ -43,6 +51,9 @@ from itgraph.db.yt_affiliation_offers import Evidence as YtEvidence
 
 __all__ = [
     "ALREADY_FAMILY",
+    "CROSS_PAIR",
+    "CROSS_TG_REVIEW",
+    "CROSS_YT_REVIEW",
     "DECIDED_FAMILY",
     "DECIDED_NOT_FAMILY",
     "FAMILY",
@@ -54,6 +65,7 @@ __all__ = [
     "YT_PAIR",
     "YT_REVIEW",
     "Named",
+    "Offers",
     "PairPress",
     "closed_line",
     "first_step",
@@ -61,10 +73,13 @@ __all__ = [
     "languages",
     "pair_decision_line",
     "pair_step",
+    "parse_cross_tg_review",
+    "parse_cross_yt_review",
     "parse_pair",
     "parse_tg_review",
     "parse_yt_review",
     "reasons",
+    "render_cross_pair",
     "render_review",
     "render_tg_pair",
     "render_yt_pair",
@@ -73,6 +88,23 @@ __all__ = [
 
 TG_PAIR, TG_REVIEW = "tf", "tr"
 YT_PAIR, YT_REVIEW = "yf", "yr"
+CROSS_PAIR, CROSS_TG_REVIEW, CROSS_YT_REVIEW = "cf", "ct", "cy"
+
+
+class Offers(Enum):
+    """Which offers a press is on: a platform's pairs', or the pairs
+    across the platforms'."""
+
+    TELEGRAM = auto()
+    YOUTUBE = auto()
+    CROSS = auto()
+
+
+_PAIR_PREFIX = {
+    Offers.TELEGRAM: TG_PAIR,
+    Offers.YOUTUBE: YT_PAIR,
+    Offers.CROSS: CROSS_PAIR,
+}
 
 YES = "✅ Да"
 NO = "❌ Нет"
@@ -112,7 +144,13 @@ def _id(channel: Named) -> str:
 def _linked(channel: Named) -> str:
     """The channel as a card's heading names it: its name, or its id
     where it has none — linked where it has a link."""
-    said = _escape(channel.name if channel.name else _id(channel))
+    return _anchored(
+        channel, _escape(channel.name if channel.name else _id(channel))
+    )
+
+
+def _anchored(channel: Named, said: str) -> str:
+    """A channel's name as a link to its channel, where it has one."""
     if channel.link is None:
         return said
     return f'<a href="{html.escape(channel.link)}">{said}</a>'
@@ -292,6 +330,163 @@ def render_yt_pair(a: Named, b: Named, evidence: YtEvidence) -> str:
     return _pair(a, b, _yt_clauses(a, b, evidence))
 
 
+# --- a pair across the platforms ---------------------------------------------
+
+
+def _titled(channel: Named) -> str:
+    """A YouTube channel as a pair across the platforms' card names it:
+    its title in guillemets, or its id where it has none — linked where it
+    has a link."""
+    if not channel.name:
+        return _linked(channel)
+    return _anchored(channel, f"«{_escape(channel.name)}»")
+
+
+def _quoted(channel: Named) -> str:
+    """A YouTube channel as a sentence carries it: its title in
+    guillemets, or its id where it has none."""
+    if not channel.name:
+        return _id(channel)
+    return f"«{_escape(channel.name)}»"
+
+
+def _posts(count: int) -> str:
+    """A count of posts as a clause locates them: "в 1 посте", "в 2
+    постах", "в 12 постах"."""
+    return (
+        f"в {count} посте"
+        if count % 10 == 1 and count % 100 != 11
+        else f"в {count} постах"
+    )
+
+
+def _joining(
+    channel: Named, joins: Joins, *, youtube: bool, alone: bool
+) -> str:
+    """A side of a pair as the line of what confirming it joins carries it:
+    the channel alone where both are, or its family with how many channels
+    it holds — its own platform first, and one alone counted."""
+    if alone:
+        return _quoted(channel) if youtube else _said(channel)
+    own, other = (
+        (joins.youtube, joins.telegram)
+        if youtube
+        else (joins.telegram, joins.youtube)
+    )
+    sizes = f"{_carriers(own)} {'на YouTube' if youtube else 'в Telegram'}"
+    if other:
+        there = "в Telegram" if youtube else "на YouTube"
+        sizes = f"{sizes}, {other} {there}"
+    named = _quoted(channel) if youtube else _said(channel)
+    return f"семью {named} ({sizes})"
+
+
+def _carried(apart: dict[str, int]) -> str:
+    """Where else a shared token is carried, as a clause says it: on each
+    platform the channels besides the pair's own, or nowhere."""
+    places = [
+        f"{_others(count)} {where}"
+        for where, count in (
+            ("в Telegram", apart["tg"]),
+            ("на YouTube", apart["yt"]),
+        )
+        if count
+    ]
+    return (
+        f"оно ещё у {' и у '.join(places)}" if places else "больше ни у кого"
+    )
+
+
+def _cross_clauses(
+    telegram: Named, youtube: Named, evidence: CrossEvidence
+) -> list[str]:
+    """What proposed a pair across the platforms — a sentence per signal
+    that fired, in the order the signals are described, each with what it
+    measured."""
+    said: list[str] = []
+    direction = evidence.description_direction
+    if direction is DescriptionDirection.MUTUAL:
+        said.append("в описаниях ссылаются друг на друга")
+    elif direction is DescriptionDirection.TG_TO_YT:
+        said.append(
+            f"в описании {_said(telegram)} есть ссылка на YouTube-канал"
+        )
+    elif direction is DescriptionDirection.YT_TO_TG:
+        said.append(
+            f"в описании YouTube-канала есть ссылка на {_said(telegram)}"
+        )
+    if evidence.same_handle:
+        said.append(f"одинаковый юзернейм: {_said(telegram)}")
+    if evidence.same_title:
+        said.append("одинаковое название")
+    if evidence.shared_token is not None:
+        where = (
+            "названиях"
+            if evidence.shared_token_field is TokenField.TITLE
+            else "юзернеймах"
+        )
+        # Each count is of all the carriers, the pair's own among them.
+        apart = {
+            "tg": max(evidence.shared_token_tg_channels or 0, 1) - 1,
+            "yt": max(evidence.shared_token_yt_channels or 0, 1) - 1,
+        }
+        said.append(
+            f"общее слово в {where}: {_escape(evidence.shared_token)}, "
+            f"большая часть обоих — {_carried(apart)}"
+        )
+    if (
+        evidence.link_posts is not None
+        and evidence.link_days is not None
+        and evidence.link_share is not None
+    ):
+        share = (
+            "все её ссылки на YouTube"
+            if evidence.link_share >= 1
+            else f"{round(evidence.link_share * 100)}% её ссылок на YouTube"
+        )
+        said.append(
+            f"семья {_said(telegram)} ссылается на канал "
+            f"{_posts(evidence.link_posts)} за "
+            f"{_counted(evidence.link_days, 'день', 'дня', 'дней')}, {share}"
+        )
+    if evidence.video_count is not None:
+        through_chat = evidence.video_chat_count or 0
+        clause = f"канал ссылается на {_said(telegram)} в {evidence.video_count} видео"
+        if through_chat:
+            clause = f"{clause}, {through_chat} из них — на чат"
+        said.append(clause)
+    return said
+
+
+def render_cross_pair(
+    telegram: Named,
+    youtube: Named,
+    evidence: CrossEvidence,
+    joins: tuple[Joins, Joins],
+) -> str:
+    """A pair across the platforms' card, in Telegram's HTML: the two
+    channels, what confirming the pair would join — ``joins`` of the
+    Telegram side and of the YouTube one — and a sentence per signal that
+    proposed it."""
+    alone = all(side.telegram + side.youtube == 1 for side in joins)
+    first = _joining(telegram, joins[0], youtube=False, alone=alone)
+    second = _joining(youtube, joins[1], youtube=True, alone=alone)
+    paragraphs = [
+        f"🌳 Возможно, семья: {_linked(telegram)} и {_titled(youtube)}",
+        f"Склеит: {first} и {second}"
+        + (" — пока по одному." if alone else "."),
+    ]
+    clauses = _cross_clauses(telegram, youtube, evidence)
+    if clauses:
+        # The clauses are spelled as a sentence carries them; each begins
+        # with a capital, as a sentence does.
+        paragraphs.append(
+            ". ".join(clause[0].upper() + clause[1:] for clause in clauses)
+            + "."
+        )
+    return "\n\n".join(paragraphs)
+
+
 def render_review(channel: Named, seed: Named) -> str:
     """A candidate's card: the channel, and the seed it is now a family
     with — in Telegram's HTML."""
@@ -332,9 +527,9 @@ def closed_line(
 # --- the buttons ------------------------------------------------------------
 
 
-def pair_step(offer_id: int, *, youtube: bool = False) -> Keyboard:
+def pair_step(offer_id: int, offers: Offers = Offers.TELEGRAM) -> Keyboard:
     """The two buttons a pair's card carries."""
-    prefix = YT_PAIR if youtube else TG_PAIR
+    prefix = _PAIR_PREFIX[offers]
     return (
         ((YES, f"{prefix}:{offer_id}:yes"), (NO, f"{prefix}:{offer_id}:no")),
     )
@@ -348,13 +543,15 @@ class PairPress:
     decision: AffiliationDecision
 
 
-def parse_pair(data: str | None, *, youtube: bool = False) -> PairPress | None:
+def parse_pair(
+    data: str | None, offers: Offers = Offers.TELEGRAM
+) -> PairPress | None:
     """A pair's button data as a press, or ``None`` for anything else —
     another prefix's data included."""
     if not data or len(data.encode()) > DATA_LIMIT:
         return None
     parts = data.split(":")
-    prefix = YT_PAIR if youtube else TG_PAIR
+    prefix = _PAIR_PREFIX[offers]
     if len(parts) != 3 or parts[0] != prefix or not parts[1].isdigit():
         return None
     if parts[2] == "yes":
@@ -378,44 +575,71 @@ def _retarget(keyboard: Keyboard, prefix: str) -> Keyboard:
     )
 
 
-def under(keyboard: Keyboard, *, youtube: bool = False) -> Keyboard:
+def _review(offers: Offers, youtube: bool) -> tuple[ModuleType, str]:
+    """The rising review whose buttons a candidate's card carries — the
+    reviewed channel's platform's — and the prefix they go under. Of the
+    pairs across the platforms the reviewed channel is of either platform,
+    and ``youtube`` says which; elsewhere it is the offers' own."""
+    if offers is Offers.CROSS:
+        return (
+            (yt_review, CROSS_YT_REVIEW)
+            if youtube
+            else (tg_review, CROSS_TG_REVIEW)
+        )
+    return (
+        (yt_review, YT_REVIEW)
+        if offers is Offers.YOUTUBE
+        else (tg_review, TG_REVIEW)
+    )
+
+
+def under(
+    keyboard: Keyboard,
+    offers: Offers = Offers.TELEGRAM,
+    *,
+    youtube: bool = False,
+) -> Keyboard:
     """A rising review's keyboard — as `bot/handlers.py` draws the step
     a press opens — under the family review's prefix, so that the step's
     buttons answer a pair's handler."""
-    return _retarget(keyboard, YT_REVIEW if youtube else TG_REVIEW)
+    return _retarget(keyboard, _review(offers, youtube)[1])
 
 
-def first_step(offer_id: int, *, youtube: bool = False) -> Keyboard:
+def first_step(
+    offer_id: int, offers: Offers = Offers.TELEGRAM, *, youtube: bool = False
+) -> Keyboard:
     """The buttons a candidate's card carries: the platform's rising
     review's."""
-    review = yt_review if youtube else tg_review
-    return _retarget(
-        review.first_step(offer_id), YT_REVIEW if youtube else TG_REVIEW
-    )
+    review, prefix = _review(offers, youtube)
+    return _retarget(review.first_step(offer_id), prefix)
 
 
-def kinds(offer_id: int, *, youtube: bool = False) -> Keyboard:
+def kinds(
+    offer_id: int, offers: Offers = Offers.TELEGRAM, *, youtube: bool = False
+) -> Keyboard:
     """The kinds a seed is marked with, as the platform's rising review
     offers them."""
-    review = yt_review if youtube else tg_review
-    return _retarget(
-        review.kinds(offer_id), YT_REVIEW if youtube else TG_REVIEW
-    )
+    review, prefix = _review(offers, youtube)
+    return _retarget(review.kinds(offer_id), prefix)
 
 
-def reasons(offer_id: int, *, youtube: bool = False) -> Keyboard:
+def reasons(
+    offer_id: int, offers: Offers = Offers.TELEGRAM, *, youtube: bool = False
+) -> Keyboard:
     """The reasons a rejection is marked with, as the platform's rising
     review offers them."""
-    review = yt_review if youtube else tg_review
-    return _retarget(
-        review.reasons(offer_id), YT_REVIEW if youtube else TG_REVIEW
-    )
+    review, prefix = _review(offers, youtube)
+    return _retarget(review.reasons(offer_id), prefix)
 
 
-def languages(offer_id: int, kind: YtChannelKind) -> Keyboard:
+def languages(
+    offer_id: int, kind: YtChannelKind, offers: Offers = Offers.YOUTUBE
+) -> Keyboard:
     """The languages a seed of an unknown language is marked with, as
     YouTube's rising review offers them."""
-    return _retarget(yt_review.languages(offer_id, kind), YT_REVIEW)
+    return _retarget(
+        yt_review.languages(offer_id, kind), _review(offers, True)[1]
+    )
 
 
 def _re_prefixed(data: str | None, prefix: str, review: str) -> str | None:
@@ -442,4 +666,18 @@ def parse_yt_review(data: str | None) -> YtPress | None:
     """A YouTube candidate's button data as the rising review's press, on
     a pair's row; ``None`` for anything else."""
     spelled = _re_prefixed(data, YT_REVIEW, yt_review.PREFIX)
+    return yt_review.parse(spelled) if spelled is not None else None
+
+
+def parse_cross_tg_review(data: str | None) -> Press | None:
+    """A Telegram candidate's button data on the row of a pair across the
+    platforms, as the rising review's press; ``None`` for anything else."""
+    spelled = _re_prefixed(data, CROSS_TG_REVIEW, tg_review.PREFIX)
+    return tg_review.parse(spelled) if spelled is not None else None
+
+
+def parse_cross_yt_review(data: str | None) -> YtPress | None:
+    """A YouTube candidate's button data on the row of a pair across the
+    platforms, as the rising review's press; ``None`` for anything else."""
+    spelled = _re_prefixed(data, CROSS_YT_REVIEW, yt_review.PREFIX)
     return yt_review.parse(spelled) if spelled is not None else None
