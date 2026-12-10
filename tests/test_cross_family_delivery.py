@@ -108,7 +108,7 @@ YT_NAMED = '<a href="https://www.youtube.com/@fake_one">«Video One»</a>'
 YT_BARE = '<a href="https://www.youtube.com/@fake_one">Video One</a>'
 HEAD = f"🌳 Возможно, семья: {TG_NAMED} и {YT_NAMED}"
 # The card of the seed pair `sown` raises, as the bot draws and sends it.
-CARD = f"{HEAD}\n\nСклеит: @fake_notes и «Video One» — пока по одному."
+CARD = f"{HEAD}\n\nСклеит: {TG_NAMED} и {YT_NAMED} — пока по одному."
 # The message the candidate's card under a pair's goes as, as the offline
 # Bot API answers a send.
 SENT_MESSAGE = 2
@@ -238,33 +238,33 @@ async def test_nothing_goes_in_quiet_hours(database: Database) -> None:
 @pytest.mark.parametrize(
     ("families", "joins"),
     [
-        ((), "@fake_notes и «Video One» — пока по одному."),
+        ((), f"{TG_NAMED} и {YT_NAMED} — пока по одному."),
         (
             "telegram",
             (
-                "семью @fake_notes (3 канала в Telegram) и семью "
-                "«Video One» (1 канал на YouTube)."
+                f"семью {TG_NAMED} (3 канала в Telegram) и семью "
+                f"{YT_NAMED} (1 канал на YouTube)."
             ),
         ),
         (
             "youtube",
             (
-                "семью @fake_notes (1 канал в Telegram) и семью "
-                "«Video One» (2 канала на YouTube)."
+                f"семью {TG_NAMED} (1 канал в Telegram) и семью "
+                f"{YT_NAMED} (2 канала на YouTube)."
             ),
         ),
         (
             "telegram+youtube",
             (
-                "семью @fake_notes (3 канала в Telegram) и семью "
-                "«Video One» (2 канала на YouTube)."
+                f"семью {TG_NAMED} (3 канала в Telegram) и семью "
+                f"{YT_NAMED} (2 канала на YouTube)."
             ),
         ),
         (
             "across",
             (
-                "семью @fake_notes (2 канала в Telegram, 1 на YouTube) "
-                "и семью «Video One» (1 канал на YouTube)."
+                f"семью {TG_NAMED} (2 канала в Telegram, 1 на YouTube) "
+                f"и семью {YT_NAMED} (1 канал на YouTube)."
             ),
         ),
     ],
@@ -325,8 +325,8 @@ async def test_the_signals_a_pair_was_stored_with_reach_its_card(
 
     assert [card[0] for card in sender.sent] == [
         (
-            f"{CARD}\n\nОдинаковый юзернейм: @fake_notes. Канал ссылается на "
-            "@fake_notes в 6 видео, 1 из них — на чат."
+            f"{CARD}\n\nОдинаковый юзернейм: {TG_NAMED}. Канал ссылается на "
+            f"{TG_NAMED} в 6 видео, 1 из них — на чат."
         )
     ]
 
@@ -344,10 +344,12 @@ async def test_a_card_names_a_missing_youtube_channel_by_its_id_and_waits_for_no
 
     assert stats.families == 1
     [card] = sender.sent
-    assert card[0] == (
-        f"🌳 Возможно, семья: {TG_NAMED} и "
+    linked = (
         f'<a href="https://www.youtube.com/channel/{OUTSIDE}">{OUTSIDE}</a>'
-        f"\n\nСклеит: @fake_notes и {OUTSIDE} — пока по одному."
+    )
+    assert card[0] == (
+        f"🌳 Возможно, семья: {TG_NAMED} и {linked}"
+        f"\n\nСклеит: {TG_NAMED} и {linked} — пока по одному."
     )
     assert card[3] == pair_step(offer_id, Offers.CROSS)
 
@@ -479,8 +481,8 @@ async def test_the_other_cards_of_a_group_say_already_one_family(
         (
             "confirmed",
             (
-                f"{HEAD}\n\nСклеит: семью @fake_notes (1 канал в Telegram, "
-                "1 на YouTube) и семью «Video One» (1 канал на YouTube, "
+                f"{HEAD}\n\nСклеит: семью {TG_NAMED} (1 канал в Telegram, "
+                f"1 на YouTube) и семью {YT_NAMED} (1 канал на YouTube, "
                 "1 в Telegram)."
             ),
             "Семья — размечено не в боте",

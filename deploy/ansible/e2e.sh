@@ -1369,23 +1369,21 @@ until_true 120 'the bot did not send the three cards' family_cards_in_topic
 read -r family_hub family_radio family_notes <<<"$(read_rows "SELECT string_agg(id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
 read -r family_hub_message family_radio_message family_notes_message <<<"$(read_rows "SELECT string_agg(message_id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
 
-# What a card says, as `bot/family.py` spells it.
+# What a card says, as `bot/family.py` spells it: a channel linked wherever the card names it.
 family_pair_text() { # <the channel whose description names the other> <the other>: a pair's card
-	printf '🌳 Возможно, семья: <a href="https://t.me/%s">@%s</a> и <a href="https://t.me/%s">@%s</a>\nВ описании @%s есть ссылка на @%s.' "$1" "$1" "$2" "$2" "$1" "$2"
+	printf '🌳 Возможно, семья: <a href="https://t.me/%s">@%s</a> и <a href="https://t.me/%s">@%s</a>\nВ описании <a href="https://t.me/%s">@%s</a> есть ссылка на <a href="https://t.me/%s">@%s</a>.' "$1" "$1" "$2" "$2" "$1" "$1" "$2" "$2"
 }
-family_message() { # <a button the card was sent with> <the recording>: that card as Telegram gives a bot its own message back — its text with the links as entities, not as markup
+family_message() { # <a button the card was sent with> <the recording>: that card as Telegram gives a bot its own message back — its text with every link of it as an entity, not as markup
 	jq -c -s --arg chat -100000003 --arg held "$1" '
 		def units: explode | map(if . > 65535 then 2 else 1 end) | add;
-		def before($at): .[0:$at] | units;
-		def given: .fields.text as $html
+		def given: . as $call | .fields.text as $html
 			| [$html | scan("<a href=\"([^\"]*)\">([^<]*)</a>")] as $links
 			| ($html | gsub("<a href=\"[^\"]*\">(?<name>[^<]*)</a>"; "\(.name)")) as $text
-			| $links[0][1] as $first_name | $links[1][1] as $second_name
-			| ($text | index($first_name)) as $first
-			| ($text[$first + ($first_name | length):] | index($second_name)) as $second
-			| {text: $text, link_preview_options: (.fields.link_preview_options | fromjson), entities: [
-				{type: "text_link", offset: ($text | before($first)), length: ($first_name | units), url: $links[0][0]},
-				{type: "text_link", offset: ($text | before($first + ($first_name | length) + $second)), length: ($second_name | units), url: $links[1][0]}]};
+			| reduce range(0; $links | length) as $i ({at: 0, entities: []};
+				.at as $at | ($text[$at:] | index($links[$i][1])) as $found
+				| .entities += [{type: "text_link", offset: ($text[0:($at + $found)] | units), length: ($links[$i][1] | units), url: $links[$i][0]}]
+				| .at = ($at + $found + ($links[$i][1] | length)))
+			| {text: $text, link_preview_options: ($call.fields.link_preview_options | fromjson), entities: .entities};
 		first(.[] | select(.method == "sendMessage" and .fields.chat_id == $chat
 			and ((.fields.reply_markup // "") | contains($held))) | given)' "$2"
 }
@@ -1544,12 +1542,12 @@ read -r family_cross family_cross_message <<<"$(read_rows "SELECT id::text || ' 
 	WHERE tg_channel_id = 9900000015 AND yt_channel_id = 'UCfakeE2EPodcast00000000' AND delivered_at IS NOT NULL")"
 [ -n "${family_cross_message:-}" ] || fail 'no offer of the pair across the platforms has its card sent'
 
-# What the two cards say, as `bot/family.py` spells them.
+# What the two cards say, as `bot/family.py` spells them: a channel linked wherever the card names it.
 family_cross_card='🌳 Возможно, семья: <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a> и <a href="https://www.youtube.com/channel/UCfakeE2EPodcast00000000">UCfakeE2EPodcast00000000</a>
 
-Склеит: @fake_e2e_kern_video и UCfakeE2EPodcast00000000 — пока по одному.
+Склеит: <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a> и <a href="https://www.youtube.com/channel/UCfakeE2EPodcast00000000">UCfakeE2EPodcast00000000</a> — пока по одному.
 
-В описании @fake_e2e_kern_video есть ссылка на YouTube-канал.'
+В описании <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a> есть ссылка на YouTube-канал.'
 family_cross_review='🌱 Канал из новой семьи
 <a href="https://www.youtube.com/channel/UCfakeE2EPodcast00000000">UCfakeE2EPodcast00000000</a>
 Теперь в одной семье с <a href="https://t.me/fake_e2e_kern_video">@fake_e2e_kern_video</a>. Разметить?'

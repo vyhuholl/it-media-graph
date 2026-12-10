@@ -60,6 +60,16 @@ OUTSIDE = Named(
 )
 ALONE = (Joins(1, 0), Joins(0, 1))
 
+# A channel as the card names it wherever it carries it: linked, its id
+# too where it has no title.
+AT_NOTES = '<a href="https://t.me/fake_notes">@fake_notes</a>'
+QUOTED_PODCAST = (
+    '<a href="https://www.youtube.com/@fakepodcast">«Fake Podcast»</a>'
+)
+LINKED_OUTSIDE = (
+    f'<a href="https://www.youtube.com/channel/{OUTSIDE_ID}">{OUTSIDE_ID}</a>'
+)
+
 
 def evidence(**said: Any) -> CrossEvidence:
     """An evidence holding nothing but what the test names."""
@@ -98,11 +108,7 @@ def buttons(keyboard: Keyboard) -> list[tuple[str, str]]:
     return [button for row in keyboard for button in row]
 
 
-HEAD = (
-    "🌳 Возможно, семья: "
-    '<a href="https://t.me/fake_notes">@fake_notes</a> и '
-    '<a href="https://www.youtube.com/@fakepodcast">«Fake Podcast»</a>'
-)
+HEAD = f"🌳 Возможно, семья: {AT_NOTES} и {QUOTED_PODCAST}"
 
 
 # --- what confirming the pair joins --------------------------------------
@@ -115,8 +121,8 @@ def test_a_channel_and_a_channel() -> None:
 
     assert paragraphs(text) == [
         HEAD,
-        "Склеит: @fake_notes и «Fake Podcast» — пока по одному.",
-        "Одинаковый юзернейм: @fake_notes.",
+        f"Склеит: {AT_NOTES} и {QUOTED_PODCAST} — пока по одному.",
+        f"Одинаковый юзернейм: {AT_NOTES}.",
     ]
 
 
@@ -127,32 +133,32 @@ def test_a_channel_and_a_channel() -> None:
         (
             (Joins(3, 0), Joins(0, 1)),
             (
-                "Склеит: семью @fake_notes (3 канала в Telegram) и семью "
-                "«Fake Podcast» (1 канал на YouTube)."
+                f"Склеит: семью {AT_NOTES} (3 канала в Telegram) и семью "
+                f"{QUOTED_PODCAST} (1 канал на YouTube)."
             ),
         ),
         # A side already joined across the platforms, its own first.
         (
             (Joins(3, 1), Joins(0, 1)),
             (
-                "Склеит: семью @fake_notes (3 канала в Telegram, 1 на YouTube) "
-                "и семью «Fake Podcast» (1 канал на YouTube)."
+                f"Склеит: семью {AT_NOTES} (3 канала в Telegram, 1 на YouTube) "
+                f"и семью {QUOTED_PODCAST} (1 канал на YouTube)."
             ),
         ),
         (
             (Joins(1, 0), Joins(1, 2)),
             (
-                "Склеит: семью @fake_notes (1 канал в Telegram) и семью "
-                "«Fake Podcast» (2 канала на YouTube, 1 в Telegram)."
+                f"Склеит: семью {AT_NOTES} (1 канал в Telegram) и семью "
+                f"{QUOTED_PODCAST} (2 канала на YouTube, 1 в Telegram)."
             ),
         ),
         (
             (Joins(1, 0), Joins(0, 21)),
-            "Склеит: семью @fake_notes (1 канал в Telegram) и семью «Fake Podcast» (21 канал на YouTube).",
+            f"Склеит: семью {AT_NOTES} (1 канал в Telegram) и семью {QUOTED_PODCAST} (21 канал на YouTube).",
         ),
         (
             (Joins(1, 0), Joins(0, 12)),
-            "Склеит: семью @fake_notes (1 канал в Telegram) и семью «Fake Podcast» (12 каналов на YouTube).",
+            f"Склеит: семью {AT_NOTES} (1 канал в Telegram) и семью {QUOTED_PODCAST} (12 каналов на YouTube).",
         ),
     ],
 )
@@ -163,20 +169,45 @@ def test_a_family_and_a_channel(joins: tuple[Joins, Joins], line: str) -> None:
 
 
 def test_a_channel_the_inventory_does_not_hold_is_named_by_its_id() -> None:
-    """Linked to the channel, with no title to show."""
+    """Linked to the channel, with no title to show — in the line of what
+    confirming joins as in the heading."""
     text = card(
         evidence(same_handle=True), (Joins(1, 0), Joins(0, 1)), youtube=OUTSIDE
     )
 
     assert paragraphs(text) == [
+        f"🌳 Возможно, семья: {AT_NOTES} и {LINKED_OUTSIDE}",
+        f"Склеит: {AT_NOTES} и {LINKED_OUTSIDE} — пока по одному.",
+        f"Одинаковый юзернейм: {AT_NOTES}.",
+    ]
+
+
+def test_a_title_with_a_slash_in_it_is_a_link_in_the_line_of_what_it_joins() -> (
+    None
+):
+    """Carried bare, the part from the slash on is read by Telegram's
+    clients as a bot command; inside its link it is the title still."""
+    text = card(
+        evidence(same_title=True),
+        (Joins(2, 0), Joins(0, 1)),
+        youtube=Named(
+            "Fake AI /Dev",
+            "UCfake_channel_0000000001",
+            "https://www.youtube.com/@fakeaidev",
+        ),
+    )
+
+    assert paragraphs(text)[:2] == [
         (
             "🌳 Возможно, семья: "
-            '<a href="https://t.me/fake_notes">@fake_notes</a> и '
-            f'<a href="https://www.youtube.com/channel/{OUTSIDE_ID}">'
-            f"{OUTSIDE_ID}</a>"
+            f"{AT_NOTES} и "
+            '<a href="https://www.youtube.com/@fakeaidev">«Fake AI /Dev»</a>'
         ),
-        f"Склеит: @fake_notes и {OUTSIDE_ID} — пока по одному.",
-        "Одинаковый юзернейм: @fake_notes.",
+        (
+            f"Склеит: семью {AT_NOTES} (2 канала в Telegram) и семью "
+            '<a href="https://www.youtube.com/@fakeaidev">«Fake AI /Dev»</a> '
+            "(1 канал на YouTube)."
+        ),
     ]
 
 
@@ -191,7 +222,7 @@ def test_the_signals_name_what_they_measured_and_no_score() -> None:
     )
 
     assert signals(text) == (
-        "Одинаковый юзернейм: @fake_notes. Канал ссылается на @fake_notes "
+        f"Одинаковый юзернейм: {AT_NOTES}. Канал ссылается на {AT_NOTES} "
         "в 5 видео, 2 из них — на чат."
     )
     assert all(word not in text for word in ("score", "балл", "0.", "1.0"))
@@ -202,11 +233,11 @@ def test_the_signals_name_what_they_measured_and_no_score() -> None:
     [
         (
             evidence(description_direction=DescriptionDirection.TG_TO_YT),
-            "В описании @fake_notes есть ссылка на YouTube-канал.",
+            f"В описании {AT_NOTES} есть ссылка на YouTube-канал.",
         ),
         (
             evidence(description_direction=DescriptionDirection.YT_TO_TG),
-            "В описании YouTube-канала есть ссылка на @fake_notes.",
+            f"В описании YouTube-канала есть ссылка на {AT_NOTES}.",
         ),
         (
             evidence(description_direction=DescriptionDirection.MUTUAL),
@@ -215,27 +246,27 @@ def test_the_signals_name_what_they_measured_and_no_score() -> None:
         (
             evidence(link_posts=12, link_days=11, link_share=0.8),
             (
-                "Семья @fake_notes ссылается на канал в 12 постах за 11 дней, "
+                f"Семья {AT_NOTES} ссылается на канал в 12 постах за 11 дней, "
                 "80% её ссылок на YouTube."
             ),
         ),
         (
             evidence(link_posts=1, link_days=1, link_share=1.0),
             (
-                "Семья @fake_notes ссылается на канал в 1 посте за 1 день, "
+                f"Семья {AT_NOTES} ссылается на канал в 1 посте за 1 день, "
                 "все её ссылки на YouTube."
             ),
         ),
         (
             evidence(link_posts=21, link_days=21, link_share=0.7),
             (
-                "Семья @fake_notes ссылается на канал в 21 посте за 21 день, "
+                f"Семья {AT_NOTES} ссылается на канал в 21 посте за 21 день, "
                 "70% её ссылок на YouTube."
             ),
         ),
         (
             evidence(video_count=5, video_chat_count=0),
-            "Канал ссылается на @fake_notes в 5 видео.",
+            f"Канал ссылается на {AT_NOTES} в 5 видео.",
         ),
         (
             evidence(
@@ -297,10 +328,10 @@ def test_the_signals_come_in_the_order_they_are_described() -> None:
     )
 
     assert said == (
-        "В описании @fake_notes есть ссылка на YouTube-канал. "
-        "Одинаковый юзернейм: @fake_notes. Одинаковое название. "
-        "Семья @fake_notes ссылается на канал в 12 постах за 10 дней, все "
-        "её ссылки на YouTube. Канал ссылается на @fake_notes в 5 видео."
+        f"В описании {AT_NOTES} есть ссылка на YouTube-канал. "
+        f"Одинаковый юзернейм: {AT_NOTES}. Одинаковое название. "
+        f"Семья {AT_NOTES} ссылается на канал в 12 постах за 10 дней, все "
+        f"её ссылки на YouTube. Канал ссылается на {AT_NOTES} в 5 видео."
     )
 
 
@@ -315,14 +346,11 @@ def test_a_title_that_looks_like_markup_is_shown_as_written() -> None:
         ),
     )
 
+    # No link to give: the title is carried bare, escaped, in both.
     assert paragraphs(text)[:2] == [
+        f"🌳 Возможно, семья: {AT_NOTES} и «Fake &lt;Podcast&gt; &amp; Co»",
         (
-            "🌳 Возможно, семья: "
-            '<a href="https://t.me/fake_notes">@fake_notes</a> и '
-            "«Fake &lt;Podcast&gt; &amp; Co»"
-        ),
-        (
-            "Склеит: семью @fake_notes (2 канала в Telegram) и семью "
+            f"Склеит: семью {AT_NOTES} (2 канала в Telegram) и семью "
             "«Fake &lt;Podcast&gt; &amp; Co» (1 канал на YouTube)."
         ),
     ]

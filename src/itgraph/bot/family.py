@@ -9,9 +9,12 @@ A pair's card heads «🌳 Возможно, семья:» with both channels �
 by username, on YouTube by title, linked, or by id where it has neither
 — and follows with one line naming every signal that proposed the pair
 and what it measured, without a score. Everything from a channel is
-escaped. A pair across the platforms says besides what confirming it
-would join: on each side the channel alone, or its family with how many
-channels it holds on each platform.
+escaped. A channel is linked wherever a card names it, in the line of
+the signals as in the heading: carried bare, a title is read by
+Telegram's clients as a bot command from the first slash in it. A pair
+across the platforms says besides what confirming it would join: on each
+side the channel alone, or its family with how many channels it holds on
+each platform.
 
 A pair's buttons are `tf:<offer id>:yes|no`, `yf:<offer id>:yes|no` and
 `cf:<offer id>:yes|no`. A candidate's card carries the rising review's own
@@ -142,8 +145,9 @@ def _id(channel: Named) -> str:
 
 
 def _linked(channel: Named) -> str:
-    """The channel as a card's heading names it: its name, or its id
-    where it has none — linked where it has a link."""
+    """The channel as a card names it, in its heading and in its
+    sentences alike: its name, or its id where it has none — linked where
+    it has a link."""
     return _anchored(
         channel, _escape(channel.name if channel.name else _id(channel))
     )
@@ -154,11 +158,6 @@ def _anchored(channel: Named, said: str) -> str:
     if channel.link is None:
         return said
     return f'<a href="{html.escape(channel.link)}">{said}</a>'
-
-
-def _said(channel: Named) -> str:
-    """The channel as a sentence carries it: its name, or its id."""
-    return _escape(channel.name if channel.name else _id(channel))
 
 
 def _others(count: int) -> str:
@@ -230,8 +229,8 @@ def _reference(
     if direction.value == AboutDirection.MUTUAL.value:
         return "в описаниях ссылаются друг на друга"
     if direction.value == AboutDirection.A_TO_B.value:
-        return f"в описании {_said(a)} есть ссылка на {_said(b)}"
-    return f"в описании {_said(b)} есть ссылка на {_said(a)}"
+        return f"в описании {_linked(a)} есть ссылка на {_linked(b)}"
+    return f"в описании {_linked(b)} есть ссылка на {_linked(a)}"
 
 
 def _tg_clauses(a: Named, b: Named, evidence: TgEvidence) -> list[str]:
@@ -266,8 +265,8 @@ def _tg_clauses(a: Named, b: Named, evidence: TgEvidence) -> list[str]:
             (a, b) if evidence.out_share_src == a.channel_id else (b, a)
         )
         said.append(
-            f"{_said(source)} делает {round(evidence.out_share * 100)}% "
-            f"своих репостов из {_said(other)}"
+            f"{_linked(source)} делает {round(evidence.out_share * 100)}% "
+            f"своих репостов из {_linked(other)}"
         )
     if evidence.edges_a_to_b is not None and evidence.edges_b_to_a is not None:
         said.append(
@@ -342,14 +341,6 @@ def _titled(channel: Named) -> str:
     return _anchored(channel, f"«{_escape(channel.name)}»")
 
 
-def _quoted(channel: Named) -> str:
-    """A YouTube channel as a sentence carries it: its title in
-    guillemets, or its id where it has none."""
-    if not channel.name:
-        return _id(channel)
-    return f"«{_escape(channel.name)}»"
-
-
 def _posts(count: int) -> str:
     """A count of posts as a clause locates them: "в 1 посте", "в 2
     постах", "в 12 постах"."""
@@ -366,8 +357,9 @@ def _joining(
     """A side of a pair as the line of what confirming it joins carries it:
     the channel alone where both are, or its family with how many channels
     it holds — its own platform first, and one alone counted."""
+    named = _titled(channel) if youtube else _linked(channel)
     if alone:
-        return _quoted(channel) if youtube else _said(channel)
+        return named
     own, other = (
         (joins.youtube, joins.telegram)
         if youtube
@@ -377,7 +369,6 @@ def _joining(
     if other:
         there = "в Telegram" if youtube else "на YouTube"
         sizes = f"{sizes}, {other} {there}"
-    named = _quoted(channel) if youtube else _said(channel)
     return f"семью {named} ({sizes})"
 
 
@@ -409,14 +400,14 @@ def _cross_clauses(
         said.append("в описаниях ссылаются друг на друга")
     elif direction is DescriptionDirection.TG_TO_YT:
         said.append(
-            f"в описании {_said(telegram)} есть ссылка на YouTube-канал"
+            f"в описании {_linked(telegram)} есть ссылка на YouTube-канал"
         )
     elif direction is DescriptionDirection.YT_TO_TG:
         said.append(
-            f"в описании YouTube-канала есть ссылка на {_said(telegram)}"
+            f"в описании YouTube-канала есть ссылка на {_linked(telegram)}"
         )
     if evidence.same_handle:
-        said.append(f"одинаковый юзернейм: {_said(telegram)}")
+        said.append(f"одинаковый юзернейм: {_linked(telegram)}")
     if evidence.same_title:
         said.append("одинаковое название")
     if evidence.shared_token is not None:
@@ -445,13 +436,13 @@ def _cross_clauses(
             else f"{round(evidence.link_share * 100)}% её ссылок на YouTube"
         )
         said.append(
-            f"семья {_said(telegram)} ссылается на канал "
+            f"семья {_linked(telegram)} ссылается на канал "
             f"{_posts(evidence.link_posts)} за "
             f"{_counted(evidence.link_days, 'день', 'дня', 'дней')}, {share}"
         )
     if evidence.video_count is not None:
         through_chat = evidence.video_chat_count or 0
-        clause = f"канал ссылается на {_said(telegram)} в {evidence.video_count} видео"
+        clause = f"канал ссылается на {_linked(telegram)} в {evidence.video_count} видео"
         if through_chat:
             clause = f"{clause}, {through_chat} из них — на чат"
         said.append(clause)

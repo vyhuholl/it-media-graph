@@ -59,6 +59,11 @@ BLOG = Named(
     "UCfake_family_0000000002",
     "https://www.youtube.com/@fakeblog",
 )
+# A channel as a card names it in its sentences too: its name, linked.
+AT_PODCAST = '<a href="https://t.me/fake_podcast">@fake_podcast</a>'
+AT_NOTES = '<a href="https://t.me/fake_notes">@fake_notes</a>'
+HUB_SAID = '<a href="https://www.youtube.com/@fakehub">Fake Hub</a>'
+BLOG_SAID = '<a href="https://www.youtube.com/@fakeblog">Fake Blog</a>'
 
 
 def evidence[Kind: (TgEvidence, YtEvidence)](
@@ -107,7 +112,7 @@ def test_one_signal_says_whose_description_names_whom() -> None:
         "🌳 Возможно, семья: "
         '<a href="https://t.me/fake_podcast">@fake_podcast</a> и '
         '<a href="https://t.me/fake_notes">@fake_notes</a>\n'
-        "В описании @fake_podcast есть ссылка на @fake_notes."
+        f"В описании {AT_PODCAST} есть ссылка на {AT_NOTES}."
     )
 
 
@@ -130,9 +135,9 @@ def test_several_signals_each_with_what_they_measured() -> None:
     )
 
     assert said(text) == (
-        "В описании @fake_notes есть ссылка на @fake_podcast; "
+        f"В описании {AT_NOTES} есть ссылка на {AT_PODCAST}; "
         "в юзернеймах общее слово „kindred“ — оно ещё у 1 канала; "
-        "@fake_podcast делает 62% своих репостов из @fake_notes; "
+        f"{AT_PODCAST} делает 62% своих репостов из {AT_NOTES}; "
         "репостят друг в друга: 13 и 7 раз."
     )
     # Two lines: the heading and the line. No score is anywhere.
@@ -163,11 +168,11 @@ def a_token(
     [
         (
             evidence(TgEvidence, about_direction=AboutDirection.A_TO_B),
-            "В описании @fake_podcast есть ссылка на @fake_notes.",
+            f"В описании {AT_PODCAST} есть ссылка на {AT_NOTES}.",
         ),
         (
             evidence(TgEvidence, about_direction=AboutDirection.B_TO_A),
-            "В описании @fake_notes есть ссылка на @fake_podcast.",
+            f"В описании {AT_NOTES} есть ссылка на {AT_PODCAST}.",
         ),
         (
             evidence(TgEvidence, about_direction=AboutDirection.MUTUAL),
@@ -250,7 +255,7 @@ def a_token(
                 out_share_edges=40,
                 out_share_src=NOTES.channel_id,
             ),
-            "@fake_notes делает 25% своих репостов из @fake_podcast.",
+            f"{AT_NOTES} делает 25% своих репостов из {AT_PODCAST}.",
         ),
         (
             evidence(TgEvidence, edges_a_to_b=21, edges_b_to_a=1),
@@ -303,11 +308,11 @@ CORROBORATED = (
     [
         (
             evidence(YtEvidence, ref_direction=YtRefDirection.A_TO_B),
-            "В описании Fake Hub есть ссылка на Fake Blog.",
+            f"В описании {HUB_SAID} есть ссылка на {BLOG_SAID}.",
         ),
         (
             evidence(YtEvidence, ref_direction=YtRefDirection.B_TO_A),
-            "В описании Fake Blog есть ссылка на Fake Hub.",
+            f"В описании {BLOG_SAID} есть ссылка на {HUB_SAID}.",
         ),
         (
             evidence(YtEvidence, ref_direction=YtRefDirection.MUTUAL),
@@ -390,6 +395,14 @@ def test_a_youtube_channel_with_no_handle_is_linked_by_its_id() -> None:
         '<a href="https://www.youtube.com/channel/UCfake_family_0000000003">'
         "Fake &lt;Co&gt;</a>"
     )
+    # In the evidence line the id is linked as a name is.
+    assert said(text) == (
+        "В описании "
+        '<a href="https://www.youtube.com/@fakehub">Fake Hub</a> есть ссылка '
+        "на "
+        '<a href="https://www.youtube.com/channel/UCfake_family_0000000003">'
+        "Fake &lt;Co&gt;</a>."
+    )
 
 
 def test_a_title_that_looks_like_markup_is_shown_as_written() -> None:
@@ -407,9 +420,35 @@ def test_a_title_that_looks_like_markup_is_shown_as_written() -> None:
         "&lt;b&gt;Fake &amp; Co&lt;/b&gt;</a> и "
         '<a href="https://www.youtube.com/@fakeblog">Fake Blog</a>'
     )
-    # In the evidence line the title is escaped as well.
+    # In the evidence line the title is linked and escaped as well.
     assert said(text) == (
-        "В описании &lt;b&gt;Fake &amp; Co&lt;/b&gt; есть ссылка на Fake Blog."
+        "В описании "
+        '<a href="https://www.youtube.com/@fakeandco?a=1&amp;b=2">'
+        "&lt;b&gt;Fake &amp; Co&lt;/b&gt;</a> есть ссылка на "
+        '<a href="https://www.youtube.com/@fakeblog">Fake Blog</a>.'
+    )
+
+
+def test_a_title_with_a_slash_in_it_is_a_link_wherever_the_card_carries_it() -> (
+    None
+):
+    """Carried bare, the part from the slash on is read by Telegram's
+    clients as a bot command; inside its link it is the title still."""
+    slash = Named(
+        "Fake AI /Dev",
+        "UCfake_family_0000000006",
+        "https://www.youtube.com/@fakeaidev",
+    )
+
+    text = yt(evidence(YtEvidence, ref_direction=YtRefDirection.A_TO_B), slash)
+
+    assert text == (
+        "🌳 Возможно, семья: "
+        '<a href="https://www.youtube.com/@fakeaidev">Fake AI /Dev</a> и '
+        '<a href="https://www.youtube.com/@fakeblog">Fake Blog</a>\n'
+        "В описании "
+        '<a href="https://www.youtube.com/@fakeaidev">Fake AI /Dev</a> есть '
+        'ссылка на <a href="https://www.youtube.com/@fakeblog">Fake Blog</a>.'
     )
 
 
@@ -425,7 +464,7 @@ def test_a_telegram_channel_with_no_username_is_said_by_its_id() -> None:
     assert text == (
         "🌳 Возможно, семья: "
         '<a href="https://t.me/fake_podcast">@fake_podcast</a> и 2000000003\n'
-        "В описании @fake_podcast есть ссылка на 2000000003."
+        f"В описании {AT_PODCAST} есть ссылка на 2000000003."
     )
 
 

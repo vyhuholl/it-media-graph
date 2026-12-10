@@ -148,6 +148,22 @@ A card SHALL head «🌳 Возможно, семья:» with both channels — 
 - **WHEN** its card is sent
 - **THEN** the title is shown as written, and nothing in it is read as markup
 
+### Requirement: A Channel Is Linked Wherever A Card Carries It
+
+Every card of a family SHALL link a channel's name wherever it carries it — in the line of the signals and in the line of what confirming the pair joins as in the heading. Carried bare, Telegram's clients show the part of a title from its first slash on as a bot command.
+
+#### Scenario: A title with a slash in it
+
+- **GIVEN** a YouTube channel titled `Fake AI /Dev`
+- **WHEN** the card of its pair is sent
+- **THEN** the whole title is a link in the heading and in the line alike
+
+#### Scenario: The line of what confirming the pair joins
+
+- **GIVEN** a YouTube channel titled `Fake AI /Dev`
+- **WHEN** the card of its pair across the platforms is sent
+- **THEN** the whole title is a link in the heading, in the line of what confirming the pair joins and in the line of the signals
+
 ### Requirement: An Unresolved Channel Is Resolved Before The Card
 
 A raised pair in which a channel has no identity yet SHALL NOT be sent while that channel is untried: on Telegram a channel with neither username nor title waits for its resolution, on YouTube a channel with no stored payload waits for one, bought with the raising. A resolution that failed SHALL NOT hold the card: it goes naming the channel by its id.

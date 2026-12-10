@@ -649,8 +649,10 @@ async def test_a_youtube_pair_goes_to_the_topic_of_its_seed_s_language(
     assert card[1].topic_id == (TOPIC_RU if ru == SEED_N else TOPIC_EN)
     assert headings(sender.sent) == [headings_from(YOUTUBE)]
     assert (
-        card[0].splitlines()[1]
-        == "В описании Fake seed есть ссылка на Fake other."
+        card[0].splitlines()[1] == "В описании "
+        '<a href="https://www.youtube.com/@fakehandle1">Fake seed</a> есть '
+        'ссылка на <a href="https://www.youtube.com/@fakehandle2">Fake other'
+        "</a>."
     )
 
 
@@ -727,7 +729,9 @@ async def test_a_resolution_that_failed_does_not_hold_the_card(
     assert sender.sent[0][0] == (
         "🌳 Возможно, семья: "
         '<a href="https://t.me/fake_seed">@fake_seed</a> и 1000000002\n'
-        "В описании @fake_seed есть ссылка на 1000000002."
+        "В описании "
+        '<a href="https://t.me/fake_seed">@fake_seed</a> есть ссылка на '
+        "1000000002."
     )
 
 
