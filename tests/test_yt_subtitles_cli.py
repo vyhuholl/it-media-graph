@@ -7,7 +7,7 @@ tests, as the other CLI tests are — the command runs its own event loop.
 """
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -21,10 +21,10 @@ from test_yt_subtitles_pass import (
     route_down,
 )
 from typer.testing import CliRunner
-from yt_subtitles_seed import LINES, NOW, due_video, seed_channel, seed_video
+from yt_subtitles_seed import LINES, due_video, seed_channel, seed_video
 from ytfakes import video_id
 
-from itgraph.cli import SKIPPED_BY_OPERATOR, app
+from itgraph.cli import SKIPPED_BY_OPERATOR, _when, app
 from itgraph.config import ProxyType, settings
 from itgraph.db.models import (
     YtQuotaDay,
@@ -42,6 +42,12 @@ from itgraph.yt.subtitles import BOT_CHECK
 
 runner = CliRunner()
 BODY = (FIXTURES / "subtitles_track.xml").read_bytes()
+# The command reads the clock itself, as the schedule makes it, so the
+# seed's clock stands still for nothing: read when the module is. Ten days
+# before it a video is due its first reading and inside the poll loop's
+# horizon, whenever the suite runs — pinned to a date, the videos left the
+# horizon and nothing was due any more.
+NOW = datetime.now(UTC).replace(second=0, microsecond=0)
 DAY = timedelta(days=1)
 PUBLISHED = NOW - 10 * DAY
 
@@ -204,7 +210,7 @@ def test_by_link_prints_the_track_and_its_lines(
     assert result.exit_code == 0
     out = result.output
     assert (
-        f"{video_id(1)} - English, en, generated - read 2026-11-21 12:00 UTC"
+        f"{video_id(1)} - English, en, generated - read {_when(NOW)}"
         " - 2 line(s)"
     ) in out
     assert "[0:00] An invented line." in out
@@ -224,8 +230,8 @@ def test_a_video_with_two_tracks_prints_the_english_one_first(
     result = runner.invoke(app, ["yt", "subtitles", video])
 
     assert result.exit_code == 0
-    english = f"{video} - English, en, generated - read 2026-11-21 12:00 UTC"
-    russian = f"{video} - Russian, ru, generated - read 2026-11-21 12:00 UTC"
+    english = f"{video} - English, en, generated - read {_when(NOW)}"
+    russian = f"{video} - Russian, ru, generated - read {_when(NOW)}"
     out = result.output
     assert english in out and russian in out
     # Each track with its lines, the English track first.
