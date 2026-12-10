@@ -9,6 +9,7 @@ from telethon.tl.custom import Dialog
 
 from itgraph.db.models import DiscoverySource
 from itgraph.db.tg_channels import DiscoveredChannel, upsert_channels
+from itgraph.tg.resolve import entity_username
 
 __all__ = ["ImportCounts", "import_dialogs"]
 
@@ -31,14 +32,15 @@ def _public_channel(dialog: Dialog) -> DiscoveredChannel | None:
     message is not a channel at all, and a legacy group chat is a
     ``Chat`` rather than a ``Channel`` — small, invite-only by
     construction. A channel or supergroup that has no username cannot be
-    resolved by anyone who was not let in, so it is private too.
+    resolved by anyone who was not let in, so it is private too; which
+    username it has is read as the resolution reads one.
 
     A supergroup reports as both a channel and a group, and is stored as
     a chat: that is the column the comments phase reads.
     """
     if not dialog.is_channel:
         return None
-    username: str | None = getattr(dialog.entity, "username", None)
+    username = entity_username(dialog.entity)
     if not username:
         return None
     return DiscoveredChannel(

@@ -1,13 +1,14 @@
 """Stand-ins for Telethon objects. Nothing here touches a socket."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from telethon.errors import FloodWaitError
 from telethon.tl.types import Channel as TLChannel
 from telethon.tl.types import User as TLUser
+from telethon.tl.types import Username
 
 
 def tl_channel(
@@ -16,12 +17,14 @@ def tl_channel(
     username: str | None = None,
     title: str = "",
     megagroup: bool = False,
+    usernames: Sequence[Username] | None = None,
 ) -> TLChannel:
     """A real Telethon ``Channel``, so ``isinstance`` checks are honest.
 
     Resolution accepts only a genuine ``Channel``; the fake must return
     the real type, not a look-alike, or the acceptance test proves
-    nothing.
+    nothing. ``usernames`` is the list a channel with several usernames
+    carries them by, its main one first.
     """
     return TLChannel(
         id=tg_id,
@@ -30,6 +33,7 @@ def tl_channel(
         date=datetime(2026, 1, 1, tzinfo=UTC),
         username=username,
         megagroup=megagroup,
+        usernames=usernames,
     )
 
 
@@ -48,6 +52,17 @@ class FakeEntity:
         # all, so an absent username is absent, not None.
         if record["username"] is not None:
             self.username = record["username"]
+        # A channel with several usernames carries them as a list, its
+        # main one first.
+        if record.get("usernames") is not None:
+            self.usernames = [
+                Username(
+                    one["username"],
+                    editable=one.get("editable"),
+                    active=one.get("active"),
+                )
+                for one in record["usernames"]
+            ]
 
 
 class FakeDialog:

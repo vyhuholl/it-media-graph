@@ -71,6 +71,7 @@ from itgraph.tg.pacing import pace
 __all__ = [
     "ResolveSummary",
     "channel_identity",
+    "entity_username",
     "journal_halt",
     "resolve_channel",
     "resolve_inventory",
@@ -137,9 +138,25 @@ def channel_identity(entity: Any) -> DiscoveredChannel | None:
         return None
     return DiscoveredChannel(
         tg_id=entity.id,
-        username=getattr(entity, "username", None),
+        username=entity_username(entity),
         title=getattr(entity, "title", None),
         is_chat=bool(getattr(entity, "megagroup", False)),
+    )
+
+
+def entity_username(entity: Any) -> str | None:
+    """A channel's public username, as Telegram sent the channel.
+
+    A channel with one username carries it in ``username``. One with
+    several — a collectible one among them — leaves that empty and lists
+    them in ``usernames``, the main one first; the first of them marked
+    active is taken, since one that is not opens no channel. Read by
+    ``username`` alone, such a channel was taken to have none — by the
+    resolution and by the import of the operator's subscriptions alike.
+    """
+    listed = getattr(entity, "usernames", None) or []
+    return getattr(entity, "username", None) or next(
+        (one.username for one in listed if one.active), None
     )
 
 

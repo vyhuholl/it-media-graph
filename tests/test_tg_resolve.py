@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select, text
+from telethon.tl.types import Username
 from tgfakes import FakeTelegramClient, tl_channel, tl_user
 
 from itgraph.db.models import (
@@ -170,6 +171,58 @@ async def test_a_supergroup_is_stored_as_a_chat(
     resolved = await channel(inventory, FWD_ID)
     assert resolved is not None
     assert resolved.is_chat is True
+
+
+async def test_a_channel_that_lists_its_usernames_is_stored_by_its_main_one(
+    inventory: Database, slept: list[float]
+) -> None:
+    """Several usernames, a collectible one among them: Telegram leaves
+    ``username`` empty and lists them, the main one first — read by
+    ``username`` alone, the channel was recorded with none."""
+    await add_forward_channel(inventory, FWD_ID)
+    client = FakeTelegramClient(
+        entities_by_id={
+            FWD_ID: tl_channel(
+                FWD_ID,
+                title="Fwd",
+                usernames=[
+                    Username("forwarded_main", editable=False, active=True),
+                    Username("forwarded_other", editable=True, active=True),
+                ],
+            )
+        }
+    )
+
+    await resolve_inventory(client, inventory, delay=0)
+
+    resolved = await channel(inventory, FWD_ID)
+    assert resolved is not None
+    assert resolved.username == "forwarded_main"
+    assert resolved.title == "Fwd"
+
+
+async def test_an_inactive_listed_username_names_no_channel(
+    inventory: Database, slept: list[float]
+) -> None:
+    """A username its holder has not activated opens no channel, and is
+    not stored as the channel's."""
+    await add_forward_channel(inventory, FWD_ID)
+    client = FakeTelegramClient(
+        entities_by_id={
+            FWD_ID: tl_channel(
+                FWD_ID,
+                title="Fwd",
+                usernames=[Username("forwarded", editable=False, active=None)],
+            )
+        }
+    )
+
+    await resolve_inventory(client, inventory, delay=0)
+
+    resolved = await channel(inventory, FWD_ID)
+    assert resolved is not None
+    assert resolved.username is None
+    assert resolved.resolved_at is not None
 
 
 # --- resolving a pending username ------------------------------------

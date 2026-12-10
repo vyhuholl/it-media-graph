@@ -54,6 +54,16 @@ The system SHALL store one record per Telegram channel or chat, keyed by its Tel
 - **AND** username, title, and whether the entity is a chat are stored when known
 - **AND** the discovery source and a first-seen timestamp are recorded
 
+#### Scenario: A channel that lists its usernames
+- **GIVEN** a channel resolved to an entity that carries no username of its own and lists several marked active, its main one first
+- **WHEN** its identity is recorded
+- **THEN** the first active one of the list is stored as its username
+
+#### Scenario: A listed username that is not active
+- **GIVEN** a channel resolved to an entity whose listed usernames none is marked active
+- **WHEN** its identity is recorded
+- **THEN** no username is stored
+
 #### Scenario: A channel known only by id
 - **WHEN** a channel is recorded from a reference that carries no username or title
 - **THEN** the record is created with its Telegram id alone
@@ -96,6 +106,12 @@ the authorized account is subscribed to.
 - **WHEN** the command runs
 - **THEN** none of them are inserted into the inventory
 - **AND** the number of skipped dialogs is reported, without their titles
+
+#### Scenario: A channel that lists its usernames is imported
+
+- **GIVEN** a dialog whose channel carries no username of its own and lists several marked active, its main one first
+- **WHEN** the command runs
+- **THEN** the channel is inserted under the first active one of the list
 
 #### Scenario: Re-running preserves review work
 - **GIVEN** an inventory in which some channels have already been reviewed

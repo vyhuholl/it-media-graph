@@ -63,6 +63,29 @@ async def test_private_dialogs_are_not_imported(
     assert all(row.username for row in rows)
 
 
+async def test_a_channel_that_lists_its_usernames_is_public(
+    database: Database, dialog_records: list[dict[str, Any]]
+) -> None:
+    """Several usernames, a collectible one among them: Telegram leaves
+    the main field empty and lists them, the main one first. That is a
+    public channel, not a private one."""
+    records = [dict(record) for record in dialog_records]
+    notes = next(record for record in records if record["id"] == 1000000001)
+    notes["username"] = None
+    notes["usernames"] = [
+        {"username": "example_notes", "active": True, "editable": False},
+        {"username": "example_notes_alt", "active": True, "editable": True},
+    ]
+
+    async with database.session() as session:
+        counts = await import_dialogs(FakeTelegramClient(records), session)
+        channel = await session.get(Channel, 1000000001)
+
+    assert counts == ImportCounts(inserted=3, updated=0, skipped=3)
+    assert channel is not None
+    assert channel.username == "example_notes"
+
+
 async def test_rerun_preserves_review_work(
     database: Database,
     telegram: FakeTelegramClient,
