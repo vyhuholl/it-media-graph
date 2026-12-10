@@ -711,6 +711,37 @@ async def test_resolved_then_sent_naming_the_channel_by_its_username(
     ]
 
 
+async def test_a_resolution_that_gave_a_title_and_no_username_names_the_channel_by_it(
+    database: Database,
+) -> None:
+    """A channel with no username has no link to give, but the title it
+    resolved to is what the card says: an id alone is nothing a person can
+    open."""
+    await TELEGRAM.channels(database, (SEED_N, "seed", SEED))
+    await unresolved(database, 1000000002)
+    async with database.session() as session:
+        await record_channel_resolved(
+            session,
+            1000000002,
+            username=None,
+            title="Fake Untitled",
+            is_chat=False,
+        )
+    await TELEGRAM.pair(database, SEED_N, 2)
+    sender = Recorder()
+
+    stats = await deliver(database, sender)
+
+    assert stats.families == 1
+    assert sender.sent[0][0] == (
+        "🌳 Возможно, семья: "
+        '<a href="https://t.me/fake_seed">@fake_seed</a> и «Fake Untitled»\n'
+        "В описании "
+        '<a href="https://t.me/fake_seed">@fake_seed</a> есть ссылка на '
+        "«Fake Untitled»."
+    )
+
+
 async def test_a_resolution_that_failed_does_not_hold_the_card(
     database: Database,
 ) -> None:

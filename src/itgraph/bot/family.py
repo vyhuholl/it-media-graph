@@ -123,8 +123,10 @@ DECIDED_NOT_FAMILY = "Не семья — размечено не в боте"
 class Named:
     """A channel as a family's cards name it.
 
-    ``name`` is its username on Telegram and its title on YouTube, or
-    ``None`` where it has neither and the cards say its id. ``link`` is
+    ``name`` is its username on Telegram and its title on YouTube. A
+    Telegram channel with no username is named by its title, in
+    guillemets, and ``no_username`` says so; ``None`` is left for a
+    channel with neither, which the cards name by its id. ``link`` is
     the link to its channel, or ``None`` where it has none to give. A
     candidate's card says ``also`` after the name: the channel's title on
     Telegram, its handle on YouTube.
@@ -134,6 +136,7 @@ class Named:
     channel_id: int | str
     link: str | None = None
     also: str | None = None
+    no_username: bool = False
 
 
 def _escape(text: str) -> str:
@@ -341,6 +344,16 @@ def _titled(channel: Named) -> str:
     return _anchored(channel, f"«{_escape(channel.name)}»")
 
 
+def _telegram(channel: Named) -> str:
+    """A Telegram channel as a pair across the platforms' card names it
+    where it stands beside the YouTube one: as a card names it elsewhere —
+    unless it is named by its title for want of a username, when its
+    platform is said beside it, or a title the two channels share would
+    read as one channel named twice."""
+    named = _linked(channel)
+    return f"{named} в Telegram" if channel.no_username else named
+
+
 def _posts(count: int) -> str:
     """A count of posts as a clause locates them: "в 1 посте", "в 2
     постах", "в 12 постах"."""
@@ -357,7 +370,7 @@ def _joining(
     """A side of a pair as the line of what confirming it joins carries it:
     the channel alone where both are, or its family with how many channels
     it holds — its own platform first, and one alone counted."""
-    named = _titled(channel) if youtube else _linked(channel)
+    named = _titled(channel) if youtube else _telegram(channel)
     if alone:
         return named
     own, other = (
@@ -463,7 +476,7 @@ def render_cross_pair(
     first = _joining(telegram, joins[0], youtube=False, alone=alone)
     second = _joining(youtube, joins[1], youtube=True, alone=alone)
     paragraphs = [
-        f"🌳 Возможно, семья: {_linked(telegram)} и {_titled(youtube)}",
+        f"🌳 Возможно, семья: {_telegram(telegram)} и {_titled(youtube)}",
         f"Склеит: {first} и {second}"
         + (" — пока по одному." if alone else "."),
     ]

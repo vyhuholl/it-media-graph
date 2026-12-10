@@ -452,7 +452,27 @@ def test_a_title_with_a_slash_in_it_is_a_link_wherever_the_card_carries_it() -> 
     )
 
 
-def test_a_telegram_channel_with_no_username_is_said_by_its_id() -> None:
+def test_a_telegram_channel_with_no_username_is_said_by_its_title() -> None:
+    """Its title stands in for the username, carried bare: a channel with
+    no username has no link to give."""
+    titled = Named("«Fake Untitled»", 2000000003, no_username=True)
+
+    text = tg(
+        evidence(TgEvidence, about_direction=AboutDirection.A_TO_B),
+        PODCAST,
+        titled,
+    )
+
+    assert text == (
+        "🌳 Возможно, семья: "
+        '<a href="https://t.me/fake_podcast">@fake_podcast</a> и «Fake Untitled»\n'
+        f"В описании {AT_PODCAST} есть ссылка на «Fake Untitled»."
+    )
+
+
+def test_a_telegram_channel_with_neither_username_nor_title_is_said_by_its_id() -> (
+    None
+):
     nameless = Named(None, 2000000003, None)
 
     text = tg(

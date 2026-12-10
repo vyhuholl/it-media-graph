@@ -182,6 +182,26 @@ def test_a_channel_the_inventory_does_not_hold_is_named_by_its_id() -> None:
     ]
 
 
+def test_a_telegram_channel_with_no_username_is_said_by_its_title() -> None:
+    """Its title stands in for the username, carried bare; beside a
+    YouTube channel that may carry the same title, its platform is said
+    with it in the heading and in the line of what confirming joins."""
+    text = card(
+        evidence(
+            same_title=True,
+            description_direction=DescriptionDirection.TG_TO_YT,
+        ),
+        telegram=Named("«Fake Podcast»", 1001, no_username=True),
+    )
+
+    assert text == (
+        f"🌳 Возможно, семья: «Fake Podcast» в Telegram и {QUOTED_PODCAST}\n\n"
+        f"Склеит: «Fake Podcast» в Telegram и {QUOTED_PODCAST} — пока по одному.\n\n"
+        "В описании «Fake Podcast» есть ссылка на YouTube-канал. Одинаковое "
+        "название."
+    )
+
+
 def test_a_title_with_a_slash_in_it_is_a_link_in_the_line_of_what_it_joins() -> (
     None
 ):

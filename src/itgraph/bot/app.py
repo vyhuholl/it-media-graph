@@ -1410,12 +1410,19 @@ def _tg_named(
     side: tg_families.Side | cross_families.TelegramSide, channel_id: int
 ) -> family.Named:
     """A Telegram channel as a family card names it: by its username,
-    linked; by its id where its resolution gave it none."""
+    linked; where its resolution gave it none, by its title, which has no
+    link to give; by its id where it has neither."""
+    if side.username:
+        return family.Named(
+            name=f"@{side.username}",
+            channel_id=channel_id,
+            link=channel_link(side.username),
+            also=f"«{side.title}»" if side.title else None,
+        )
     return family.Named(
-        name=f"@{side.username}" if side.username else None,
+        name=f"«{side.title}»" if side.title else None,
         channel_id=channel_id,
-        link=channel_link(side.username) if side.username else None,
-        also=f"«{side.title}»" if side.title else None,
+        no_username=bool(side.title),
     )
 
 

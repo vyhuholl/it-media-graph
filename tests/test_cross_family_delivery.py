@@ -92,6 +92,7 @@ from itgraph.db.affiliation import (
 from itgraph.db.models import YtChannel, YtLang
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import confirm_affiliation as confirm_telegram
+from itgraph.db.tg_channels import record_channel_resolved
 from itgraph.db.yt_channels import confirm_affiliation as confirm_youtube
 
 NOTES = (A, "fake_notes", "Fake Notes", SEED)
@@ -352,6 +353,33 @@ async def test_a_card_names_a_missing_youtube_channel_by_its_id_and_waits_for_no
         f"\n\nСклеит: {TG_NAMED} и {linked} — пока по одному."
     )
     assert card[3] == pair_step(offer_id, Offers.CROSS)
+
+
+async def test_a_telegram_channel_with_no_username_is_named_by_its_title(
+    database: Database,
+) -> None:
+    """Resolved to a title and no username: nothing to link, and an id
+    alone nothing a person can open. The card names it by the title, and
+    says its platform beside it where it stands next to the YouTube
+    channel, which may carry the same title."""
+    await telegram(database, (A, None, "Fake Notes", SEED))
+    async with database.session() as session:
+        await record_channel_resolved(
+            session, A, username=None, title="Fake Notes", is_chat=False
+        )
+    await youtube(database, (X1, SEED), payloads={X1: ONE})
+    await offered(database, (A, X1), sent=False, same_title=True)
+    sender = Recorder()
+
+    stats = await deliver(database, sender)
+
+    assert stats.families == 1
+    [card] = sender.sent
+    assert card[0] == (
+        f"🌳 Возможно, семья: «Fake Notes» в Telegram и {YT_NAMED}"
+        f"\n\nСклеит: «Fake Notes» в Telegram и {YT_NAMED} — пока по одному."
+        "\n\nОдинаковое название."
+    )
 
 
 @pytest.mark.parametrize("elsewhere", ["confirmed", "rejected", "one family"])
