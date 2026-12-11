@@ -31,10 +31,10 @@
 ## 6. The Operator's
 
 - [x] 6.1 Read the "Open Questions" and the "Not Covered By The Requirements" lists of `design.md`. — Read on 2026-12-11: all confirmed, and the change applied on the operator's word.
-- [ ] 6.2 Commit; tag the release; deploy to the test environment, where the reader exits non-zero naming the setting.
-- [ ] 6.3 Deploy to production. `scripts/on-host.sh --subtitles yt channel-links --limit 3`, then `scripts/on-host.sh --subtitles yt channel-links <id>` for one of the three, compared with the channel's page by eye.
-- [ ] 6.4 `--limit 50` a run, each line read. Decide on what the lines say: a signal and a schedule, in a change of their own, or the reader removed.
-- [ ] 6.5 Bring `README.ru.md` in step; archive this change.
+- [x] 6.2 Commit; tag the release; deploy to the test environment, where the reader exits non-zero naming the setting.
+- [x] 6.3 Deploy to production. `scripts/on-host.sh --subtitles yt channel-links --limit 3`, then `scripts/on-host.sh --subtitles yt channel-links <id>` for one of the three, compared with the channel's page by eye.
+- [x] 6.4 `--limit 50` a run, each line read. Decide on what the lines say: a signal and a schedule, in a change of their own, or the reader removed.
+- [x] 6.5 Bring `README.ru.md` in step; archive this change.
 
 ## Workflow follow-up
 
