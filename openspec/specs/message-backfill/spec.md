@@ -21,12 +21,6 @@ The system SHALL fetch history only from channels that were reviewed and accepte
 - **THEN** it is not walked
 - **AND** it is reported as deferred rather than silently skipped
 
-#### Scenario: Entities without a public username are refused
-- **GIVEN** a selected channel that has no username
-- **WHEN** the collector is asked for its history
-- **THEN** the fetch is refused and the channel is recorded as skipped
-- **AND** the run continues with the remaining channels
-
 #### Scenario: Media is never downloaded
 - **WHEN** a message carrying a photo, video, document or voice note is stored
 - **THEN** only the metadata present in the payload is retained
@@ -330,7 +324,7 @@ The system SHALL draw the gap before each request anew rather than using a fixed
 
 #### Scenario: A channel that makes no request costs no pause
 
-- **GIVEN** a channel skipped because it is already complete, at its ceiling, or has no username
+- **GIVEN** a channel skipped because it is already complete, at its ceiling, or because the session holds no peer for it
 - **WHEN** the run reaches it
 - **THEN** no inter-channel pause is taken for it
 
@@ -433,6 +427,13 @@ The system SHALL walk a channel's history without issuing any request that carri
 - **THEN** the peer is obtained from the session's entity cache
 - **AND** no username is resolved
 
+#### Scenario: A channel with no username is walked by its id
+
+- **GIVEN** an in-scope channel that has no username, whose peer the session holds
+- **WHEN** backfill walks it
+- **THEN** its history is fetched, as any channel's is
+- **AND** no username resolution is requested
+
 #### Scenario: A walk resolves no username, whatever the metadata state
 
 - **GIVEN** an in-scope channel with no stored extended information
@@ -468,6 +469,12 @@ The poll loop SHALL walk every seed in scope whose walk is not complete, back to
 #### Scenario: A seed added with its review is walked
 
 - **GIVEN** a channel added by username and marked a seed in the same command
+- **WHEN** the poll loop runs with no poll due
+- **THEN** its history is fetched back to the configured cutoff
+
+#### Scenario: A seed with no username is walked
+
+- **GIVEN** a seed marked with no username, never walked, whose peer the session holds
 - **WHEN** the poll loop runs with no poll due
 - **THEN** its history is fetched back to the configured cutoff
 

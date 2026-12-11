@@ -44,7 +44,7 @@ uv run itgraph --help    # CLI entrypoint (typer)
 
 ## Telegram collection rules
 - Handle `FloodWaitError` with honest backoff. Never work around a limit by switching sessions or accounts — that is what escalates to a ban.
-- **Never join channels.** Public channels are read by username via `get_entity` + `iter_messages`. Mass joining is the single strongest ban signal.
+- **Never join channels.** A channel is read with `iter_messages` through the peer the session file holds, by its id; one the session does not hold is skipped, not read through `get_entity`, which spends a resolution — the tightest daily quota in the project. Mass joining is the single strongest ban signal.
 - The collector must be resumable: persist `offset_id` per channel, so an interrupted backfill continues instead of restarting.
 
 ## Testing
@@ -83,7 +83,7 @@ uv run itgraph --help    # CLI entrypoint (typer)
 
 Test fixtures are synthetic or anonymized. There is no such thing as a "small real sample, just for a test".
 
-- The operator's own private dialogs, work chats and legacy group chats are out of scope. Only publicly addressable channels enter the inventory; history is fetched only for channels with status `seed` or `accepted`.
+- The operator's own private dialogs, work chats and legacy group chats are out of scope. History is fetched only for channels with status `seed` or `accepted`, and for a channel that publishes no username as for any other.
 - Nothing derived from the operator's own subscriptions is publishable. Exports select an explicit column list filtered to `status = 'seed'`; never `SELECT *`, and never include `discovered_via`, `reject_reason`, `reject_note` or `kind_note`.
 - Any real private information or personal detail of the operator — including IP address, email address or phone number.
 

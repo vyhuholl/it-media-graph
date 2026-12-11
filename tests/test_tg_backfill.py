@@ -18,6 +18,7 @@ from tg_people_cases import fields_naming_people, names_nobody
 from tgfakes import (
     FakeChannel,
     FakeFullChannel,
+    FakeInputPeer,
     FakeMessageWith,
     FakeTelegramClient,
     history,
@@ -232,19 +233,31 @@ async def test_a_run_with_no_standalone_chats_says_nothing_about_them(
     assert "deferred" not in summary.line()
 
 
-async def test_an_entity_without_a_username_is_refused(
+async def test_a_channel_without_a_username_is_walked_by_its_id(
     inventory: Database, slept: list[float]
 ) -> None:
-    telegram = client(histories={NOTES.id: history(1), JOBS.id: history(1)})
+    """The id the inventory holds is all a walk asks the session for.
+
+    A channel that publishes no username is in the inventory by the id a
+    forward carried, and the session holds its peer under the same id.
+    """
+    telegram = client(
+        histories={
+            NOTES.id: history(1),
+            JOBS.id: history(1),
+            999000002: history(2),
+        }
+    )
+    telegram.cached_peers[999000002] = FakeInputPeer(
+        FakeChannel(999000002, None, "No username")
+    )
 
     summary = await run(inventory, telegram)
 
-    assert summary.skipped == 1
-    state = await state_of(inventory, 999000002)
-    assert state is not None
-    assert state.status is BackfillStatus.SKIPPED
-    # And the run carried on with the rest.
-    assert summary.completed == 2
+    assert 999000002 in {entity_id for entity_id, _, _ in telegram.windows}
+    assert summary.completed == 3
+    assert summary.skipped == 0
+    assert telegram.resolved == []
 
 
 async def test_media_is_never_downloaded(
@@ -919,10 +932,10 @@ async def test_a_skipped_channel_costs_no_pause(
 ) -> None:
     """A channel that makes no request should not cost 25 seconds.
 
-    The inventory holds a seed channel with no username, and its id sorts
-    ahead of the rest, so the run skips it before touching anything. Were
-    the pause taken in the loop header rather than past the guards, the
-    channel that follows would pay for it.
+    The inventory holds a seed channel the session has no peer for, and
+    its id sorts ahead of the rest, so the run skips it before the pause.
+    Were the pause taken before the session was asked, the channel that
+    follows would pay for it.
     """
     telegram = client(histories={NOTES.id: history(2)})
 
@@ -961,10 +974,12 @@ async def test_a_walk_spends_no_quota_bearing_request(
     # precondition of walking anything.
     assert telegram.requests == []
     # The peer came from the session file, once per channel.
-    # Asked for by id: the entity table is keyed by it, and its
-    # username column is empty for a channel whose handle lives in
-    # the newer multiple-usernames list.
+    # Asked for by id: the entity table is keyed by it, its username
+    # column is empty for a channel whose handle lives in the newer
+    # multiple-usernames list, and a channel without a username has no
+    # other name to be asked by.
     assert [peer.channel_id for peer in telegram.input_entities] == [
+        999000002,
         NOTES.id,
         JOBS.id,
     ]
@@ -992,9 +1007,10 @@ async def test_a_cold_cache_is_a_skip_not_a_failure(
 
     summary = await run(inventory, telegram)
 
-    # Two: this one, and the inventory's channel that has no username at
-    # all. Both are skips for the same reason — there is nothing to ask
-    # with — and neither is a failure.
+    # Two: this one, and the inventory's channel that has no username,
+    # which this session does not hold either. Both are skips for the
+    # same reason — there is no peer to ask with — and neither is a
+    # failure.
     assert summary.skipped == 2
     assert summary.failed == 0
     assert telegram.resolved == []

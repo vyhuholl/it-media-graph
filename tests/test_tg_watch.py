@@ -21,6 +21,7 @@ from tg_people_cases import fields_naming_people, names_nobody, peer_channel
 from tgfakes import (
     FakeChannel,
     FakeHistoryMessage,
+    FakeInputPeer,
     FakeMessageWith,
     FakeServiceMessage,
     FakeTelegramClient,
@@ -1235,6 +1236,39 @@ async def test_a_seed_added_with_its_review_is_walked(
     assert await held(database, FIRST) == 7
     # The loop resolved nothing of its own.
     assert client.resolved == resolved_by_add
+
+
+async def test_a_seed_with_no_username_is_walked(
+    database: Database, walking: None
+) -> None:
+    """By the id the inventory holds, which is all the session is asked.
+
+    The channel publishes no username: a forward carried its id into the
+    inventory, and the account reads it under the same id.
+    """
+    async with database.session() as session:
+        await upsert_channels(
+            session,
+            [DiscoveredChannel(FIRST, None, "Example", False)],
+            discovered_via=DiscoverySource.FORWARD,
+        )
+        await mark_channel(
+            session,
+            FIRST,
+            status=ChannelStatus.SEED,
+            kind=ChannelKind.PERSONAL,
+        )
+    client = FakeTelegramClient(
+        cached_peers={FIRST: FakeInputPeer(FakeChannel(FIRST, None))},
+        histories={FIRST: old_history(7)},
+    )
+
+    stats = await watch(client, database, max_cycles=10)
+
+    assert await walk_state(database, FIRST) == ("complete", DEPTH, None, None)
+    assert await held(database, FIRST) == 7
+    assert stats.walks_done == 1
+    assert client.resolved == []
 
 
 async def test_due_polls_come_before_any_page(

@@ -160,7 +160,7 @@ uv run itgraph tg channels --backfill           # inspect cursor state
 - **`metadata` is separate:** `channels.getFullChannel` (channel description + linked discussion chat) spends daily quota, whereas `messages.getHistory` is burst-limited. Metadata stays fresh for `channel_metadata_max_age_days` (30).
 - **Session cache & flood handling:** `backfill` and `metadata` read `access_hash` strictly from `itgraph.session` (`skipped` if missing, never resolving usernames). Short `FloodWaitError`s sleep; waits past `flood_abort_threshold` (1800s) commit progress, print the resume timestamp, and exit 1. Every wait ≥ `flood_sleep_threshold` (60s) logs to `tg_flood_events` with its `command` to verify quota isolation.
 - **Pacing settings (`.env`):** `pacing_jitter` (0.5), `pacing_long_pause_chance` (0.02), `pacing_long_pause_min`/`_max` (20/60s), `backfill_channel_pause_min`/`_max` (10/40s), `request_timeout_seconds` (180s, must exceed `flood_sleep_threshold`).
-- **Backfill states:** `-`, `running`, `complete to YYYY-MM-DD`, `skipped` (missing username or cached peer), `failed/permanent`, `failed/transient`.
+- **Backfill states:** `-`, `running`, `complete to YYYY-MM-DD`, `skipped` (no cached peer), `failed/permanent`, `failed/transient`.
 
 ### Real-time watching
 

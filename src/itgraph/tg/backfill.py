@@ -70,6 +70,7 @@ __all__ = [
     "backfill_channels",
     "cached_peer",
     "ceiling_for",
+    "channel_name",
     "classify",
     "fetch_window",
     "walk_page",
@@ -350,8 +351,20 @@ class PeerNotCached(RuntimeError):
     def __init__(self, tg_id: int, username: str | None = None) -> None:
         self.tg_id = tg_id
         self.username = username
-        named = f"@{username}" if username else str(tg_id)
-        super().__init__(f"{named} is not in the session's entity cache")
+        super().__init__(
+            f"{channel_name(tg_id, username)} is not in the session's "
+            "entity cache"
+        )
+
+
+def channel_name(tg_id: int, username: str | None) -> str:
+    """A channel as a log line names it: ``@`` and its username, its id alone.
+
+    Its id where it publishes no username: the inventory knows such a
+    channel by the id a forward carried, the session by the same id, and
+    nothing else names it.
+    """
+    return f"@{username}" if username else str(tg_id)
 
 
 async def cached_peer(
@@ -408,6 +421,7 @@ async def walk_page(
     batch_size: int | None = None,
     request_delay: float | None = None,
     max_messages: int | None = None,
+    peer: Any | None = None,
     recorder: FloodRecorder,
 ) -> PageOutcome:
     """Ask for one page of a channel's history, older than what is held.
@@ -418,6 +432,11 @@ async def walk_page(
     from the database each time — the cursor, the rows held against the
     ceiling — which is what lets the loop take one page, poll a dozen
     channels, and take the next as if nothing had happened in between.
+
+    ``peer`` is the channel's peer, where the caller has already asked the
+    session for it — `itgraph tg backfill` asks once, before the pause
+    that separates channels. Without it the page asks here, and a channel
+    the session does not hold raises ``PeerNotCached`` before any request.
 
     Commits what it stores, rows and cursor in one transaction, and
     records the walk complete once nothing older is to be asked for: the
@@ -448,7 +467,8 @@ async def walk_page(
 
     # No pacing before this one: it reads the session file, not the
     # network, so there is nothing to be polite to.
-    entity = await cached_peer(client, tg_id=channel_id, username=username)
+    if peer is None:
+        peer = await cached_peer(client, tg_id=channel_id, username=username)
 
     # 0 means "from the newest message"; a stored cursor means "carry on
     # from where the last page stopped".
@@ -461,7 +481,7 @@ async def walk_page(
     await pace(delay)
     window = await fetch_window(
         client,
-        entity,
+        peer,
         offset_id=offset_id or 0,
         size=want,
         recorder=recorder,
@@ -505,8 +525,8 @@ async def walk_page(
 
     if remaining is not None and remaining - stored <= 0:
         logger.info(
-            "@%s: at its %d-message ceiling — done with this channel",
-            username,
+            "%s: at its %d-message ceiling — done with this channel",
+            channel_name(channel_id, username),
             ceiling,
         )
         # Complete in the sense that counts: nothing will ask this channel
@@ -580,6 +600,7 @@ async def backfill_channels(
         )
 
     for tg_id, username in targets:
+        name = channel_name(tg_id, username)
         touched = summary.completed + summary.capped + summary.failed
         if limit is not None and touched >= limit:
             logger.info("stopping at --limit %d", limit)
@@ -587,7 +608,7 @@ async def backfill_channels(
 
         state = await load_state(session, tg_id)
         if was_completed_to(state, cutoff):
-            logger.debug("@%s already complete to %s", username, cutoff)
+            logger.debug("%s already complete to %s", name, cutoff)
             continue
 
         if (
@@ -597,14 +618,25 @@ async def backfill_channels(
             # Done for good, whatever cutoff this run was given: a deeper
             # `--since` must not reopen a channel that already has its
             # share of the corpus.
-            logger.debug("@%s is at its ceiling of %d", username, ceiling)
+            logger.debug("%s is at its ceiling of %d", name, ceiling)
             continue
 
-        if not username:
-            # Without a username there is nothing to resolve: this
-            # account was never let in, and asking would be pointless.
-            logger.info("skipping %d: no username", tg_id)
-            await record_skip(session, tg_id, "no username")
+        # A guard like the rest, so that it comes before the pause: a
+        # channel the session does not hold makes no request, and a
+        # request is what the pause separates. A channel that publishes no
+        # username is asked like any other, by the id the inventory holds.
+        try:
+            peer = await cached_peer(client, tg_id=tg_id, username=username)
+        except PeerNotCached as exc:
+            # Not a failure: the channel is fine, this session simply has
+            # never seen it. Recorded as failed it would be worse than
+            # useless — `classify` would call the underlying `ValueError`
+            # permanent and `channels_in_scope` would drop the channel for
+            # good. Its own class is what keeps the two apart; see
+            # `PeerNotCached`.
+            logger.info("skipping %s: %s", name, exc)
+            await session.rollback()
+            await record_skip(session, tg_id, "no cached peer")
             await session.commit()
             summary.skipped += 1
             continue
@@ -627,6 +659,7 @@ async def backfill_channels(
                     session,
                     channel_id=tg_id,
                     username=username,
+                    peer=peer,
                     cutoff=cutoff,
                     batch_size=batch_size,
                     request_delay=request_delay,
@@ -637,19 +670,6 @@ async def backfill_channels(
                 if page.done:
                     capped = page.capped
                     break
-        except PeerNotCached as exc:
-            # Not a failure: the channel is fine, this session simply has
-            # never seen it. Recording it as failed would be worse than
-            # useless — `classify` would call the underlying `ValueError`
-            # permanent and `channels_in_scope` would drop the channel for
-            # good. Caught before the handler below, which is what keeps
-            # that from happening; see `PeerNotCached`.
-            logger.info("skipping @%s: %s", username, exc)
-            await session.rollback()
-            await record_skip(session, tg_id, "no cached peer")
-            await session.commit()
-            summary.skipped += 1
-            continue
         except FloodWaitTooLong as exc:
             # Not this channel's fault and not a channel failure: nothing
             # is recorded against it, and its committed progress stands.
@@ -661,7 +681,7 @@ async def backfill_channels(
             break
         except (RPCError, OSError, ValueError, TypeError) as exc:
             kind = classify(exc)
-            logger.warning("@%s failed (%s): %s", username, kind.value, exc)
+            logger.warning("%s failed (%s): %s", name, kind.value, exc)
             await session.rollback()
             await record_failure(session, tg_id, kind, str(exc))
             await session.commit()
@@ -674,8 +694,8 @@ async def backfill_channels(
             summary.completed += 1
         summary.stored += stored
         logger.info(
-            "@%s: %d new messages%s",
-            username,
+            "%s: %d new messages%s",
+            name,
             stored,
             " (ceiling reached)" if capped else "",
         )

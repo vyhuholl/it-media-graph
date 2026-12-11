@@ -106,6 +106,7 @@ from itgraph.tg.backfill import (
     PeerNotCached,
     RequestTimedOut,
     cached_peer,
+    channel_name,
     classify,
     fetch_window,
     walk_page,
@@ -813,13 +814,7 @@ async def _walk_once(
     if seed.tg_id != walker.current and moment < walker.next_seed_at:
         return WalkAttempt()
     walker.current = seed.tg_id
-
-    if not seed.username:
-        # As `itgraph tg backfill` leaves it: nothing to ask for by name, and
-        # nothing to resolve here either.
-        await _set_aside(database, walker, seed, skip="no username")
-        stats.walks_set_aside += 1
-        return WalkAttempt(walked=True)
+    name = channel_name(seed.tg_id, seed.username)
 
     cutoff = settings.history_walk_since
     try:
@@ -843,7 +838,7 @@ async def _walk_once(
     except PeerNotCached as exc:
         # Not a failure, and no resolution: the session has never seen
         # this channel, and resolving it is not this loop's to spend.
-        logger.info("not walking @%s: %s", seed.username, exc)
+        logger.info("not walking %s: %s", name, exc)
         await _set_aside(database, walker, seed, skip="no cached peer")
         stats.walks_set_aside += 1
         return WalkAttempt(walked=True)
@@ -852,7 +847,7 @@ async def _walk_once(
     except RequestTimedOut as exc:
         # As for a poll: the connection that did not answer is not asked
         # again, and the seed waits its hour like any transient failure.
-        logger.warning("walking @%s: %s", seed.username, exc)
+        logger.warning("walking %s: %s", name, exc)
         await _set_aside(
             database,
             walker,
@@ -864,9 +859,7 @@ async def _walk_once(
         return WalkAttempt(walked=True, concluded=False)
     except (RPCError, OSError, ValueError, TypeError) as exc:
         kind = classify(exc)
-        logger.warning(
-            "walking @%s failed (%s): %s", seed.username, kind.value, exc
-        )
+        logger.warning("walking %s failed (%s): %s", name, kind.value, exc)
         await _set_aside(
             database,
             walker,
@@ -883,8 +876,8 @@ async def _walk_once(
         walker.current = None
         walker.next_seed_at = walker.clock() + channel_gap()
         logger.info(
-            "@%s: history walked to its depth%s",
-            seed.username,
+            "%s: history walked to its depth%s",
+            name,
             " (ceiling reached)" if page.capped else "",
         )
     return WalkAttempt(walked=True)
