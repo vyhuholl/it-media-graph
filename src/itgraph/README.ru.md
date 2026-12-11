@@ -160,7 +160,7 @@ uv run itgraph tg channels --backfill           # посмотреть сост�
 - **`metadata` отдельно:** `channels.getFullChannel` (описание и чат комментариев) тратит дневную квоту, тогда как `messages.getHistory` ограничен только частотой. Метаданные считаются свежими `channel_metadata_max_age_days` (30) дней.
 - **Кэш сессии и флуд-лимиты:** `backfill` и `metadata` берут `access_hash` только из `itgraph.session` (`skipped` при отсутствии, без резолва по имени). Короткие `FloodWaitError` выжидаются; ожидания дольше `flood_abort_threshold` (1800с) сохраняют прогресс, печатают время возобновления и выходят с кодом 1. Все паузы ≥ `flood_sleep_threshold` (60с) пишутся в `tg_flood_events` с именем команды для контроля квот.
 - **Настройки пауз (`.env`):** `pacing_jitter` (0.5), `pacing_long_pause_chance` (0.02), `pacing_long_pause_min`/`_max` (20/60с), `backfill_channel_pause_min`/`_max` (10/40с), `request_timeout_seconds` (180с, обязан превышать `flood_sleep_threshold`).
-- **Статусы сбора:** `-`, `running`, `complete to YYYY-MM-DD`, `skipped` (нет username или кэша пира), `failed/permanent`, `failed/transient`.
+- **Статусы сбора:** `-`, `running`, `complete to YYYY-MM-DD`, `skipped` (нет кэша пира), `failed/permanent`, `failed/transient`.
 
 ### Слежение в реальном времени
 
