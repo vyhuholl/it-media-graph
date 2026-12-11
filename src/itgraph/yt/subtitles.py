@@ -31,6 +31,11 @@ text alone. An answer YouTube gave reaches the pass as the engine's own
 age-restricted. Anything else, a connection that cannot be made or an
 answer that cannot be read, is a failure that is not YouTube's answer.
 
+The exit to the site has two readers. The pass is one; the reader of the
+links a channel's page lists (``channel_links.py``) is the other, and
+takes the engine, the route, the errors, the budget and the halting
+count from here as the pass does.
+
 Nothing here logs what the engine says below a warning. Its debug banner
 prints the proxy exactly as it was given, password and all.
 """
@@ -54,6 +59,7 @@ __all__ = [
     "BOT_CHECK",
     "ENGINE_BLOCKED",
     "MAX_TRACK_BYTES",
+    "REFUSING_CHANNELS",
     "BotCheck",
     "Failure",
     "Halt",
@@ -68,6 +74,7 @@ __all__ = [
     "SubtitlesError",
     "Track",
     "Verdict",
+    "budget_bytes",
     "build_engine",
     "classify",
     "count_bytes",
@@ -126,6 +133,13 @@ MAX_TRACK_BYTES = 64 * 1024 * 1024
 
 # How much of YouTube's reason is kept with a refusal.
 REASON_CHARS = 200
+
+# Requests in a row that YouTube would not serve, each of another channel,
+# that halt collection: what YouTube refuses whatever the channel is is
+# the route or the page that has changed, while a channel's own it
+# refuses by content. Videos for the pass, pages for the reader of
+# channel links.
+REFUSING_CHANNELS = 3
 
 # The engine's error for an answer YouTube refused: the status is in the
 # text of the HTTP error the engine wraps.
@@ -439,6 +453,12 @@ def count_bytes(engine: Any, spent: Spent) -> None:
         return _Counted(send(request), spent)
 
     director.send = counted
+
+
+def budget_bytes() -> int:
+    """What the exit may transfer in thirty days, in bytes: one budget for
+    both its readers, on the subtitles' setting."""
+    return settings.youtube_subtitles_monthly_gigabytes * 1024**3
 
 
 def build_engine(logger: logging.Logger, spent: Spent) -> yt_dlp.YoutubeDL:

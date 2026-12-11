@@ -8,7 +8,7 @@ All commands run from the repository root (or on the collection host via `script
 
 - [Requirements & Installation](#requirements--installation) — `uv`, Postgres, `backup`, `tg login`, [Proxy](#proxy)
 - [Telegram](#telegram) — `tg dump-dialogs`, `add`, `mark`, `backfill`, `metadata`, `watch`, `derive`, `resolve`
-- [YouTube](#youtube) — `yt quota`, `add`, `refresh`, `review-export`/`review-apply`, `watch`, `backfill`, `subtitles`, `summarize`, `mentions`, `tg-candidates`
+- [YouTube](#youtube) — `yt quota`, `add`, `refresh`, `review-export`/`review-apply`, `watch`, `backfill`, `subtitles`, `channel-links`, `summarize`, `mentions`, `tg-candidates`
 - [Alerts and bot](#alerts-and-bot) — `tg alerts`/`score`, `yt score`, `bot`, roles
 - [Weekly lists](#weekly-lists) — `tg weekly`, `yt weekly`, [Second wind](#second-wind)
 - [Rising channels](#rising-channels) — `tg rising`/`offer`, `yt rising`/`offer`, `apply-reviews`
@@ -117,7 +117,7 @@ Proxy settings are validated atomically at settings load; half-configured values
 | command group | network route |
 |---|---|
 | `tg` (`login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch`) | `itgraph-proxy` (or direct if unset) |
-| `yt subtitles` | `itgraph-proxy-youtube` |
+| `yt subtitles`, `yt channel-links` | `itgraph-proxy-youtube` |
 | `bot`, all other `yt` commands (Data API), `yt summarize` | direct |
 | `derive`, `alerts`, `score`, `baselines`, `affiliates`, `comments`, `embed`, `search` | offline (DB only) |
 
@@ -264,6 +264,19 @@ uv run itgraph yt subtitles <url_or_id>     # print stored tracks from DB only
 - **Tracks kept:** English (`manual` > original `asr` > English `dub` captions, or channel-language fallback when `en`/`ru`), plus the Russian original (`manual` > `asr`) for Russian videos; never auto-translations or chat replays. Stored in `yt_raw_subtitles` with timestamps.
 - **Cadence & pacing:** read at 48h and 28d (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); active-horizon videos precede backfill; never-failed and longest precede others. Paced 1 video at a time with `YOUTUBE_SUBTITLES_GAP_SECONDS` (3s), capped by `YOUTUBE_SUBTITLES_RUN_VIDEOS` (150), `YOUTUBE_SUBTITLES_DAILY_VIDEOS` (default `0`), and `YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES` (250).
 - **Stop rules:** bot check / 429 / 403, or 3 consecutive refused channels, marks the run `halted` and blocks all future runs until `--resume` (no retries or proxy switching). Unplayable videos (`private`/`removed`/etc.) mark permanently skipped; ambiguous multi-ASR tracks fail once then **shelve** (`verdict_failures >= 2` in `yt_subtitle_reads`, retried after 28d).
+
+### Channel links
+
+`yt channel-links` reads the links a channel lists on its page — its Telegram, its chat, its siblings — which the Data API does not carry: one request a channel, through the same engine and the same exit as the subtitles pass, **never** the Data API and never on a schedule.
+
+```bash
+uv run itgraph yt channel-links --limit 3     # read the pages of three channels: seeds first, then by id
+uv run itgraph yt channel-links <channel_id>   # print what is stored of a channel, from DB only
+```
+
+- **Stored:** `yt_raw_channel_links` — each link's title and address as the page gave it, in the page's order, or YouTube's reason where it would not serve the page (a channel that is gone answers with a page carrying an error alert). A channel is read once; nothing re-reads it.
+- **The line:** `due N, read N, linked N, telegram N, known N, new N, unknown N, invites N, requests N, bytes N, complete|halted|failed` — `known` names a Telegram channel the inventory holds, `new` one the channel's own description does not name, `unknown` a username the inventory does not hold, `invites` an invite link. It names no channel.
+- **Stop rules:** the subtitles' own. The readings are in the month's budget of the exit; a bot check, a 429, a 403 or three channel pages refused in a row is recorded among the runs of the pass and ends collection for both until `itgraph yt subtitles --resume`; a page that is not the channel's ends the run failed, naming the channel, which stays due.
 
 ### Summaries
 

@@ -6,6 +6,7 @@ See `proposal.md` for why. What shapes the how — read on 2026-12-11 unless dat
 
 - **The list is on the «about» view of the channel's page and nowhere the project reaches otherwise.** The `channel` resource of the Data API has no field for it. One GET of `/channel/<id>/about` returns about 1.9 MB of page whose initial data (`ytInitialData`) holds the list: one `channelExternalLinkViewModel` a link, with `title.content` and `link.content`. The address comes without a scheme and without a redirect wrapper (`telegram.me/…`, `habr.com/…`) — the form `parse_tme_link` already reads. The entries are found by their key wherever they sit; today that is under `onResponseReceivedEndpoints[].showEngagementPanelEndpoint…aboutChannelRenderer`.
 - **The page says whose it is twice.** Its canonical link is `https://www.youtube.com/channel/<id>`, and `metadata.channelMetadataRenderer.externalId` holds the same id.
+- **A channel that is not there is answered with a page too.** Of 200, about 1 MB, whose initial data carries an error alert — «This channel does not exist.» — and no channel: measured on 2026-12-11 on an id no channel has. Not a 404.
 - **The pass's engine, initialized, is what gets the real page.** yt-dlp 2026.11.23, the `YoutubeTab` extractor's `_download_webpage`: one request, counted by the director hook `build_engine` counts through. The pass reaches an extractor through `extract_info`, which initializes it itself; the reader initializes the one it asks by hand, the same way: `_real_initialize` calls `_initialize_pref` (the `PREF` cookie, `hl=en` and `tz=UTC`) and `_initialize_consent` (`SOCS=CAI`). Without it the same address answered the consent interstitial — 581 KB, no list. Measured from one address, the operator's, which the consent wall covers; what the exit's address answers is learned by the first run there.
 - **What the reader takes as it is:** `build_engine(logger, spent)` with `proxy_url()` and its `NoRoute` refusal (`yt/subtitles.py`), `count_bytes` behind it, `classify` for what the engine raises — `Failure`, `Halt` of `BotCheck`, `Refusal` — the gap `youtube_subtitles_gap_seconds`, and in `db/yt_subtitles.py` `open_halt`, `resume`, `record_run` and `bytes_in_last_month`.
 - **What reads `yt_subtitle_runs`:** `open_halt` (any halted row not resumed), and the exporter's `itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome}` and `itgraph_youtube_subtitles_halted`, both off the newest row. A run of the reader recorded there as complete or failed would be read as the pass's own, and a reader's complete run would tell the alert "not completing" that the pass had completed.
@@ -31,15 +32,15 @@ See `proposal.md` for why. What shapes the how — read on 2026-12-11 unless dat
 
 ### 1. The pass's engine, initialized, and nothing of the project's own on the wire
 
-`engine.get_info_extractor("YoutubeTab")`, `initialize()`, then `_download_webpage(address, channel_id)`, in a thread as the pass calls the engine. The page is one request; nothing else is asked of YouTube. The reader is the second caller of the exit and changes nothing in how the exit is reached.
+`engine.get_info_extractor("YoutubeTab")`, `initialize()`, then `_download_webpage(address, channel_id)`, in a thread as the pass calls the engine. The page is one request; nothing else is asked of YouTube. The download is the extractor's own, without the engine's `extract_info` around it: what it raises is an error the engine does not mark expected, keeping the network error as its cause — the pass's `classify` reads that cause — and YouTube's bot check, which comes as a page, is read by its phrase as the pass reads the engine's error for one. The reader is the second caller of the exit and changes nothing in how the exit is reached.
 
 *Why:* the consent cookie is the engine's to state, as it is for the pass; a client of the project's own would set it by hand and keep a second handshake current while YouTube changes the first. *Alternative — an `httpx` client through the proxy, as the tracks are fetched:* the track request follows the engine's own work on a page the engine has already opened; here the page is the work.
 
 ### 2. One request a channel, and a page is the channel's when it says so
 
-The address is `https://www.youtube.com/channel/<id>/about?hl=en`. A page past 16 MiB is not read as a channel's. The initial data is read as the channel's page only where `metadata.channelMetadataRenderer.externalId` is the id asked for; any other answer — the consent wall, a page of another channel, a body with no initial data — is a `Failure` naming the channel. A page that is the channel's and carries no entry under the key is a reading of no links.
+The address is `https://www.youtube.com/channel/<id>/about?hl=en`. A page past 16 MiB is not read as a channel's. The initial data is read as the channel's page only where `metadata.channelMetadataRenderer.externalId` is the id asked for; any other answer — the consent wall, a page of another channel, a body with no initial data — is a `Failure` naming the channel. A page carrying an error alert and no channel of the id asked for is a `Refusal` with the alert's text, as Context says YouTube answers a channel that is gone. A page that is the channel's and carries no entry under the key is a reading of no links.
 
-*Why:* a list read off a page that is not the channel's would be stored under the channel for good. *Alternative — trust the address alone:* what the consent wall showed is that the address answers with a page that is not the channel's.
+*Why:* a list read off a page that is not the channel's would be stored under the channel for good, and a refusal stored for a page of another shape would never be asked for again. *Alternative — trust the address alone:* what the consent wall showed is that the address answers with a page that is not the channel's.
 
 ### 3. The table
 
@@ -65,7 +66,7 @@ Due are the channels of the inventory with no row. Seeds come before the rest, b
 
 ### 5. Refusals are recorded; three in a row halt the exit
 
-A refusal is what `classify` names one — an error the engine marks expected — and a 404 beside, read by its status whether or not the engine marks it. It is stored with YouTube's reason and the run goes on. The third in a row raises the pass's `RefusedChannels`, naming the three.
+A refusal is a page carrying an error alert and no channel of the id asked for — what YouTube answers a channel that is gone with, as Context says — kept with the alert's text; and a 404 beside, read by its status wherever the engine's wrappers carry one. It is stored with YouTube's reason and the run goes on. The third in a row raises a halt of the reader's own, the pass's `RefusedChannels` in substance, naming the three.
 
 *Why three:* the pass's rule for videos. Every page is another channel's, so two refusals may be two channels gone, and what YouTube refuses whatever the channel is a route or a page that has changed; at three a person looks. *Alternative — carry on to the limit:* a changed page answered with a refusal for every channel would mark the whole limit gone, for good.
 
@@ -112,7 +113,7 @@ AGENTS.md's paragraph on the exit names the second reader: the links a channel l
 ## Risks / Trade-offs
 
 - **[The list moves on the page]** → a page that is the channel's and carries no entry is stored as no links, for good. Caught by the first runs: three channels read, then one of them printed by id and compared with its page by eye, before any run of fifty.
-- **[A closed channel's page is not known]** → until one is read it is a failure that names the channel and ends the run; a 404 is a refusal, recorded. The first runs show which it is, and a shape of its own is classified then.
+- **[A channel YouTube closes otherwise]** → a private or a terminated channel is expected to answer the same alert of another text, which is not verified. A page of a shape not yet seen is a failure that names the channel and ends the run; the first runs show it, and it is classified then.
 - **[The exit's address answers the consent wall]** → the page is not the channel's: a failure naming the channel, nothing stored, and Decision 1 is revisited with the exit's answer in hand.
 - **[A halt met by the reader stops the subtitles]** → by design: one address, one verdict. The reader runs by hand, by day, and the halt's alert says so at once.
 - **[The exit's traffic grows]** → 1.9 MB a page, bounded by a limit a person sets and by the shared budget.

@@ -3206,6 +3206,113 @@ def yt_subtitles(
     _run_yt(run())
 
 
+@yt_app.command("channel-links")
+def yt_channel_links(
+    ref: Annotated[
+        str | None,
+        typer.Argument(help="A channel id: prints the links stored of it."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="Read at most this many channels' pages. A run needs it.",
+        ),
+    ] = None,
+) -> None:
+    """Read the links a channel's page lists, or print a channel's.
+
+    With --limit N, reads the pages of the N channels of the inventory
+    that come first and have no reading — seeds before the rest — and
+    keeps what each listed: its Telegram, its chat, its siblings, which
+    the Data API does not carry. One request a channel, from YouTube's
+    site through the subtitles' own exit, under the month's budget. A
+    bot check, a 429, a 403, or pages refused in a row from three
+    channels halts collection on the exit until
+    `itgraph yt subtitles --resume`; a failure that is not YouTube's
+    answer ends the run and leaves its channel due, the error naming it.
+    The run prints one line of counts and names no channel; only a halt
+    is recorded, among the runs of the subtitles pass. It is run by hand
+    alone.
+
+    Given a channel id, prints what is stored of the channel — each link
+    with its title and its address — or YouTube's reason where it was
+    refused, and reaches nothing beyond the database.
+    """
+    from itgraph.db.models import YtChannel, YtSubtitleRunOutcome
+    from itgraph.db.session import Database
+    from itgraph.db.yt_channel_links import load_reading
+    from itgraph.yt.channel_links import run_channel_links
+
+    if limit is not None and ref is not None:
+        raise typer.BadParameter("--limit is for a run, not for printing")
+    if limit is None and ref is None:
+        raise typer.BadParameter(
+            "name a channel to print its links, or --limit for a run"
+        )
+
+    if ref is not None:
+
+        async def print_it() -> None:
+            database = Database()
+            try:
+                async with database.session() as session:
+                    row = await load_reading(session, channel_id=ref)
+                    known = await session.get(YtChannel, ref) is not None
+            finally:
+                await database.dispose()
+            if row is None:
+                if not known:
+                    typer.echo(f"{ref}: no such channel is stored")
+                else:
+                    typer.echo(
+                        f"{ref}: no links of this channel have been read"
+                    )
+                return
+            if row.refused is not None:
+                typer.echo(
+                    f"{ref}: YouTube would not serve the page: {row.refused} "
+                    f"(read {_when(row.fetched_at)})"
+                )
+                return
+            if not row.links:
+                typer.echo(
+                    f"{ref}: this channel lists no links (read {_when(row.fetched_at)})"
+                )
+                return
+            for link in row.links:
+                typer.echo(f"{ref} - {link['title']}: {link['address']}")
+
+        _run_yt(print_it())
+        return
+
+    assert limit is not None
+
+    async def run() -> None:
+        database = Database()
+        try:
+            summary = await run_channel_links(database, limit=limit)
+        finally:
+            await database.dispose()
+
+        typer.echo(summary.line())
+        if summary.outcome is YtSubtitleRunOutcome.HALTED:
+            typer.secho(
+                f"halted: {summary.error}. Nothing more is asked until "
+                "`itgraph yt subtitles --resume` is run.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+        elif summary.outcome is YtSubtitleRunOutcome.FAILED:
+            typer.secho(
+                f"failed: {summary.error}", fg=typer.colors.RED, err=True
+            )
+        if summary.outcome is not YtSubtitleRunOutcome.COMPLETE:
+            raise typer.Exit(1)
+
+    _run_yt(run())
+
+
 @yt_app.command("summarize")
 def yt_summarize(
     ref: Annotated[

@@ -37,6 +37,7 @@ __all__ = [
     "parse_tme_link",
     "peer_channel_id",
     "slice_utf16",
+    "telegram_segments",
 ]
 
 # The hosts a public Telegram link uses. `telegram.dog` is a real alias
@@ -206,6 +207,27 @@ def forward_target(
     )
 
 
+def telegram_segments(url: str) -> list[str] | None:
+    """The path segments of a link to Telegram, or ``None`` where its host
+    is not Telegram's or its path is empty.
+
+    What :func:`parse_tme_link` reads an address by, on its own for a
+    reader that must still say of a link the parser refuses — an invite
+    to a chat — that it is a link to Telegram.
+    """
+    raw = url.strip()
+    # A bare `t.me/foo` has no `//`, so urlsplit would read `t.me` as the
+    # path and find no host; prefixing `//` makes it a network-path URL.
+    if "//" not in raw:
+        raw = "//" + raw
+    host = urlsplit(raw).netloc.lower().removeprefix("www.")
+    if host not in _TME_HOSTS:
+        return None
+    return [
+        segment for segment in urlsplit(raw).path.split("/") if segment
+    ] or None
+
+
 def parse_tme_link(url: str) -> Reference | None:
     """A ``t.me`` link as the channel it points at, or ``None``.
 
@@ -217,19 +239,8 @@ def parse_tme_link(url: str) -> Reference | None:
     an invite, a sticker pack, a folder of channels — which name an
     action to take, not a channel to point at, and any non-``t.me`` host.
     """
-    raw = url.strip()
-    # A bare `t.me/foo` has no `//`, so urlsplit would read `t.me` as the
-    # path and find no host; prefixing `//` makes it a network-path URL.
-    if "//" not in raw:
-        raw = "//" + raw
-    host = urlsplit(raw).netloc.lower().removeprefix("www.")
-    if host not in _TME_HOSTS:
-        return None
-
-    segments = [
-        segment for segment in urlsplit(raw).path.split("/") if segment
-    ]
-    if not segments:
+    segments = telegram_segments(url)
+    if segments is None:
         return None
 
     first = segments[0]

@@ -189,6 +189,21 @@ def test_the_engine_is_given_only_what_a_subtitle_needs(
     assert given["no_warnings"] is True
     assert given["noplaylist"] is True
     assert PASSWORD not in repr(given["logger"])
+    # Nothing of an account's is given: no cookie file, no browser's jar,
+    # no sign-in and no header a token could ride in. The engine sets its
+    # own two cookies, for an unnamed visitor.
+    assert (
+        not {
+            "cookiefile",
+            "cookiesfrombrowser",
+            "username",
+            "password",
+            "videopassword",
+            "usenetrc",
+            "http_headers",
+        }
+        & given.keys()
+    )
 
 
 def test_nothing_is_built_where_no_proxy_is_configured(

@@ -112,10 +112,16 @@ A page YouTube will not serve — a channel removed, one gone — SHALL be recor
 
 #### Scenario: A channel that is gone
 
+- **GIVEN** a channel that is gone, whose page YouTube answers with an error alert and no channel
+- **WHEN** it is read
+- **THEN** its reading holds no links and the alert's text as YouTube's reason
+- **AND** it is not due again
+
+#### Scenario: A page refused by its status
+
 - **GIVEN** a channel whose page YouTube answers with 404
 - **WHEN** it is read
 - **THEN** its reading holds no links and YouTube's reason
-- **AND** it is not due again
 
 #### Scenario: Three in a row
 
@@ -144,6 +150,12 @@ The first answer that says the caller is a bot, or a 429, or a 403, SHALL end th
 - **THEN** the run ends, saying it is halted and how to resume
 - **AND** the first two keep their readings, and the third is still due
 
+#### Scenario: A status refused
+
+- **GIVEN** a channel whose page YouTube answers with 429
+- **WHEN** the answer arrives
+- **THEN** the run ends halted
+
 #### Scenario: A run while collection is halted
 
 - **GIVEN** a halt the subtitles pass met, not resumed
@@ -164,7 +176,7 @@ The first answer that says the caller is a bot, or a 429, or a 403, SHALL end th
 
 ### Requirement: A Failure Ends The Run And Leaves The Channel Due
 
-An answer that is neither YouTube's refusal nor the channel's page — a connection that cannot be made, a page that cannot be read as that channel's — SHALL end the run failed, naming the channel, and store nothing of it. A page past 16 MiB SHALL not be read as a channel's page.
+An answer that is neither YouTube's refusal nor the channel's page — a connection that cannot be made, YouTube's consent interstitial, a page that cannot be read as that channel's — SHALL end the run failed, naming the channel, and store nothing of it. A page past 16 MiB SHALL not be read as a channel's page.
 
 #### Scenario: A page that is not the channel's
 
@@ -172,6 +184,13 @@ An answer that is neither YouTube's refusal nor the channel's page — a connect
 - **WHEN** it is read
 - **THEN** the run ends failed, naming the channel
 - **AND** nothing is stored of it, and it is due again
+
+#### Scenario: The consent interstitial
+
+- **GIVEN** an address YouTube answers with its consent interstitial instead of a channel's page
+- **WHEN** a run reads a channel through it
+- **THEN** the run ends failed, naming the channel
+- **AND** nothing is stored of it
 
 #### Scenario: A page past the ceiling
 

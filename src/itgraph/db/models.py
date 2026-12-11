@@ -2562,6 +2562,41 @@ class YtRawChannel(Base):
         return f"YtRawChannel(channel_id={self.channel_id!r})"
 
 
+class YtRawChannelLink(Base):
+    """The links a channel's page on YouTube's site lists, and when.
+
+    The «Links» block of a channel, which the Data API does not carry:
+    each link's title and address as the page gave them, in its order —
+    or, where YouTube would not serve the page, its reason, and never
+    both. Read once: a channel with a row is not asked again, and
+    reading it again on a schedule is a decision of its own. ``bytes``
+    is what the page cost, counted in the month's budget of the exit
+    beside the runs of the subtitles pass.
+    """
+
+    __tablename__ = "yt_raw_channel_links"
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(links, refused) = 1", name="reading"),
+    )
+
+    channel_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # A refusal leaves this SQL NULL, not JSON's `null`: set plainly, a
+    # JSON column keeps the JSON one, which the check counts as a reading.
+    links: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    refused: Mapped[str | None] = mapped_column(Text)
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        # No link: a title or an address must not reach a log.
+        return f"YtRawChannelLink(channel_id={self.channel_id!r})"
+
+
 class YtChannelPoll(Base):
     """Where the poll loop stands with one channel's uploads.
 

@@ -25,10 +25,11 @@
 #
 # `--subtitles` reaches the subtitles' proxy and the database, and holds no
 # Telegram credential: for a first run of the subtitles pass by hand, a resume
-# after a halt, or a video skipped:
+# after a halt, a video skipped, or the reader of channel links by hand:
 #
 #   scripts/on-host.sh --subtitles yt subtitles --limit 3
 #   scripts/on-host.sh --subtitles yt subtitles --resume
+#   scripts/on-host.sh --subtitles yt channel-links --limit 3
 #
 # `--summaries` reaches the summaries' provider and the database, and holds that
 # provider's key and no Telegram credential: for the pilot's run by hand, a

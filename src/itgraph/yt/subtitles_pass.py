@@ -57,6 +57,7 @@ from itgraph.yt import subtitles
 from itgraph.yt.backfill import Clock
 from itgraph.yt.client import Sleep
 from itgraph.yt.subtitles import (
+    REFUSING_CHANNELS,
     Failure,
     Halt,
     Line,
@@ -66,16 +67,12 @@ from itgraph.yt.subtitles import (
     Spent,
     SubtitlesError,
     Verdict,
+    budget_bytes,
 )
 
 __all__ = ["SubtitlesSummary", "run_subtitles"]
 
 logger = logging.getLogger(__name__)
-
-# Channels among the videos refused in a row that halt the pass: what
-# YouTube refuses whatever the channel is the route or the page that has
-# changed, while a channel's own videos it refuses by content.
-REFUSING_CHANNELS = 3
 
 # How much of an error is kept with a run.
 ERROR_CHARS = 200
@@ -141,10 +138,6 @@ def _lines_of(lines: Sequence[Line]) -> list[dict[str, object]]:
         {"start": line.start, "duration": line.duration, "text": line.text}
         for line in lines
     ]
-
-
-def _budget() -> int:
-    return settings.youtube_subtitles_monthly_gigabytes * 1024**3
 
 
 async def _day_left(database: Database, *, now: datetime) -> int:
@@ -282,7 +275,7 @@ async def _one_run(
             ):
                 summary.note = "the day's ceiling is spent"
                 break
-            if budget_spent + spent.bytes >= _budget():
+            if budget_spent + spent.bytes >= budget_bytes():
                 summary.note = "the month's budget is spent"
                 break
             if summary.read:

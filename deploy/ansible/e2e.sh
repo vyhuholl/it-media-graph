@@ -617,6 +617,17 @@ on_host tg channels >"$work/channels.txt" || fail 'a command through the script 
 ok 'a command runs through the script, and comes back'
 on_host tg channels --nonsense >/dev/null 2>&1 && fail 'a failing command did not fail through the script'
 ok 'a failing command fails through the script'
+# The reader of channel links refuses without a route as the subtitles pass does:
+# no key is configured here, so there is no exit to YouTube's site, and the command
+# says so before any request. Nothing schedules it: it is run by hand alone.
+links_out="$(on_host yt channel-links --limit 3 2>&1)" && fail 'the reader of channel links ran with no route to the site'
+case "$links_out" in
+	*'no proxy is configured for the subtitles (PROXY_HOST and PROXY_PORT)'*) ;;
+	*) fail "the reader of channel links with no route said: $links_out" ;;
+esac
+ok 'the reader of channel links, run by hand with no route configured, refuses before any request, naming the setting'
+kubectl -n "$namespace" get cronjobs -o yaml | grep -q 'channel-links' && fail 'a CronJob runs the reader of channel links: by hand alone is the rule'
+ok 'nothing schedules the reader of channel links'
 sleep 3
 [ -z "$(kubectl -n "$namespace" get jobs -l itgraph/console=true -o name)" ] || fail 'a console Job was left behind'
 ok 'nothing of it is left behind'

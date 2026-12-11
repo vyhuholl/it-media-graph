@@ -43,6 +43,7 @@ from itgraph.db.models import (
     ChannelStatus,
     YtChannel,
     YtLang,
+    YtRawChannelLink,
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleKind,
@@ -280,16 +281,21 @@ async def asked_in_last_day(session: AsyncSession, *, now: datetime) -> int:
 
 
 async def bytes_in_last_month(session: AsyncSession, *, now: datetime) -> int:
-    """The bytes the runs of the last 30 days transferred."""
+    """The bytes the exit transferred in the last 30 days: the runs of
+    the pass, and the readings of channel links beside them — one budget
+    for the exit, whichever of its two readers spent it."""
     since = now - timedelta(days=30)
-    return int(
-        await session.scalar(
-            select(func.coalesce(func.sum(YtSubtitleRun.bytes), 0)).where(
-                YtSubtitleRun.started_at >= since
-            )
+    of_runs = await session.scalar(
+        select(func.coalesce(func.sum(YtSubtitleRun.bytes), 0)).where(
+            YtSubtitleRun.started_at >= since
         )
-        or 0
     )
+    of_readings = await session.scalar(
+        select(func.coalesce(func.sum(YtRawChannelLink.bytes), 0)).where(
+            YtRawChannelLink.fetched_at >= since
+        )
+    )
+    return int(of_runs or 0) + int(of_readings or 0)
 
 
 async def _row(session: AsyncSession, video_id: str) -> YtSubtitleRead:
