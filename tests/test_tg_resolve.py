@@ -9,9 +9,10 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from telethon.tl.types import Username
 from tgfakes import FakeTelegramClient, tl_channel, tl_user
+from yt_channel_links_seed import seed_channel
 
 from itgraph.db.models import (
     Channel,
@@ -20,6 +21,7 @@ from itgraph.db.models import (
     CollectionCommand,
     DiscoverySource,
     Edge,
+    PendingLinkSource,
     PendingMention,
     PendingMentionSource,
     Resolution,
@@ -28,6 +30,7 @@ from itgraph.db.models import (
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import (
+    NOT_A_CHANNEL,
     DiscoveredChannel,
     mark_channel,
     upsert_channels,
@@ -37,6 +40,7 @@ from itgraph.db.tg_edges import (
     add_pending_mentions,
     create_discovered_channels,
 )
+from itgraph.db.tg_link_sources import LinkSource, add_pending_links
 from itgraph.db.tg_raw import store_messages
 from itgraph.derive.tg_edges import derive_graph
 from itgraph.tg.resolve import resolve_inventory
@@ -865,3 +869,182 @@ async def test_a_halt_is_journaled_as_failed(
     waiting = await channel(inventory, FWD_ID)
     assert waiting is not None
     assert waiting.resolve_attempts == 0
+
+
+# --- a name that a YouTube channel's link parked --------------------------
+
+
+async def add_linked(database: Database, *usernames: str) -> None:
+    """Queue usernames that a YouTube seed's links parked."""
+    channel = await seed_channel(database, 9)
+    async with database.session() as session:
+        await add_pending_links(
+            session,
+            [
+                LinkSource(yt_channel_id=channel, username=username)
+                for username in usernames
+            ],
+        )
+        await session.commit()
+
+
+async def link_sources_of(database: Database, username: str) -> int:
+    async with database.session() as session:
+        return int(
+            await session.scalar(
+                select(func.count())
+                .select_from(PendingLinkSource)
+                .where(PendingLinkSource.username == username)
+            )
+            or 0
+        )
+
+
+async def test_a_linked_name_is_taken_ahead_of_the_mentioned(
+    inventory: Database, slept: list[float]
+) -> None:
+    """Two names mentioned, then one a YouTube channel's link parked: the
+    linked one is what a run of one request spends it on."""
+    names = ("mentioned_first", "mentioned_second", "linked_last")
+    await add_pending(inventory, *names[:2])
+    await add_linked(inventory, names[2])
+    client = FakeTelegramClient(
+        entities={
+            name: tl_channel(3000000001 + number, username=name)
+            for number, name in enumerate(names)
+        }
+    )
+
+    await resolve_inventory(client, inventory, delay=0, limit=1)
+
+    assert client.resolved == ["linked_last"]
+
+
+async def test_a_linked_name_that_failed_is_left_until_retry_failed(
+    inventory: Database, slept: list[float]
+) -> None:
+    await add_linked(inventory, "linked_late")
+    row = await pending_row(inventory, "linked_late")
+    assert row is not None
+    row.attempts = 1
+    async with inventory.session() as session:
+        await session.merge(row)
+        await session.commit()
+    client = FakeTelegramClient(
+        entities={"linked_late": tl_channel(NEWCOMER, username="linked_late")}
+    )
+
+    await resolve_inventory(client, inventory, delay=0)
+    assert client.resolved == []
+
+    await resolve_inventory(client, inventory, delay=0, retry_failed=True)
+    assert client.resolved == ["linked_late"]
+
+
+async def test_a_linked_name_becomes_a_candidate_under_the_link(
+    inventory: Database, slept: list[float]
+) -> None:
+    """One lookup, and nothing else asked of Telegram. The record is a
+    candidate under the link's own source, and the queue forgets the
+    name, its link source with it."""
+    await add_linked(inventory, "linked_channel")
+    client = FakeTelegramClient(
+        entities={
+            "linked_channel": tl_channel(
+                NEWCOMER, username="linked_channel", title="Linked"
+            )
+        }
+    )
+
+    summary = await resolve_inventory(client, inventory, delay=0)
+
+    assert client.resolved == ["linked_channel"]
+    assert client.requests == []
+    assert summary.discovered == 1
+    created = await channel(inventory, NEWCOMER)
+    assert created is not None
+    assert created.status is ChannelStatus.CANDIDATE
+    assert created.discovered_via is DiscoverySource.YOUTUBE_LINK
+    assert (created.username, created.title, created.is_chat) == (
+        "linked_channel",
+        "Linked",
+        False,
+    )
+    assert await pending_row(inventory, "linked_channel") is None
+    assert await link_sources_of(inventory, "linked_channel") == 0
+
+
+async def test_a_linked_chat_is_a_candidate_chat_under_the_link(
+    inventory: Database, slept: list[float]
+) -> None:
+    await add_linked(inventory, "linked_chat")
+    client = FakeTelegramClient(
+        entities={
+            "linked_chat": tl_channel(
+                NEWCOMER, username="linked_chat", megagroup=True
+            )
+        }
+    )
+
+    await resolve_inventory(client, inventory, delay=0)
+
+    created = await channel(inventory, NEWCOMER)
+    assert created is not None
+    assert created.is_chat is True
+    assert created.discovered_via is DiscoverySource.YOUTUBE_LINK
+
+
+async def test_a_name_mentioned_and_linked_is_created_under_the_link(
+    inventory: Database, slept: list[float]
+) -> None:
+    await add_pending(inventory, "both_ways")
+    await add_linked(inventory, "both_ways")
+    client = FakeTelegramClient(
+        entities={"both_ways": tl_channel(NEWCOMER, username="both_ways")}
+    )
+
+    await resolve_inventory(client, inventory, delay=0)
+
+    created = await channel(inventory, NEWCOMER)
+    assert created is not None
+    assert created.discovered_via is DiscoverySource.YOUTUBE_LINK
+
+
+async def test_a_linked_name_that_is_a_bot_creates_no_record(
+    inventory: Database, slept: list[float]
+) -> None:
+    """Refused as a resolution refuses a person, and asked once: a
+    second run, and a derivation over the same link, leave it alone."""
+    await add_linked(inventory, "linked_bot")
+    client = FakeTelegramClient(
+        entities={"linked_bot": tl_user(999, bot=True)}
+    )
+
+    first = await resolve_inventory(client, inventory, delay=0)
+
+    assert first.not_channels == 1
+    assert await channel(inventory, 999) is None
+    row = await pending_row(inventory, "linked_bot")
+    assert row is not None
+    assert (row.attempts, row.last_error) == (1, NOT_A_CHANNEL)
+    await derive_graph(inventory)
+    await resolve_inventory(client, inventory, delay=0)
+    assert client.resolved == ["linked_bot"]
+
+
+async def test_the_run_says_a_linked_name_is_linked(
+    inventory: Database,
+    slept: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await add_linked(inventory, "linked_late")
+    client = FakeTelegramClient(
+        entities={"linked_late": tl_channel(NEWCOMER, username="linked_late")}
+    )
+
+    with caplog.at_level("INFO"):
+        await resolve_inventory(client, inventory, delay=0)
+
+    assert (
+        "resolving @linked_late (a YouTube channel links to it)" in caplog.text
+    )

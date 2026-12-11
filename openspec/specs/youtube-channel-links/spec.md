@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The links a YouTube channel lists on its page — its Telegram, its chat, its siblings — which the Data API does not carry: read from YouTube's site by hand through the subtitles' engine and exit, kept as YouTube said them, and measured in counts alone.
+The links a YouTube channel lists on its page — its Telegram, its chat, its siblings — which the Data API does not carry: read from YouTube's site, nightly where a key is configured and by hand, through the subtitles' engine and exit, kept as YouTube said them, and measured in counts alone.
 
 ## Requirements
 
@@ -47,7 +47,7 @@ The reader SHALL reach YouTube's site through the engine and the exit the subtit
 
 ### Requirement: A Run Is Bounded By Its Limit
 
-`itgraph yt channel-links` SHALL read at most `--limit` channels in a run, and SHALL refuse a run without a limit, having made no request. The channels due SHALL be those of the inventory with no stored reading, seeds before the rest and by id among each.
+`itgraph yt channel-links` SHALL read at most `--limit` channels in a run. A run by hand SHALL state its limit or refuse before any request; a scheduled run's limit is the role's input. The channels due SHALL be those of the inventory with no stored reading and not shelved, seeds before the rest and by id among each.
 
 #### Scenario: Bounded
 
@@ -72,6 +72,18 @@ The reader SHALL reach YouTube's site through the engine and the exit the subtit
 - **GIVEN** a channel with a stored reading
 - **WHEN** a run looks for the channels due
 - **THEN** that channel is not among them
+
+#### Scenario: A shelved channel is not due
+
+- **GIVEN** a channel whose page ended three runs failed
+- **WHEN** a run looks for the channels due
+- **THEN** that channel is not among them
+
+#### Scenario: A scheduled run reads under the role's limit
+
+- **GIVEN** the job of the reader, with the role's limit
+- **WHEN** it runs
+- **THEN** it reads at most that many channels
 
 ### Requirement: A Reading Holds What The Page Listed
 
@@ -176,7 +188,7 @@ The first answer that says the caller is a bot, or a 429, or a 403, SHALL end th
 
 ### Requirement: A Failure Ends The Run And Leaves The Channel Due
 
-An answer that is neither YouTube's refusal nor the channel's page — a connection that cannot be made, YouTube's consent interstitial, a page that cannot be read as that channel's — SHALL end the run failed, naming the channel, and store nothing of it. A page past 16 MiB SHALL not be read as a channel's page.
+An answer that is neither YouTube's refusal nor the channel's page — a connection that cannot be made, YouTube's consent interstitial, a page that cannot be read as that channel's — SHALL end the run failed, naming the channel, and store nothing of it. The channel SHALL stay due, and after the third such end SHALL be shelved: no longer due, and counted in every run's line. A page past 16 MiB SHALL not be read as a channel's page.
 
 #### Scenario: A page that is not the channel's
 
@@ -199,9 +211,34 @@ An answer that is neither YouTube's refusal nor the channel's page — a connect
 - **THEN** the run ends failed, naming the channel
 - **AND** nothing is stored of it
 
+#### Scenario: The third failure shelves the channel
+
+- **GIVEN** two runs ended failed on one channel's page
+- **WHEN** a third ends failed on it
+- **THEN** the channel is shelved: no run asks for it again
+- **AND** nothing is stored of it in the readings
+
+#### Scenario: A failure counted for its channel alone
+
+- **GIVEN** a run ended failed on one channel's page
+- **WHEN** the next run looks for the channels due
+- **THEN** that channel and every other one are due
+
+#### Scenario: A shelved channel printed by id
+
+- **GIVEN** a shelved channel
+- **WHEN** `itgraph yt channel-links <id>` runs for it
+- **THEN** it says the channel is shelved, after how many failed runs, and the error
+
+#### Scenario: A refusal is not a failure
+
+- **GIVEN** a channel whose page YouTube answered with an error alert
+- **WHEN** it is read
+- **THEN** its refusal is recorded and counts for no shelving
+
 ### Requirement: A Run Reports Counts And Names No Channel
 
-A run SHALL print one line and nothing that names a channel: how many channels were due and read; of those read, how many list links, list a link to Telegram, name by one a channel the inventory holds, name one the channel's own stored description does not, name by one a username the inventory does not hold, and list an invite link; and its requests, its bytes and how it ended.
+A run SHALL print one line and nothing that names a channel: how many channels were due and read; of those read, how many list links, list a link to Telegram, name by one a channel the inventory holds, name one the channel's own stored description does not, name by one a username the inventory does not hold, and list an invite link; how many channels are shelved; and its requests, its bytes and how it ended.
 
 #### Scenario: The line
 
@@ -227,16 +264,22 @@ A run SHALL print one line and nothing that names a channel: how many channels w
 #### Scenario: An invite link
 
 - **GIVEN** a channel whose page lists a `t.me/+…` link
-- **WHEN** a run reads it
+- **WHEN** it is read
 - **THEN** it is counted as a link to Telegram and as an invite link
 - **AND** it names no channel
 
 #### Scenario: A link naming a channel the inventory does not hold
 
 - **GIVEN** a channel whose page lists `t.me/fake_nobody`, a username the inventory does not hold
-- **WHEN** a run reads it
+- **WHEN** it is read
 - **THEN** it is counted as a link to Telegram and as one naming a username the inventory does not hold
 - **AND** it names no channel
+
+#### Scenario: A shelved channel is counted
+
+- **GIVEN** two channels shelved
+- **WHEN** a run ends, having read none of them
+- **THEN** its line says two are shelved
 
 ### Requirement: A Channel's Links Are Printed By Id
 
@@ -268,15 +311,6 @@ Reading channel links SHALL need no API key and SHALL book no unit in the quota 
 
 - **WHEN** a run reads channels
 - **THEN** no unit is booked, and neither pool's spending for the day changes
-
-### Requirement: Not Scheduled
-
-Nothing SHALL run the reader on a schedule.
-
-#### Scenario: The schedule
-
-- **WHEN** the role is applied
-- **THEN** no CronJob runs `itgraph yt channel-links`
 
 ### Requirement: Nothing Is Presented As A Person
 

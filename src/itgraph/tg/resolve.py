@@ -19,6 +19,10 @@ waiting on it.
 Whatever resolves to a user or a bot rather than a channel is recorded as
 such and creates no channel row: this graph holds channels only.
 
+A pending username that a YouTube channel's link parked is resolved the
+same way, and the channel it names is created under the link's discovery
+source rather than the mention's.
+
 Every resolution is journaled with its answer, under the command of the
 recorder it was made with — by id or by username, a channel, not one, or
 a failure — and never with the name or the id it asked about. The poll
@@ -58,6 +62,7 @@ from itgraph.db.tg_edges import (
     pending_mentions_to_resolve,
     record_pending_failure,
 )
+from itgraph.db.tg_link_sources import is_linked
 from itgraph.db.tg_rising import record_resolution
 from itgraph.tg.backfill import (
     FloodWaitTooLong,
@@ -255,14 +260,20 @@ async def resolve_inventory(
                 for mention in pending:
                     if remaining is not None and remaining <= 0:
                         break
-                    # The count is what decided the order, so a reader of
-                    # the log can see the priority rather than infer it.
-                    logger.info(
-                        "resolving @%s (mentioned by %d channel%s)",
-                        mention.username,
-                        mention.sources,
-                        "" if mention.sources == 1 else "s",
-                    )
+                    # What decided the order, so a reader of the log can
+                    # see the priority rather than infer it.
+                    if mention.linked:
+                        logger.info(
+                            "resolving @%s (a YouTube channel links to it)",
+                            mention.username,
+                        )
+                    else:
+                        logger.info(
+                            "resolving @%s (mentioned by %d channel%s)",
+                            mention.username,
+                            mention.sources,
+                            "" if mention.sources == 1 else "s",
+                        )
                     await pace(pause)
                     await resolve_pending(
                         client, session, mention.username, summary, recorder
@@ -364,6 +375,10 @@ async def resolve_pending(
     ``halt_after`` is ``waiting_out_floods``'s. ``log_name=False`` keeps
     the name, and the error that would quote it, out of the log: the poll
     loop's log is kept, and the name may be a person's.
+
+    The channel the name resolves to is created under the mention's
+    discovery source, or under the link's where a YouTube channel's link
+    parked the name.
     """
     try:
         entity = await waiting_out_floods(
@@ -400,6 +415,10 @@ async def resolve_pending(
         summary.not_channels += 1
         return
 
+    # Asked before the queue forgets the name, which takes its link
+    # sources with it: a name a YouTube channel's link parked is created
+    # under the link's source, a mentioned one under the mention's.
+    linked = await is_linked(session, username)
     await create_resolved_channel(
         session,
         # The lookup's own spelling of the username wins; the pending key
@@ -411,7 +430,9 @@ async def resolve_pending(
             title=identity.title,
             is_chat=identity.is_chat,
         ),
-        discovered_via=DiscoverySource.MENTION,
+        discovered_via=(
+            DiscoverySource.YOUTUBE_LINK if linked else DiscoverySource.MENTION
+        ),
     )
     await delete_pending_mention(session, username)
     await _journal(

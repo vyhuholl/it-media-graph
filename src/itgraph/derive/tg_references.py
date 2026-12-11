@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 __all__ = [
+    "TELEGRAM_LINK_PREFILTER",
     "Forward",
     "Reference",
     "extract_references",
@@ -39,6 +40,13 @@ __all__ = [
     "slice_utf16",
     "telegram_segments",
 ]
+
+# How a link to Telegram shows in plain text: the domains of its hosts
+# before a slash, for a SQL prefilter — only the descriptions and the
+# videos carrying one are read from the database. The reader stays exact
+# and this is matched without regard to case, so it admits more and never
+# fewer.
+TELEGRAM_LINK_PREFILTER = r"(?:t|telegram)\.(?:me|dog)/"
 
 # The hosts a public Telegram link uses. `telegram.dog` is a real alias
 # Telegram itself serves, so it is honoured rather than dropped.

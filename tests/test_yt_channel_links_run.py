@@ -1,4 +1,4 @@
-"""The reader of channel links: a run by hand, on real rows of a `_test`
+"""The reader of channel links: one run, on real rows of a `_test`
 database and a fake engine.
 
 The engine is never run: a fake stands where ``build_engine`` puts the
@@ -37,6 +37,7 @@ from ytfakes import channel_id
 from itgraph.config import ProxyType, settings
 from itgraph.db.models import (
     ChannelStatus,
+    YtChannelLinkFailure,
     YtQuotaDay,
     YtRawChannelLink,
     YtRequest,
@@ -118,8 +119,18 @@ async def _runs(database: Database) -> list[YtSubtitleRun]:
 
 async def _due(database: Database) -> int:
     async with database.session() as session:
-        total, _ = await due_channels(session, limit=0)
-        return total
+        due = await due_channels(session, limit=0)
+        return due.total
+
+
+async def _failures(database: Database) -> dict[str, YtChannelLinkFailure]:
+    async with database.session() as session:
+        return {
+            row.channel_id: row
+            for row in (
+                await session.scalars(select(YtChannelLinkFailure))
+            ).all()
+        }
 
 
 async def _count(database: Database, model: type) -> int:
@@ -171,7 +182,7 @@ async def test_a_run_reads_what_is_due_one_request_a_channel(
     assert second is not None and second.links == []
     assert summary.line() == (
         "due 3, read 3, linked 1, telegram 1, known 0, new 0, "
-        "unknown 1, invites 1, requests 3, bytes 5700, complete"
+        "unknown 1, invites 1, shelved 0, requests 3, bytes 5700, complete"
     )
     # A run that ends well leaves no row among the pass's.
     assert await _runs(database) == []
@@ -252,7 +263,7 @@ async def test_the_counts_tell_a_link_only_the_page_lists(
 
     assert summary.line() == (
         "due 3, read 3, linked 3, telegram 3, known 2, new 1, "
-        "unknown 1, invites 0, requests 3, bytes 5700, complete"
+        "unknown 1, invites 0, shelved 0, requests 3, bytes 5700, complete"
     )
 
 
@@ -277,6 +288,8 @@ async def test_a_channel_that_is_gone_is_recorded_and_never_asked_again(
     assert first.refused == "This fake channel does not exist."
     assert first.bytes == PAGE_COST
     assert await _due(database) == 0
+    # YouTube's answer, not the reader's own not reading.
+    assert await _failures(database) == {}
 
 
 async def test_a_404_the_engine_raises_is_recorded_with_its_reason(
@@ -366,6 +379,8 @@ async def test_three_refused_in_a_row_halt_collection_until_resumed(
     assert engine.asked == due
     assert resumed.read == 1
     assert resumed.outcome is YtSubtitleRunOutcome.COMPLETE
+    # The pass ran over this database too, and counted nothing here.
+    assert await _failures(database) == {}
 
 
 # --- a halt ------------------------------------------------------------------
@@ -416,6 +431,7 @@ async def test_a_429_or_a_403_from_the_engine_halts_too(
     assert summary.outcome is YtSubtitleRunOutcome.HALTED
     assert await reading(database, due[0]) is None
     assert len(await _runs(database)) == 1
+    assert await _failures(database) == {}
 
 
 async def test_a_halt_the_pass_met_keeps_the_reader_from_the_site(
@@ -490,6 +506,62 @@ async def test_a_page_past_the_ceiling_is_not_read_as_the_channel_s(
     assert summary.outcome is YtSubtitleRunOutcome.FAILED
     assert summary.error is not None and "past 16 MiB" in summary.error
     assert await reading(database, due[0]) is None
+
+
+async def test_a_failure_is_counted_for_its_channel_alone(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """One row for the channel the run ended on, saying how many runs and
+    what the last one said; every other channel is due as before, and the
+    run's line counts it shelved not."""
+    due = await _seed(database, 1, 2)
+    engine.pages[due[0]] = Failure("Cannot connect to proxy")
+
+    summary = await _run(database, pace)
+
+    assert summary.outcome is YtSubtitleRunOutcome.FAILED
+    assert "shelved 0," in summary.line()
+    [failure] = (await _failures(database)).values()
+    assert failure.channel_id == due[0]
+    assert failure.attempts == 1
+    assert failure.last_attempt_at == NOW
+    assert failure.last_error == "Cannot connect to proxy"
+    assert await _due(database) == 2
+
+
+async def test_the_third_failure_shelves_the_channel(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """Three runs end failed on one channel's page: each leaves it due,
+    and the third shelves it. The fourth reads past it to the next
+    channel, and both lines count one shelved. Nothing of the channel is
+    in the readings."""
+    due = await _seed(database, 1, 2)
+    engine.pages[due[0]] = page(2)
+    lines = []
+
+    for attempt in range(3):
+        summary = await _run(database, pace)
+        assert summary.outcome is YtSubtitleRunOutcome.FAILED
+        assert summary.error is not None and due[0] in summary.error
+        assert summary.due == 2 and summary.read == 0
+        lines.append(summary.line())
+    assert all(line.startswith("due 2, read 0,") for line in lines)
+    assert "shelved 0," in lines[1]
+    assert "shelved 1," in lines[2]
+    assert await reading(database, due[0]) is None
+    assert await _due(database) == 1
+
+    fourth = await _run(database, pace)
+
+    assert engine.asked == [due[0]] * 3 + [due[1]]
+    assert (fourth.due, fourth.read) == (1, 1)
+    assert "shelved 1," in fourth.line()
+    assert fourth.outcome is YtSubtitleRunOutcome.COMPLETE
+    assert await reading(database, due[1]) is not None
+    [failure] = (await _failures(database)).values()
+    assert (failure.channel_id, failure.attempts) == (due[0], 3)
+    assert failure.last_error == "the page is not the channel's"
 
 
 # --- the budget and the route ------------------------------------------------

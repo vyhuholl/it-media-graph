@@ -107,6 +107,7 @@ class DiscoverySource(enum.StrEnum):
     MENTION = "mention"
     MANUAL = "manual"
     LINKED_CHAT = "linked_chat"
+    YOUTUBE_LINK = "youtube_link"
 
 
 class EdgeKind(enum.StrEnum):
@@ -378,6 +379,19 @@ class DescriptionDirection(enum.StrEnum):
     TG_TO_YT = "tg_to_yt"
     YT_TO_TG = "yt_to_tg"
     MUTUAL = "mutual"
+
+
+class LinkPlace(enum.StrEnum):
+    """Where a YouTube channel's link to a Telegram one was written.
+
+    Beside ``DescriptionDirection``, which says which way a link was
+    found. A channel's page on YouTube lists links of their own, apart
+    from its description, and a link there is read as a description's is.
+    """
+
+    DESCRIPTION = "description"
+    LISTED = "listed"
+    BOTH = "both"
 
 
 # The shared token's evidence, the same on both candidates tables: its
@@ -1445,6 +1459,42 @@ class PendingMentionSource(Base):
         return (
             f"PendingMentionSource(username={self.username!r}, "
             f"channel_id={self.channel_id})"
+        )
+
+
+class PendingLinkSource(Base):
+    """One YouTube channel whose link parked one pending username.
+
+    The link's counterpart of ``PendingMentionSource``: a pair set rather
+    than a counter, for the idempotence a derivation needs. Apart from it
+    because that table's ``channel_id`` is a Telegram channel, which the
+    rising ranking joins on to count families — a YouTube channel is not
+    one, and a linked name has no Telegram evidence at all. What the row
+    buys is the order: a name with a link source is taken before any that
+    is mentioned alone.
+
+    The foreign key onto ``tg_pending_mentions`` earns its place as that
+    table's does: the row goes when the name resolves, and a rebuild
+    empties the table with the queue.
+    """
+
+    __tablename__ = "tg_pending_link_sources"
+
+    username: Mapped[str] = mapped_column(
+        ForeignKey("tg_pending_mentions.username", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # A YouTube channel that leaves the inventory takes its link sources
+    # with it; the name stays pending as what else mentions it.
+    yt_channel_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"PendingLinkSource(username={self.username!r}, "
+            f"yt_channel_id={self.yt_channel_id!r})"
         )
 
 
@@ -2597,6 +2647,34 @@ class YtRawChannelLink(Base):
         return f"YtRawChannelLink(channel_id={self.channel_id!r})"
 
 
+class YtChannelLinkFailure(Base):
+    """A channel whose page the reader of channel links could not read.
+
+    One row a channel, once a run has ended failed on its page: how many
+    runs, and what the last one said. A reading is what YouTube said, and
+    this is what the reader could not — neither ``links`` nor ``refused``
+    of a reading is its place. At three the channel is shelved: not due,
+    and counted in every run's line until an owner's statement deletes
+    the row. A refusal and a halt are not failures and are never counted
+    here.
+    """
+
+    __tablename__ = "yt_channel_link_failures"
+    __table_args__ = (CheckConstraint("attempts >= 1", name="counted"),)
+
+    channel_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_channels.channel_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    attempts: Mapped[int] = mapped_column(Integer)
+    last_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text)
+
+    def __repr__(self) -> str:
+        # No error: it may quote a page.
+        return f"YtChannelLinkFailure(channel_id={self.channel_id!r})"
+
+
 class YtChannelPoll(Base):
     """Where the poll loop stands with one channel's uploads.
 
@@ -3413,6 +3491,12 @@ class CrossAffiliationCandidate(Base):
     # Which platform's description named the other's channel.
     description_direction: Mapped[DescriptionDirection | None] = mapped_column(
         _pg_enum(DescriptionDirection, "affiliation_description_direction")
+    )
+    # Where the YouTube channel's link was, where its side named the
+    # Telegram one: in its description, among the links its page lists,
+    # or both.
+    youtube_link_place: Mapped[LinkPlace | None] = mapped_column(
+        _pg_enum(LinkPlace, "affiliation_link_place")
     )
     # The same handle — a Telegram username and a YouTube one — and the
     # same title.

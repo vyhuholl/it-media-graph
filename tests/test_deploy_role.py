@@ -299,6 +299,10 @@ SCHEDULES = {
     # hour, and 150 videos at four requests every three seconds and a half are
     # about 35 minutes.
     "itgraph-yt-subtitles": ("7 * * * *", 1800, 3300),
+    # The reader of channel links, once a night at twenty past three; a run
+    # missed while the host was off starts when it is back, the same day, and
+    # fifty pages at six seconds are five minutes.
+    "itgraph-yt-channel-links": ("20 3 * * *", 82800, 1800),
     # The summaries pass, hourly at twenty-seven past; a missed run starts
     # the same hour, and the deadline is the run's forty minutes and fifteen
     # more for the video in hand.
@@ -446,8 +450,10 @@ SECRET_KEYS = {
         ("CronJob", "itgraph-yt-refresh", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-yt-lookup", {"YOUTUBE_API_KEY"}),
         ("CronJob", "itgraph-yt-backfill", {"YOUTUBE_API_KEY"}),
-        # The subtitles pass holds the password of its own proxy.
+        # The subtitles pass and the reader of channel links hold the
+        # password of their proxy.
         ("CronJob", "itgraph-yt-subtitles", {"PROXY_PASSWORD"}),
+        ("CronJob", "itgraph-yt-channel-links", {"PROXY_PASSWORD"}),
         # The summaries pass holds its provider's key.
         ("CronJob", "itgraph-yt-summaries", {"YOUTUBE_SUMMARIES_API_KEY"}),
         (
@@ -790,6 +796,8 @@ REACH = {
     # The subtitles pass: YouTube's site through the subtitles' proxy, and
     # never the Data API's way.
     "itgraph-yt-subtitles": {"itgraph/database", "itgraph/youtube"},
+    # The reader of channel links: the site, the same way.
+    "itgraph-yt-channel-links": {"itgraph/database", "itgraph/youtube"},
     # The summaries pass: its provider over the internet, from the host's
     # own address and through neither proxy.
     "itgraph-yt-summaries": {"itgraph/database", "itgraph/internet"},
@@ -1417,6 +1425,45 @@ def test_the_subtitles_job_holds_its_own_proxy_s_settings_and_no_other_secret(
     ]
 
 
+def test_the_reader_of_channel_links_runs_nightly_under_the_role_s_limit(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """With a key configured, the reader is one of the schedules a deploy
+    suspends with the rest — it is in the table above — and its Job runs
+    the command under the limit the role was given, from the same env as the
+    subtitles' Job: the database, the config and the exit's own Secret, so
+    neither an API key nor a Telegram credential. Without a key no job runs
+    it: `test_a_key_absent_means_no_youtube_job_and_no_key`."""
+    objects = everything(rendered["a"])
+    inputs = yaml.safe_load((INPUTS / "a.yml").read_text())
+    template = named(objects, "CronJob", "itgraph-yt-channel-links")["spec"][
+        "jobTemplate"
+    ]["spec"]["template"]
+    assert template["metadata"]["labels"] == {
+        "app": "itgraph-yt-channel-links",
+        "itgraph/database": "true",
+        "itgraph/youtube": "true",
+    }
+    [container] = template["spec"]["containers"]
+    assert container["args"] == [
+        "yt",
+        "channel-links",
+        "--limit",
+        str(inputs.get("itgraph_yt_channel_links_limit", 50)),
+    ]
+    assert container["envFrom"] == [
+        {"configMapRef": {"name": "itgraph-config"}},
+        {"secretRef": {"name": "itgraph-database"}},
+        {"secretRef": {"name": "itgraph-youtube-exit"}},
+    ]
+    assert (
+        named(objects, "CronJob", "itgraph-yt-channel-links")["spec"][
+            "schedule"
+        ]
+        == "20 3 * * *"
+    )
+
+
 def test_the_subtitles_settings_reach_the_pods_and_restart_nothing(
     rendered: dict[str, dict[str, Objects]], tmp_path: Path
 ) -> None:
@@ -1686,7 +1733,11 @@ def test_neither_label_is_carried_by_the_other_s_workloads(
     for name, labels, _ in pods(everything(rendered["a"])):
         if name == "itgraph-watch":
             assert "itgraph/youtube" not in labels
-        elif name in ("itgraph-yt-subtitles", "console-subtitles"):
+        elif name in (
+            "itgraph-yt-subtitles",
+            "itgraph-yt-channel-links",
+            "console-subtitles",
+        ):
             assert "itgraph/telegram" not in labels
             assert "itgraph/internet" not in labels
     # The summaries pass leaves by neither proxy: only the label that lets a

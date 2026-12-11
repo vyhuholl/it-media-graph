@@ -1912,13 +1912,32 @@ def _print_report(
             typer.echo(text)
 
 
+# Where the YouTube channel wrote the link its pair's signal read, as the
+# report's column names it. A pair measured before the place was stored has
+# none: its link was read from a description alone.
+_LINK_PLACES = {
+    "description": "description",
+    "listed": "links",
+    "both": "description+links",
+}
+
+
+def _link_place(place: str | None) -> str:
+    return _LINK_PLACES[place] if place is not None else "description"
+
+
 def _cross_evidence(row: CrossCandidateRow) -> str:
     """Why a pair across the platforms was proposed, in one column per
     signal that fired, each with what it measured.
+
+    The link signal's column says where the YouTube channel wrote its link
+    — its description, the links its page lists, or both — as the card does.
     """
     parts = []
     if row.description_direction is not None:
-        parts.append(f"description:{row.description_direction}")
+        parts.append(
+            f"{_link_place(row.youtube_link_place)}:{row.description_direction}"
+        )
     if row.same_handle:
         parts.append("handle:same")
     if row.same_title:
@@ -3223,25 +3242,27 @@ def yt_channel_links(
     """Read the links a channel's page lists, or print a channel's.
 
     With --limit N, reads the pages of the N channels of the inventory
-    that come first and have no reading — seeds before the rest — and
-    keeps what each listed: its Telegram, its chat, its siblings, which
-    the Data API does not carry. One request a channel, from YouTube's
-    site through the subtitles' own exit, under the month's budget. A
-    bot check, a 429, a 403, or pages refused in a row from three
-    channels halts collection on the exit until
+    that come first and have no reading — seeds before the rest, shelved
+    ones never — and keeps what each listed: its Telegram, its chat, its
+    siblings, which the Data API does not carry. One request a channel,
+    from YouTube's site through the subtitles' own exit, under the month's
+    budget. A bot check, a 429, a 403, or pages refused in a row from
+    three channels halts collection on the exit until
     `itgraph yt subtitles --resume`; a failure that is not YouTube's
-    answer ends the run and leaves its channel due, the error naming it.
-    The run prints one line of counts and names no channel; only a halt
-    is recorded, among the runs of the subtitles pass. It is run by hand
-    alone.
+    answer ends the run and leaves its channel due, the error naming it,
+    and the third such end shelves the channel. The run prints one line
+    of counts and names no channel; only a halt is recorded, among the
+    runs of the subtitles pass. A job runs it daily where a YouTube key
+    is configured, under the limit the deploy gives it.
 
     Given a channel id, prints what is stored of the channel — each link
     with its title and its address — or YouTube's reason where it was
-    refused, and reaches nothing beyond the database.
+    refused, says where the channel is shelved, and reaches nothing
+    beyond the database.
     """
     from itgraph.db.models import YtChannel, YtSubtitleRunOutcome
     from itgraph.db.session import Database
-    from itgraph.db.yt_channel_links import load_reading
+    from itgraph.db.yt_channel_links import load_reading, load_shelved
     from itgraph.yt.channel_links import run_channel_links
 
     if limit is not None and ref is not None:
@@ -3258,11 +3279,19 @@ def yt_channel_links(
             try:
                 async with database.session() as session:
                     row = await load_reading(session, channel_id=ref)
+                    shelf = await load_shelved(session, channel_id=ref)
                     known = await session.get(YtChannel, ref) is not None
             finally:
                 await database.dispose()
             if row is None:
-                if not known:
+                if shelf is not None:
+                    typer.echo(
+                        f"{ref}: shelved after {shelf.attempts} failed runs, "
+                        f"the last on {_when(shelf.last_attempt_at)} saying: "
+                        f"{shelf.last_error}. No run asks for it again while "
+                        "its row is in yt_channel_link_failures."
+                    )
+                elif not known:
                     typer.echo(f"{ref}: no such channel is stored")
                 else:
                     typer.echo(

@@ -42,6 +42,7 @@ from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db.models import CollectionCommand
 from itgraph.db.session import Database
 from itgraph.db.tg_floods import held_until
+from itgraph.db.tg_link_sources import linked_name_to_resolve
 from itgraph.db.tg_rising import (
     load_rising_rows,
     newest_resolution,
@@ -105,9 +106,10 @@ async def resolve_rising_once(
     recorder: FloodRecorder,
     now: datetime,
 ) -> ResolutionTurn:
-    """Resolve the channel a pair's card waits for, or else the head of
-    the ranking, if the gap, the cap and every recorded wait allow it
-    and anything awaits."""
+    """Resolve the channel a pair's card waits for, or else a name a
+    YouTube channel's link parked, or else the head of the ranking, if
+    the gap, the cap and every recorded wait allow it and anything
+    awaits."""
     async with database.session() as session:
         if not await _may_resolve(session, now):
             return ResolutionTurn()
@@ -119,6 +121,15 @@ async def resolve_rising_once(
             "resolving channel %d of a pair awaiting its card", pair_channel
         )
         return await _resolve_by_id(client, database, pair_channel, recorder)
+
+    # A name a YouTube channel's link parked goes ahead of the ranking's
+    # head too: the link is a channel of the inventory saying where to
+    # look. Its own transaction, as the ranking's is.
+    async with database.session() as session:
+        linked = await linked_name_to_resolve(session)
+    if linked is not None:
+        logger.info("resolving a name a YouTube channel's link parked")
+        return await _resolve_a_name(client, database, linked, recorder)
 
     # Its own transaction: the ranking is read from one snapshot, whose
     # isolation level `load_rising_rows` sets on it.
@@ -141,24 +152,36 @@ async def resolve_rising_once(
             head.families,
         )
         return await _resolve_by_id(client, database, head.tg_id, recorder)
+    if head.username is None:
+        # A rising candidate is an id or a name; a row with neither is no
+        # candidate to resolve.
+        return ResolutionTurn(nothing_awaits=True)
+    logger.info("resolving a rising name (%d families)", head.families)
+    return await _resolve_a_name(client, database, head.username, recorder)
 
+
+async def _resolve_a_name(
+    client: TelegramClient,
+    database: Database,
+    username: str,
+    recorder: FloodRecorder,
+) -> ResolutionTurn:
+    """Resolve one pending username by public lookup with the resolution
+    pass's steps, paced as that pass is; what the request amounted to. The
+    name reaches no log: the loop's is kept, and it may be a person's."""
     await pace(settings.backfill_request_delay)
     summary = ResolveSummary()
     async with database.session() as session:
         try:
-            if head.username is not None:
-                logger.info(
-                    "resolving a rising name (%d families)", head.families
-                )
-                await resolve_pending(
-                    client,
-                    session,
-                    head.username,
-                    summary,
-                    recorder,
-                    halt_after=0,
-                    log_name=False,
-                )
+            await resolve_pending(
+                client,
+                session,
+                username,
+                summary,
+                recorder,
+                halt_after=0,
+                log_name=False,
+            )
         except FloodWaitTooLong as exc:
             return _halted(exc)
     return _done(summary)

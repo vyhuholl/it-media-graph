@@ -54,6 +54,7 @@ from itgraph.db.models import (
     CrossAffiliationCandidate,
     CrossAffiliationOffer,
     DescriptionDirection,
+    LinkPlace,
     RejectReason,
     TokenField,
     YtChannel,
@@ -276,12 +277,13 @@ class YoutubeSide:
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """The signals that proposed a pair, as the candidates table measured
-    them; ``None`` for one that did not fire. The shared token comes with
-    the name it sat in, how many rare tokens the two names share there,
-    how much of each name the recorded one is, and its carriers on each
-    platform apart."""
+    them; ``None`` for one that did not fire. A link comes with where the
+    YouTube channel wrote it. The shared token comes with the name it sat
+    in, how many rare tokens the two names share there, how much of each
+    name the recorded one is, and its carriers on each platform apart."""
 
     description_direction: DescriptionDirection | None
+    youtube_link_place: LinkPlace | None
     same_handle: bool | None
     same_title: bool | None
     shared_token: str | None
@@ -471,6 +473,7 @@ async def _cards(
             Bundle(
                 "evidence",
                 CrossAffiliationCandidate.description_direction,
+                CrossAffiliationCandidate.youtube_link_place,
                 CrossAffiliationCandidate.same_handle,
                 CrossAffiliationCandidate.same_title,
                 CrossAffiliationCandidate.shared_token,

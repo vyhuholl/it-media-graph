@@ -86,8 +86,8 @@ spec:
         - {protocol: TCP, port: 1080}
 ---
 # The proxy, only from the pods that speak to Telegram. The bot never carries the
-# label, so its pod cannot be made to leave through the VPN exit. Nor can the
-# subtitles job: it has a label and a proxy of their own, below.
+# label, so its pod cannot be made to leave through the VPN exit. Nor can a job
+# that reads YouTube's site: those have a label and a proxy of their own, below.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -105,9 +105,9 @@ spec:
       ports:
         - {protocol: TCP, port: 1080}
 ---
-# The subtitles' proxy, from the subtitles job alone. Where no YouTube key is
-# configured nothing carries the label and the proxy is not there, and these
-# select nothing.
+# The subtitles' proxy, from the subtitles job and the reader of channel links,
+# the two that read YouTube's site. Where no YouTube key is configured nothing
+# carries the label and the proxy is not there, and these select nothing.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

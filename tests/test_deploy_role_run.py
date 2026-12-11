@@ -138,6 +138,11 @@ def proxied_answers(
             {"itgraph_tg_alert_topic": 0},
             "the one chat and its three topics",
         ),
+        # A limit under one is a reader whose Job fails every night.
+        (
+            {"itgraph_yt_channel_links_limit": 0},
+            "itgraph_yt_channel_links_limit",
+        ),
     ],
 )
 def test_a_bad_input_is_refused_before_anything_is_called(

@@ -22,6 +22,7 @@ from itgraph.db.models import (
     YtLang,
     YtRawChannel,
     YtRawChannelLink,
+    YtRejectReason,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import DiscoveredChannel, upsert_channels
@@ -180,10 +181,11 @@ async def seed_channel(
     *,
     status: ChannelStatus = ChannelStatus.SEED,
     description: str | None = None,
+    reject_reason: YtRejectReason | None = None,
 ) -> str:
     """A channel of the number given, a seed unless told otherwise — the
-    reviewer's judgement, as the table keeps it — and its payload stored
-    where a description is given."""
+    reviewer's judgement, as the table keeps it, a rejected one with its
+    reason — and its payload stored where a description is given."""
     resource = channel_resource(number)
     if description is not None:
         resource["snippet"]["description"] = description
@@ -197,6 +199,7 @@ async def seed_channel(
                     if status is ChannelStatus.SEED
                     else None
                 ),
+                reject_reason=reject_reason,
                 lang=YtLang.EN,
                 discovered_via=YtDiscoverySource.MANUAL,
             )

@@ -79,7 +79,7 @@ The clause of the link signal by `description_direction` and `youtube_link_place
 
 ### 7. The reader runs daily, bounded
 
-A CronJob `itgraph-yt-channel-links`, among the YouTube jobs of the role, so only where a key is configured: `itgraph yt channel-links --limit N`, with `N` the input `itgraph_yt_channel_links_limit`, 50 by default, on `itgraph_yt_channel_links_schedule`, `20 3 * * *` by default — a minute and an hour no other job takes. It reaches the database and the subtitles' proxy alone, with the labels and the environment of the subtitles' job and no API key; no retry; thirty minutes to end a stuck run, since fifty pages at six seconds are five; half an hour to start, so a run missed while the host was off starts when it is back.
+A CronJob `itgraph-yt-channel-links`, among the YouTube jobs of the role, so only where a key is configured: `itgraph yt channel-links --limit N`, with `N` the input `itgraph_yt_channel_links_limit`, 50 by default, on `itgraph_yt_channel_links_schedule`, `20 3 * * *` by default — a minute and an hour no other job takes. It reaches the database and the subtitles' proxy alone, with the labels and the environment of the subtitles' job and no API key; no retry; thirty minutes to end a stuck run, since fifty pages at six seconds are five; twenty-three hours to start, as the day's other jobs, so a run missed while the host was off overnight starts when it is back, the same day. (Designed first as half an hour, which would meet a short outage alone.)
 
 *Why fifty a day:* sixteen YouTube channels arrived in the first eleven days of December. Fifty reads a day's arrivals and a backlog of the schedule's own in a sitting; the whole stock is read by hand first, under a limit a person sets. *Why a job of its own and not a turn in the subtitles pass:* a page of an unseen shape would fail the subtitles pass every hour and its "not completing" alert with it. The two readers share the exit, the engine, the budget and the halt, not a run.
 
@@ -109,7 +109,7 @@ A failure is counted for the channel it names, in `yt_channel_link_failures` —
 1. Deploy to the test environment first. There the job is not scheduled, since no key is configured; the derivation parks nothing, since no reading is stored; the e2e's check of the reader says that nothing schedules it there.
 2. In production, after the deploy: the derivation parks the names of the readings stored within fifteen minutes. The loop then resolves ten a day; or once, by hand: `scripts/on-host.sh --loop stop`, `scripts/on-host.sh --session tg resolve --limit N`, `scripts/on-host.sh --loop start`, which takes the linked names first. A card follows each resolution within fifteen minutes. Where the stock was not read by hand, the job reads fifty a day.
 3. Check on the host: the CronJob `itgraph-yt-channel-links` exists with its schedule, and its first Job ran, its line saying how many channels it read.
-4. Rollback: the previous tag. The two tables, the value and the column can stay.
+4. Rollback: the previous tag. The two tables, the value and the column can stay; a channel recorded under `youtube_link` cannot — a release from before cannot read the row — and is put under `mention` first, by the statement the runbook gives.
 
 ## The Operator's Decisions
 
@@ -120,6 +120,7 @@ Taken on 2026-12-11, after the first 53 channels were read:
 3. **A link in a description takes the same route as a listed one.**
 4. **A channel is read once.** «Вряд ли набор ссылок часто меняется.»
 5. **The first names are resolved by hand, once.** «Имена из ссылок тогда зарезолвлю один раз руками.» — the loop's ten a day is not waited for.
+6. **The two readers may run at once.** (2026-12-12, on the report that the pass — hourly at :07, for up to 55 minutes — and the reader, at 03:20, share the exit with nothing holding their runs apart.) «Темп через один выход — переформулируй тогда» — each keeps the pace of one request at a time on its own, no lock is added, and `AGENTS.md`'s paragraph on the exit says so.
 
 ## Not Covered By The Requirements
 
@@ -130,8 +131,17 @@ Made while designing; each is for the operator to confirm:
 - A listed link weighs as a description's: `0.5`, and `1.0` with the return link.
 - Where the link was is stored as `affiliation_candidates.youtube_link_place`; the card's six clauses.
 - The discovery source is `youtube_link`; a name both mentioned and linked is created under it.
-- The job is `itgraph-yt-channel-links`; the inputs are `itgraph_yt_channel_links_schedule`, `20 3 * * *`, and `itgraph_yt_channel_links_limit`, 50; half an hour to start, thirty minutes to run.
+- The job is `itgraph-yt-channel-links`; the inputs are `itgraph_yt_channel_links_schedule`, `20 3 * * *`, and `itgraph_yt_channel_links_limit`, 50; twenty-three hours to start, thirty minutes to run.
 - Three failures shelve a channel; `shelved N` is in every line; un-shelving is an owner's statement.
 - Invite links and bare ids are not followed.
 - The derivation parks the names at the end of `derive_graph`, and its line counts how many the links newly parked.
 - The signal reads the reading of every channel that has one, a rejected channel's too, as descriptions are read; a card still goes only to a pair with a seed.
+
+Made while applying, on 2026-12-12; each is for the operator to confirm:
+
+- **The job has twenty-three hours to start, not the half hour designed first.** The requirement's scenario says a run missed while the host was off starts when the host is back; half an hour meets a short outage alone, and the day's other jobs have twenty-three.
+- **The report `affiliates --source cross` says where the link was**, as the card does: its link signal's column is `links:<direction>` for a listed link and `description+links:<direction>` for both, `description:<direction>` as before otherwise. The column said «description» of a listed link, which was false.
+- **A run's `shelved` count is as the run ends:** the channel the run itself shelved is counted in its line.
+- **The role refuses a limit under one** at the deploy, naming the input: its Job would fail so every night.
+- **The reader's job is among the workloads "Egress Is Denied Unless Named" names**, on the subtitles job's labels.
+- **The print by id says nothing of a channel with fewer than three failures:** it is due still, and its failures are in the Job's log.

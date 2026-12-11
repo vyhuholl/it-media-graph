@@ -39,6 +39,7 @@ from itgraph.db.affiliation_offers import Joins
 from itgraph.db.models import (
     AffiliationDecision,
     DescriptionDirection,
+    LinkPlace,
     RejectReason,
     TokenField,
     YtChannelKind,
@@ -263,6 +264,45 @@ def test_the_signals_name_what_they_measured_and_no_score() -> None:
             evidence(description_direction=DescriptionDirection.MUTUAL),
             "В описаниях ссылаются друг на друга.",
         ),
+        # Where the YouTube channel wrote its link: the links its page
+        # lists, both places, and each beside a return link.
+        (
+            evidence(
+                description_direction=DescriptionDirection.YT_TO_TG,
+                youtube_link_place=LinkPlace.LISTED,
+            ),
+            f"В ссылках YouTube-канала есть {AT_NOTES}.",
+        ),
+        (
+            evidence(
+                description_direction=DescriptionDirection.YT_TO_TG,
+                youtube_link_place=LinkPlace.BOTH,
+            ),
+            (
+                "В описании и в ссылках YouTube-канала есть ссылка на "
+                f"{AT_NOTES}."
+            ),
+        ),
+        (
+            evidence(
+                description_direction=DescriptionDirection.MUTUAL,
+                youtube_link_place=LinkPlace.LISTED,
+            ),
+            (
+                f"{AT_NOTES} ссылается на YouTube-канал в описании, а тот "
+                f"указывает {AT_NOTES} в своих ссылках."
+            ),
+        ),
+        (
+            evidence(
+                description_direction=DescriptionDirection.MUTUAL,
+                youtube_link_place=LinkPlace.BOTH,
+            ),
+            (
+                "В описаниях ссылаются друг на друга, и в ссылках "
+                f"YouTube-канала есть {AT_NOTES}."
+            ),
+        ),
         (
             evidence(link_posts=12, link_days=11, link_share=0.8),
             (
@@ -330,6 +370,38 @@ def test_each_signal_says_what_it_measured(
     evidence: CrossEvidence, said: str
 ) -> None:
     assert signals(card(evidence)) == said
+
+
+def test_a_listed_link_alone() -> None:
+    """A pair proposed by a listed link alone: the line says the YouTube
+    channel's links name the Telegram one — and not that its description
+    does, which would be false."""
+    text = card(
+        evidence(
+            description_direction=DescriptionDirection.YT_TO_TG,
+            youtube_link_place=LinkPlace.LISTED,
+        )
+    )
+
+    assert paragraphs(text) == [
+        HEAD,
+        f"Склеит: {AT_NOTES} и {QUOTED_PODCAST} — пока по одному.",
+        f"В ссылках YouTube-канала есть {AT_NOTES}.",
+    ]
+
+
+def test_a_listed_link_and_a_description_s_link() -> None:
+    """Named in both places: one clause, saying both."""
+    text = card(
+        evidence(
+            description_direction=DescriptionDirection.YT_TO_TG,
+            youtube_link_place=LinkPlace.BOTH,
+        )
+    )
+
+    assert signals(text) == (
+        f"В описании и в ссылках YouTube-канала есть ссылка на {AT_NOTES}."
+    )
 
 
 def test_the_signals_come_in_the_order_they_are_described() -> None:

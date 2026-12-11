@@ -20,9 +20,17 @@ itself produced, a bare id lifted from a link cannot be trusted to be a
 channel at all, and creating an unverifiable row for it (that no cached
 ``access_hash`` could later resolve) buys a dead node. So an unknown
 id-shaped link is dropped rather than discovered.
+
+A link a YouTube channel wrote is a second source of pending usernames,
+read after the messages: a channel of the inventory in scope that links —
+among the links its page lists, or in its stored description — to a
+username the inventory does not hold. The name waits in the queue a
+mentioned one does, with the YouTube channel as its source, which is what
+puts it ahead of the mentioned when a name is resolved.
 """
 
 import logging
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -49,7 +57,18 @@ from itgraph.db.tg_edges import (
     load_channel_index,
     truncate_derived,
 )
-from itgraph.derive.tg_references import extract_references, forward_target
+from itgraph.db.tg_link_sources import (
+    LinkSource,
+    YouTubeLinks,
+    add_pending_links,
+    links_youtube_channels_wrote,
+)
+from itgraph.derive.tg_references import (
+    extract_references,
+    extract_text_links,
+    forward_target,
+    parse_tme_link,
+)
 
 __all__ = ["DERIVATION_SOURCE_STATUSES", "DeriveSummary", "derive_graph"]
 
@@ -76,13 +95,38 @@ class DeriveSummary:
     edges: int = 0
     discovered: int = 0
     pending: int = 0
+    # Usernames newly pending that a YouTube channel's link parked.
+    linked: int = 0
 
     def line(self) -> str:
         return (
             f"{self.sources} channels read, {self.edges} edges written, "
             f"{self.discovered} channels discovered, "
-            f"{self.pending} mentions left pending"
+            f"{self.pending} mentions left pending, "
+            f"{self.linked} names parked by links"
         )
+
+
+def _link_sources(
+    wrote: Iterable[YouTubeLinks], *, held: Collection[str]
+) -> list[LinkSource]:
+    """The names that what YouTube channels wrote parks: of each channel,
+    every username its links name — a listed address as the page gave it,
+    or a link in its description — that the inventory does not hold. An
+    invite, a service path and a bare id name no username and park
+    nothing, and a channel's two links to one name are one source."""
+    found: dict[tuple[str, str], None] = {}
+    for item in wrote:
+        references = [parse_tme_link(address) for address in item.addresses]
+        references.extend(extract_text_links(item.description))
+        for reference in references:
+            username = reference.username if reference is not None else None
+            if username is not None and username not in held:
+                found.setdefault((username, item.yt_channel_id))
+    return [
+        LinkSource(yt_channel_id=channel_id, username=username)
+        for username, channel_id in found
+    ]
 
 
 async def derive_graph(
@@ -101,6 +145,9 @@ async def derive_graph(
 
     ``rebuild`` truncates the derived tables first; without it the run is
     additive, and idempotent against what is already stored.
+
+    Last, the links YouTube channels in scope wrote park the usernames
+    they name and the inventory does not hold, in the same queue.
 
     Only in-scope channels are read as sources: status ``candidate``,
     ``seed`` or ``maybe`` (see ``DERIVATION_SOURCE_STATUSES``), and never a
@@ -150,6 +197,18 @@ async def derive_graph(
                     batch = []
             if batch:
                 await _flush(writer, batch, index, summary)
+
+        # Last, what YouTube channels linked to Telegram parks names as a
+        # post's mentions do. The index is the inventory's usernames as it
+        # stands, the forwards' discoveries included.
+        summary.linked += await add_pending_links(
+            writer,
+            _link_sources(
+                await links_youtube_channels_wrote(writer),
+                held=index.username_to_id,
+            ),
+        )
+        await writer.commit()
 
     logger.info("derivation done: %s", summary.line())
     return summary

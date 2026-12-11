@@ -180,3 +180,14 @@
     quiet: true
   when: itgraph_backup_offsite == 'b2'
   no_log: false
+
+# The reader of channel links refuses a limit under one; its Job would fail
+# so every night, after the deploy that took the input is over.
+- name: Assert the reader of channel links reads at least one channel a run
+  ansible.builtin.assert:
+    that: itgraph_yt_channel_links_limit | int >= 1
+    fail_msg: >-
+      itgraph_yt_channel_links_limit must be a whole number of one or more: it is
+      how many channels' pages the reader's nightly run reads at most.
+    quiet: true
+  no_log: false

@@ -20,6 +20,7 @@ from sqlalchemy import text
 from tglinks import post, tg_channel, tg_posts
 from xplat import (
     CANDIDATE,
+    NOW,
     OUTSIDE,
     SEED,
     X1,
@@ -51,7 +52,10 @@ from itgraph.db.affiliation import (
 from itgraph.db.models import (
     AffiliationDecision,
     ChannelStatus,
+    DescriptionDirection,
+    LinkPlace,
     RawChannel,
+    YtRawChannelLink,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_channels import confirm_affiliation as confirm_youtube
@@ -513,6 +517,71 @@ async def test_a_channel_s_videos_link_the_telegram_channel(
     # no link and are never read; the five that link a channel nobody
     # holds are read, and name nobody.
     assert summary.videos_read == 13
+
+
+async def test_a_channel_s_listed_links_name_the_telegram_channel(
+    database: Database,
+) -> None:
+    """One channel's reading lists the Telegram seed's channel, an invite
+    link and a username nobody holds: the channel is named, the username is
+    counted as a lead and the invite names nobody. A channel with a reading
+    of no links and one YouTube refused to serve name nobody, and the pair
+    says where its link was written."""
+    await telegram(database, (A, *NOTES, SEED))
+    await youtube(
+        database,
+        (X1, SEED),
+        (X2, SEED),
+        (X3, SEED),
+        payloads={
+            X1: a_payload(1, handle="video_one", title="Video One"),
+            X2: a_payload(2, handle="video_two", title="Video Two"),
+            X3: a_payload(3, handle="video_three", title="Video Three"),
+        },
+    )
+    async with database.session() as session:
+        session.add_all(
+            [
+                YtRawChannelLink(
+                    channel_id=X1,
+                    links=[
+                        {
+                            "title": "Fake Notes (Telegram)",
+                            "address": "t.me/fake_notes",
+                        },
+                        {
+                            "title": "Fake Chat (Telegram)",
+                            "address": "t.me/+fakeinvite00000000aa",
+                        },
+                        {
+                            "title": "Fake Nobody (Telegram)",
+                            "address": "t.me/fake_nobody",
+                        },
+                    ],
+                    bytes=1,
+                    fetched_at=NOW,
+                ),
+                YtRawChannelLink(
+                    channel_id=X2, links=[], bytes=1, fetched_at=NOW
+                ),
+                YtRawChannelLink(
+                    channel_id=X3,
+                    links=None,
+                    refused="gone",
+                    bytes=1,
+                    fetched_at=NOW,
+                ),
+            ]
+        )
+
+    summary = await run(database)
+
+    assert pairs(summary) == [(A, X1)]
+    assert (
+        summary.rows[0].description_direction,
+        summary.rows[0].youtube_link_place,
+    ) == (DescriptionDirection.YT_TO_TG, LinkPlace.LISTED)
+    assert summary.refs_outside_inventory == 1
 
 
 async def test_known_through_a_lookup_in_date(database: Database) -> None:

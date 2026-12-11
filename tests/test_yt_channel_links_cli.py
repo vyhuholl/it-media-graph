@@ -25,7 +25,11 @@ from ytfakes import channel_id
 from itgraph.cli import _when, app
 from itgraph.config import ProxyType, settings
 from itgraph.db.session import Database
-from itgraph.db.yt_channel_links import store_links, store_refusal
+from itgraph.db.yt_channel_links import (
+    count_failure,
+    store_links,
+    store_refusal,
+)
 from itgraph.yt import channel_links, subtitles
 from itgraph.yt.subtitles import BOT_CHECK, BotCheck
 
@@ -153,6 +157,39 @@ def test_a_channel_nobody_stored_says_so(cli_database: str) -> None:
     assert result.output.strip() == f"{CHANNEL}: no such channel is stored"
 
 
+def test_a_shelved_channel_says_after_how_many_runs_and_what(
+    cli_database: str,
+) -> None:
+    """Three runs ended failed on its page: the print says after how many,
+    and what the last one said, and reaches nothing beyond the database."""
+
+    async def shelve() -> None:
+        database = Database(cli_database)
+        try:
+            for attempt in range(3):
+                async with database.session() as session:
+                    await count_failure(
+                        session,
+                        channel_id=CHANNEL,
+                        error=f"fake failure {attempt}",
+                        at=NOW,
+                    )
+        finally:
+            await database.dispose()
+
+    _seeded(cli_database, 1)
+    asyncio.run(shelve())
+
+    result = runner.invoke(app, ["yt", "channel-links", CHANNEL])
+
+    assert result.exit_code == 0
+    assert result.output.strip() == (
+        f"{CHANNEL}: shelved after 3 failed runs, the last on {_when(NOW)} "
+        "saying: fake failure 2. No run asks for it again while its row is "
+        "in yt_channel_link_failures."
+    )
+
+
 # --- the flags ---------------------------------------------------------------
 
 
@@ -191,7 +228,7 @@ def test_the_command_reads_under_a_limit_and_prints_its_line(
     assert result.exit_code == 0
     assert result.output.strip() == (
         "due 3, read 1, linked 1, telegram 1, known 0, new 0, "
-        "unknown 1, invites 1, requests 1, bytes 1900, complete"
+        "unknown 1, invites 1, shelved 0, requests 1, bytes 1900, complete"
     )
     assert engine.asked == [CHANNEL]
 
@@ -220,9 +257,13 @@ def test_a_failed_run_says_why_and_exits_non_zero(
     result = runner.invoke(app, ["yt", "channel-links", "--limit", "1"])
 
     assert result.exit_code == 1
-    assert (
-        f"failed: {CHANNEL}: the page carries no initial data" in result.output
-    )
+    assert result.output.splitlines() == [
+        (
+            "due 1, read 0, linked 0, telegram 0, known 0, new 0, unknown 0, "
+            "invites 0, shelved 0, requests 1, bytes 1900, failed"
+        ),
+        f"failed: {CHANNEL}: the page carries no initial data",
+    ]
 
 
 def test_with_no_route_the_command_refuses_before_any_request(

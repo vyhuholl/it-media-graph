@@ -46,6 +46,8 @@ from xplat import (
     a_video,
     discussion_chat,
     linking_posts,
+    proposed,
+    store,
     telegram,
     youtube,
 )
@@ -61,7 +63,7 @@ from itgraph.affiliation.signals import (
     DEFAULT_WEIGHTS as CROSS_DEFAULT_WEIGHTS,
 )
 from itgraph.cli import app
-from itgraph.db.models import RawChannel
+from itgraph.db.models import DescriptionDirection, LinkPlace, RawChannel
 from itgraph.db.session import Database
 from itgraph.db.yt_channels import create_channels, store_payloads
 from itgraph.tg.affiliation.signals import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
@@ -539,6 +541,54 @@ def test_a_cross_row_shows_each_signal_with_what_it_measured(
         "token:username:notes/2=0.56  links:10 posts/10 days=1.00  "
         "videos:8, 3 through a chat"
     )
+
+
+async def one_link_on_one_pair(
+    database: Database, place: LinkPlace | None
+) -> None:
+    """A seed on each platform that the link signal alone proposes — the
+    YouTube channel's link to the Telegram one — written where ``place``
+    says."""
+    await telegram(database, (NOTES_TG, "fake_notes", "Fake Notes", SEED))
+    await youtube(database, (X1, SEED))
+    await store(
+        database,
+        [
+            proposed(
+                (NOTES_TG, X1),
+                0.5,
+                description_direction=DescriptionDirection.YT_TO_TG,
+                youtube_link_place=place,
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("place", "said"),
+    [
+        # A pair measured before the place was stored, and one whose link
+        # the description carried: the description's column.
+        (None, "description:yt_to_tg"),
+        (LinkPlace.DESCRIPTION, "description:yt_to_tg"),
+        (LinkPlace.LISTED, "links:yt_to_tg"),
+        (LinkPlace.BOTH, "description+links:yt_to_tg"),
+    ],
+)
+def test_a_cross_row_says_where_the_link_was(
+    cli_database: str, place: LinkPlace | None, said: str
+) -> None:
+    """The link signal's column names the place the YouTube channel wrote
+    its link in, as the card does."""
+    asyncio.run(one_link_on_one_pair(Database(cli_database), place))
+
+    result = runner.invoke(app, ["affiliates", "--source", "cross"])
+
+    assert result.exit_code == 0, result.output
+    [row] = [
+        text for text in result.output.splitlines() if "Fake Notes" in text
+    ]
+    assert row.endswith(said)
 
 
 def test_a_decided_pair_across_the_platforms_is_shown_only_on_request(

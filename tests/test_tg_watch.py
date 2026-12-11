@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.errors import ChannelPrivateError, FloodWaitError
 from telethon.tl.functions.contacts import ResolveUsernameRequest
 from tg_people_cases import fields_naming_people, names_nobody, peer_channel
@@ -56,6 +57,7 @@ from itgraph.db.tg_edges import (
     insert_edges,
 )
 from itgraph.db.tg_floods import store_flood_event
+from itgraph.db.tg_link_sources import LinkSource, add_pending_links
 from itgraph.db.tg_metrics import store_metrics
 from itgraph.db.tg_poll import due_channels
 from itgraph.db.tg_raw import store_messages
@@ -1540,8 +1542,11 @@ async def rising_names(
         await session.commit()
 
 
-def rising_client(**kwargs: Any) -> FakeTelegramClient:
-    """Three quiet seeds, and the channels the names resolve to."""
+def rising_client(
+    *, more_entities: dict[str, Any] | None = None, **kwargs: Any
+) -> FakeTelegramClient:
+    """Three quiet seeds, and the channels the names resolve to, with
+    whatever ``more_entities`` adds."""
     return FakeTelegramClient(
         entities={
             **{
@@ -1550,6 +1555,7 @@ def rising_client(**kwargs: Any) -> FakeTelegramClient:
             },
             "fake_head": tl_channel(RISING, username="fake_head"),
             "fake_next": tl_channel(OTHER_RISING, username="fake_next"),
+            **(more_entities or {}),
         },
         histories={FIRST: [], SECOND: [], THIRD: []},
         **kwargs,
@@ -1783,6 +1789,20 @@ async def test_the_strongest_pair_s_channel_is_resolved_first(
     assert client.resolved == [OTHER_RISING, RISING]
 
 
+def a_youtube_seed(session: AsyncSession) -> None:
+    """A YouTube seed, as the inventory keeps one: what a name a link
+    parked is held against."""
+    session.add(
+        YtChannel(
+            channel_id=channel_id(1),
+            status=ChannelStatus.SEED,
+            kind=YtChannelKind.PERSONAL,
+            lang=YtLang.EN,
+            discovered_via=YtDiscoverySource.MANUAL,
+        )
+    )
+
+
 async def cross_pair_awaiting(
     database: Database, tg_id: int, *, score: float
 ) -> None:
@@ -1792,15 +1812,7 @@ async def cross_pair_awaiting(
         await create_discovered_channels(
             session, tg_ids=[tg_id], discovered_via=DiscoverySource.FORWARD
         )
-        session.add(
-            YtChannel(
-                channel_id=channel_id(1),
-                status=ChannelStatus.SEED,
-                kind=YtChannelKind.PERSONAL,
-                lang=YtLang.EN,
-                discovered_via=YtDiscoverySource.MANUAL,
-            )
-        )
+        a_youtube_seed(session)
         session.add(
             CrossAffiliationOffer(
                 tg_channel_id=tg_id, yt_channel_id=channel_id(1), score=score
@@ -1932,6 +1944,144 @@ async def test_a_pair_s_failed_resolution_is_not_tried_again(
 
     assert client.resolved == [RISING]
     assert await journal(database) == [("watch", "id", "failed")]
+
+
+# --- a linked name, ahead of the rising head -------------------------------
+
+LINKED = 2000000003
+
+
+async def linked_name(database: Database, name: str) -> None:
+    """A pending name that a YouTube seed's link parked."""
+    async with database.session() as session:
+        a_youtube_seed(session)
+        await add_pending_links(
+            session, [LinkSource(yt_channel_id=channel_id(1), username=name)]
+        )
+        await session.commit()
+
+
+def linked_client() -> FakeTelegramClient:
+    """The rising client, knowing the channel the linked name resolves
+    to."""
+    return rising_client(
+        more_entities={
+            "fake_linked": tl_channel(LINKED, username="fake_linked")
+        }
+    )
+
+
+async def test_a_linked_name_is_resolved_ahead_of_the_head(
+    database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The link is a channel of the inventory saying where to look: its
+    name goes ahead of the ranking's head, and reaches neither the
+    loop's log nor its journal."""
+    await seed(database, FIRST, SECOND)
+    await rising_names(database, "fake_head")
+    await linked_name(database, "fake_linked")
+    client = linked_client()
+
+    with caplog.at_level(logging.DEBUG):
+        stats = await watch(client, database, max_cycles=10)
+
+    assert client.resolved == ["fake_linked"]
+    assert stats.resolutions == 1
+    assert await journal(database) == [("watch", "username", "channel")]
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "resolving a name a YouTube channel's link parked" in logged
+    assert "fake_linked" not in logged
+
+
+async def test_a_pair_s_channel_is_resolved_before_a_linked_name(
+    database: Database, no_gap: None
+) -> None:
+    """Its card is waiting: the pair's channel goes first, and the linked
+    name waits for the gap like any second resolution."""
+    await seed(database, FIRST, SECOND)
+    await pair_awaiting(database, RISING, score=1.0)
+    await linked_name(database, "fake_linked")
+    client = rising_client(
+        more_entities={
+            "fake_linked": tl_channel(LINKED, username="fake_linked")
+        },
+        entities_by_id={RISING: tl_channel(RISING, username="fake_pair")},
+    )
+
+    await watch(client, database, max_cycles=10)
+
+    assert client.resolved == [RISING, "fake_linked"]
+    assert await journal(database) == [
+        ("watch", "id", "channel"),
+        ("watch", "username", "channel"),
+    ]
+
+
+async def test_the_gap_holds_a_linked_name(database: Database) -> None:
+    """The loop resolved less than the gap ago: nothing is asked."""
+    await seed(database, FIRST, SECOND)
+    await linked_name(database, "fake_linked")
+    await journal_rows(
+        database, CollectionCommand.WATCH, 1, ago=timedelta(minutes=1)
+    )
+    client = linked_client()
+
+    stats = await watch(client, database, max_cycles=10)
+
+    assert client.resolved == []
+    assert stats.resolutions == 0
+
+
+async def test_the_cap_holds_a_linked_name(
+    database: Database, no_gap: None
+) -> None:
+    """The cap counts every command's resolutions, and holds a linked
+    name as it holds a rising candidate."""
+    await seed(database, FIRST, SECOND)
+    await linked_name(database, "fake_linked")
+    await journal_rows(
+        database, CollectionCommand.RESOLVE, 10, ago=timedelta(hours=1)
+    )
+    client = linked_client()
+
+    stats = await watch(client, database, max_cycles=10)
+
+    assert client.resolved == []
+    assert stats.resolutions == 0
+
+
+async def test_a_linked_name_the_inventory_now_holds_is_not_taken(
+    database: Database,
+) -> None:
+    """The channel was given to the inventory after the link parked its
+    name: the name is left alone, and the ranking's head is resolved."""
+    await seed(database, FIRST, SECOND)
+    await rising_names(database, "fake_head")
+    await linked_name(database, f"example_{FIRST}")
+    client = rising_client()
+
+    await watch(client, database, max_cycles=10)
+
+    assert client.resolved == ["fake_head"]
+
+
+async def test_polls_and_walks_come_before_a_linked_name(
+    database: Database, walking: None
+) -> None:
+    await seed(database, FIRST, SECOND)
+    await seed(database, THIRD, walked=False)
+    await linked_name(database, "fake_linked")
+    client = linked_client()
+    client.histories[THIRD] = old_history(4)
+
+    # A poll cycle, then the walk's two pages: nothing resolved yet.
+    await watch(client, database, max_cycles=3)
+    assert client.resolved == []
+    assert len(pages(client)) == 2
+
+    # The walk is complete; the next idle turn is resolution's.
+    await watch(client, database, max_cycles=3)
+    assert client.resolved == ["fake_linked"]
 
 
 # --- the cap -------------------------------------------------------------

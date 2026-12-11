@@ -694,6 +694,32 @@ __itgraph_yt_cronjobs:
         env_from: >-
           {{ [__itgraph_from_config, __itgraph_from_database, __itgraph_from_yt_exit] }}
         resources: "{{ __itgraph_job_resources }}"
+  # The reader of channel links: read from YouTube's site as the pass reads,
+  # so it reaches the database and the subtitles' proxy alone, and holds no
+  # API key. A job of its own and not a turn in the pass: a page of a shape
+  # not yet seen ends a run, and it must not end the pass's every hour.
+  - name: itgraph-yt-channel-links
+    schedule: "{{ itgraph_yt_channel_links_schedule }}"
+    # Twenty-three hours, as the day's other jobs': a host off overnight
+    # starts the run it missed when it is back, the same day.
+    starting_deadline: 82800
+    # Thirty minutes: fifty pages at six seconds are five; the deadline is
+    # for a run that hangs.
+    active_deadline: 1800
+    labels: >-
+      {{ __itgraph_may_reach_database | combine(__itgraph_may_reach_yt) }}
+    containers:
+      - name: itgraph
+        args:
+          - yt
+          - channel-links
+          - --limit
+          # A string, as a container's arguments are: a number here is a
+          # Job the API refuses.
+          - "{{ itgraph_yt_channel_links_limit | int | string }}"
+        env_from: >-
+          {{ [__itgraph_from_config, __itgraph_from_database, __itgraph_from_yt_exit] }}
+        resources: "{{ __itgraph_job_resources }}"
 __itgraph_yt_cronjobs_walk:
   - name: itgraph-yt-backfill
     schedule: "{{ itgraph_yt_backfill_schedule }}"
@@ -754,14 +780,15 @@ __itgraph_retired:
   - [cronjob, itgraph-score]
   - [secret, itgraph-env]
   - [networkpolicy, deny-all-ingress]
-# Without a key, the subtitles' proxy goes with the pass that uses it: its
-# Deployment, its Service and the two Secrets that hold its configuration and
-# its password. Without a summaries key, that pass goes too: its job, and the
-# Secret that holds the key and the provider's settings.
+# Without a key, the subtitles' proxy goes with the two readers that use it:
+# its Deployment, its Service and the two Secrets that hold its configuration
+# and its password. Without a summaries key, that pass goes too: its job, and
+# the Secret that holds the key and the provider's settings.
 __itgraph_retired_yt: >-
   {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'],
        ['secret', 'itgraph-youtube'],
-       ['cronjob', 'itgraph-yt-subtitles'], ['deployment', 'itgraph-proxy-youtube'],
+       ['cronjob', 'itgraph-yt-subtitles'], ['cronjob', 'itgraph-yt-channel-links'],
+       ['deployment', 'itgraph-proxy-youtube'],
        ['service', 'itgraph-proxy-youtube'], ['secret', 'itgraph-proxy-youtube'],
        ['secret', 'itgraph-youtube-exit']]
       if not (__itgraph_has_yt | bool) else [])

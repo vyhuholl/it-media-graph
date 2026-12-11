@@ -28,7 +28,7 @@ from itgraph.affiliation.signals import (
     shared_tokens,
     video_links,
 )
-from itgraph.db.models import DescriptionDirection, TokenField
+from itgraph.db.models import DescriptionDirection, LinkPlace, TokenField
 from itgraph.derive.tg_youtube import Known, Post, PostLinks
 
 A = 1001
@@ -87,6 +87,8 @@ def test_a_telegram_description_names_a_youtube_channel() -> None:
     assert result.signals[0].pair == (A, Y)
     assert result.signals[0].strength == 0.5
     assert result.signals[0].direction is DescriptionDirection.TG_TO_YT
+    # The YouTube channel named nobody: there is no place to name.
+    assert result.signals[0].place is None
 
 
 def test_a_youtube_description_names_a_telegram_channel() -> None:
@@ -101,6 +103,7 @@ def test_a_youtube_description_names_a_telegram_channel() -> None:
     assert result.signals[0].pair == (A, Y)
     assert result.signals[0].strength == 0.5
     assert result.signals[0].direction is DescriptionDirection.YT_TO_TG
+    assert result.signals[0].place is LinkPlace.DESCRIPTION
 
 
 def test_a_bare_name_in_youtube_text() -> None:
@@ -172,6 +175,122 @@ def test_a_link_naming_a_channel_nothing_holds_is_counted_not_proposed() -> (
 
     assert result.signals == []
     assert result.refs_outside_inventory == 2
+
+
+# --- the links a channel's page lists -------------------------------------
+
+
+def listed(*addresses: str) -> dict[str, list[dict[str, str]]]:
+    """What the inventory carries of channel Y's reading: its links, each
+    with the address as the page gave it."""
+    return {
+        Y: [
+            {"title": "Fake Link", "address": address} for address in addresses
+        ]
+    }
+
+
+def test_a_listed_link_names_a_telegram_channel() -> None:
+    result = description_links(
+        {},
+        {Y: "Just words."},
+        known=Known(),
+        tg_by_username={"fake_notes": A},
+        tg_channels=frozenset({A}),
+        yt_links=listed("t.me/fake_notes"),
+    )
+
+    assert result.signals[0].pair == (A, Y)
+    assert result.signals[0].strength == 0.5
+    assert result.signals[0].direction is DescriptionDirection.YT_TO_TG
+    assert result.signals[0].place is LinkPlace.LISTED
+
+
+def test_a_listed_link_by_a_bare_id_reaches_the_telegram_channel() -> None:
+    """As a description's link does: by the id of a channel the inventory
+    holds."""
+    result = description_links(
+        {},
+        {},
+        known=Known(),
+        tg_by_username={},
+        tg_channels=frozenset({A}),
+        yt_links=listed("t.me/c/1001"),
+    )
+
+    assert result.signals[0].pair == (A, Y)
+    assert result.signals[0].place is LinkPlace.LISTED
+
+
+def test_a_listed_link_and_a_description_s_link_are_one_signal() -> None:
+    result = description_links(
+        {},
+        {Y: "Наш Telegram: t.me/fake_notes"},
+        known=Known(),
+        tg_by_username={"fake_notes": A},
+        tg_channels=frozenset({A}),
+        yt_links=listed("telegram.me/fake_notes"),
+    )
+
+    assert len(result.signals) == 1
+    assert result.signals[0].strength == 0.5
+    assert result.signals[0].direction is DescriptionDirection.YT_TO_TG
+    assert result.signals[0].place is LinkPlace.BOTH
+
+
+def test_a_listed_link_weighs_as_a_description_s() -> None:
+    """Two channels alike but for where the link was written: one signal
+    each, of one strength."""
+    result = description_links(
+        {},
+        {Y: "Наш Telegram: t.me/fake_notes"},
+        known=Known(),
+        tg_by_username={"fake_notes": A},
+        tg_channels=frozenset({A}),
+        yt_links={Z: [{"title": "Fake Link", "address": "t.me/fake_notes"}]},
+    )
+
+    assert [(link.pair, link.strength) for link in result.signals] == [
+        ((A, Y), 0.5),
+        ((A, Z), 0.5),
+    ]
+
+
+def test_a_listed_link_and_a_return_link_are_one_signal_at_full_strength() -> (
+    None
+):
+    result = description_links(
+        {A: "Смотрите youtube.com/@fake_podcast"},
+        {},
+        known=known(fake_podcast=Y),
+        tg_by_username={"fake_notes": A},
+        tg_channels=frozenset({A}),
+        yt_links=listed("t.me/fake_notes"),
+    )
+
+    assert len(result.signals) == 1
+    assert result.signals[0].strength == 1.0
+    assert result.signals[0].direction is DescriptionDirection.MUTUAL
+    assert result.signals[0].place is LinkPlace.LISTED
+
+
+def test_a_listed_link_that_names_no_channel() -> None:
+    """An invite link names no username; a username nobody holds is a
+    lead, counted as a description's is and proposed for nobody."""
+    result = description_links(
+        {},
+        {},
+        known=Known(),
+        tg_by_username={},
+        tg_channels=frozenset({A}),
+        yt_links={
+            **listed("t.me/+fakeinvite00000000aa"),
+            Z: [{"title": "Fake Link", "address": "t.me/fake_nobody"}],
+        },
+    )
+
+    assert result.signals == []
+    assert result.refs_outside_inventory == 1
 
 
 # --- the same handle -------------------------------------------------------

@@ -60,6 +60,12 @@ itgraph_yt_subtitles_run_videos: 150
 itgraph_yt_subtitles_monthly_gigabytes: 250
 itgraph_yt_subtitles_backfill_enabled: false
 
+# The reader of channel links, through the subtitles' exit and in the same
+# budget of traffic: how many channels' pages a daily run reads at most. It
+# reads each channel once, so the stock is read by hand first, under a limit
+# a person sets, and a run then takes the day's arrivals.
+itgraph_yt_channel_links_limit: 50
+
 # The summaries pass. A video's track goes to a chat model over an API, free
 # on the default provider but a cap on every one, so nothing is asked until
 # the operator says how much a day and what thirty days may spend in tokens.
@@ -123,6 +129,9 @@ itgraph_yt_backfill_schedule: "30 * * * *"
 # The subtitles pass, hourly at a minute no other job takes, so that a
 # day's ceiling is spent over the day and never in one run.
 itgraph_yt_subtitles_schedule: "7 * * * *"
+# The reader of channel links, once a night, at a minute no other job takes:
+# a run is a few pages, and each channel is read once.
+itgraph_yt_channel_links_schedule: "20 3 * * *"
 # The summaries pass, the same: twenty past the subtitles', whose run is
 # over or still inside its own hour; no other job takes the minute.
 itgraph_yt_summaries_schedule: "27 * * * *"

@@ -1,14 +1,17 @@
-"""The reader of the links a channel's page lists: a run by hand.
+"""The reader of the links a channel's page lists: one bounded run.
 
 A run asks for the page of each channel that is due — one request a
 channel, through the engine and the exit the subtitles pass uses — and
 keeps what the page listed. Each reading is committed before the reader
-goes on. Three things stop it before the list is done, each saying why:
+goes on. Four things stop it before the list is done:
 
-- the month's budget of the exit is spent — complete, and what is left
-  stays due;
+- the limit, or the month's budget of the exit spent — complete, and what
+  is left stays due;
 - a failure that is not YouTube's answer, or a page that is not the
-  channel's — failed, the channel still due, and nothing marked by it;
+  channel's — failed, the channel still due and nothing marked by it but
+  a count of the runs that ended so on its page; the third shelves it,
+  out of the due and counted in every run's line until a person deletes
+  its row;
 - a halt — YouTube's bot check, a 429, a 403, or pages in a row that
   YouTube would not serve — recorded where the pass records its own, and
   no later run of either reader makes a request until
@@ -17,11 +20,11 @@ goes on. Three things stop it before the list is done, each saying why:
 A refusal — a page YouTube will not serve, a channel gone — is recorded
 with YouTube's reason and the run reads on.
 
-Nothing else of a run is recorded: the reader has no schedule, and a row
-of its own among the pass's would be read by the exporter as the pass's.
-The bytes its readings transfer are the exit's budget, stored with each
-reading. The line a run prints counts what the pages named and names no
-channel; its logs carry ids and counts alone.
+Nothing else of a run is recorded among the pass's runs: a row of its
+own there would be read by the exporter as the pass's. The bytes its
+readings transfer are the exit's budget, stored with each reading. The
+line a run prints counts what the pages named and names no channel; its
+logs carry ids and counts alone.
 """
 
 import asyncio
@@ -38,6 +41,7 @@ from itgraph.db.models import YtSubtitleRunOutcome
 from itgraph.db.session import Database
 from itgraph.db.yt_channel_links import (
     TelegramInventory,
+    count_failure,
     due_channels,
     store_links,
     store_refusal,
@@ -348,9 +352,10 @@ class Reading:
 class LinksSummary:
     """What one run did, how it ended, and what else there is to say.
 
-    ``stored_bytes`` is what the run's readings hold; the rest of what it
-    transferred is what a halted run's record keeps, the answer that
-    ended it.
+    ``shelved`` is how many channels stand shelved as the run ends, the
+    one it shelved included. ``stored_bytes`` is what the run's readings
+    hold; the rest of what it transferred is what a halted run's record
+    keeps, the answer that ended it.
     """
 
     due: int = 0
@@ -361,6 +366,7 @@ class LinksSummary:
     new: int = 0
     unknown: int = 0
     invites: int = 0
+    shelved: int = 0
     stored_bytes: int = 0
     spent: subtitles.Spent | None = None
     outcome: YtSubtitleRunOutcome = YtSubtitleRunOutcome.COMPLETE
@@ -380,6 +386,7 @@ class LinksSummary:
             f"due {self.due}, read {self.read}, linked {self.linked}, "
             f"telegram {self.telegram}, known {self.known}, new {self.new}, "
             f"unknown {self.unknown}, invites {self.invites}, "
+            f"shelved {self.shelved}, "
             f"requests {self.requests}, bytes {self.bytes}, "
             f"{self.outcome.value}"
         )
@@ -399,10 +406,9 @@ async def _read_channel(
     """One channel's reading, committed before the reader goes on.
 
     A refusal is recorded with YouTube's reason and returned as refused.
-    Everything else the engine or the page ended with is raised for the
-    run to answer, of the class it came as and naming the channel: a
-    person reading the run's error has the id. A page past the ceiling is
-    not read as the channel's.
+    Everything else the engine or the page ended with is raised as it
+    came, for the run to answer and to name the channel. A page past the
+    ceiling is not read as the channel's.
     """
     before = spent.bytes
     try:
@@ -423,8 +429,6 @@ async def _read_channel(
             )
         logger.debug("links of %s: refused", channel_id)
         return Reading((), cost, refused=True)
-    except (Failure, Halt) as error:
-        raise type(error)(f"{channel_id}: {error}") from error
     async with database.session() as session:
         await store_links(
             session,
@@ -463,13 +467,16 @@ async def _one_run(
     try:
         async with database.session() as session:
             budget_spent = await bytes_in_last_month(session, now=started)
-            summary.due, due = await due_channels(session, limit=limit)
+            due = await due_channels(session, limit=limit)
+            summary.due, summary.shelved = due.total, due.shelved
             inventory = await telegram_inventory(session)
-            descriptions = await stored_descriptions(session, channel_ids=due)
+            descriptions = await stored_descriptions(
+                session, channel_ids=due.channel_ids
+            )
         # Each stays recorded with YouTube's reason, so a resumed run
         # moves past it; the third in a row is a page that has changed.
         refused: list[str] = []
-        for position, channel_id in enumerate(due):
+        for position, channel_id in enumerate(due.channel_ids):
             if budget_spent + spent.bytes >= subtitles.budget_bytes():
                 summary.note = "the month's budget is spent"
                 break
@@ -477,9 +484,30 @@ async def _one_run(
                 # The gap before the next channel, as between any two
                 # requests.
                 await sleep(settings.youtube_subtitles_gap_seconds)
-            reading = await _read_channel(
-                database, channel_id, engine=engine, spent=spent, clock=clock
-            )
+            try:
+                reading = await _read_channel(
+                    database,
+                    channel_id,
+                    engine=engine,
+                    spent=spent,
+                    clock=clock,
+                )
+            except Failure as error:
+                # Counted for its channel, in a transaction of its own
+                # before the run ends failed: a halt and a refusal are
+                # YouTube's answer, and this is the reader's own not
+                # reading. The third such end shelves the channel.
+                async with database.session() as session:
+                    shelved_now = await count_failure(
+                        session,
+                        channel_id=channel_id,
+                        error=subtitles.scrub(str(error))[:ERROR_CHARS],
+                        at=clock(),
+                    )
+                summary.shelved += int(shelved_now)
+                raise Failure(f"{channel_id}: {error}") from error
+            except SubtitlesError as error:
+                raise type(error)(f"{channel_id}: {error}") from error
             summary.read += 1
             summary.stored_bytes += reading.bytes
             if reading.refused:
@@ -538,8 +566,8 @@ async def run_channel_links(
     clock: Clock = _now,
     sleep: Sleep = asyncio.sleep,
 ) -> LinksSummary:
-    """One run, by hand under its limit. Only a halt is recorded, among
-    the runs of the subtitles pass.
+    """One run, under its limit — by its job, or by hand. Only a halt is
+    recorded, among the runs of the subtitles pass.
 
     The open halt is read first: with one, the run says so and asks for
     nothing. Otherwise the channels due are read one at a time under the

@@ -619,15 +619,15 @@ on_host tg channels --nonsense >/dev/null 2>&1 && fail 'a failing command did no
 ok 'a failing command fails through the script'
 # The reader of channel links refuses without a route as the subtitles pass does:
 # no key is configured here, so there is no exit to YouTube's site, and the command
-# says so before any request. Nothing schedules it: it is run by hand alone.
+# says so before any request. Its job rides with the key: without one, nothing schedules it.
 links_out="$(on_host yt channel-links --limit 3 2>&1)" && fail 'the reader of channel links ran with no route to the site'
 case "$links_out" in
 	*'no proxy is configured for the subtitles (PROXY_HOST and PROXY_PORT)'*) ;;
 	*) fail "the reader of channel links with no route said: $links_out" ;;
 esac
 ok 'the reader of channel links, run by hand with no route configured, refuses before any request, naming the setting'
-kubectl -n "$namespace" get cronjobs -o yaml | grep -q 'channel-links' && fail 'a CronJob runs the reader of channel links: by hand alone is the rule'
-ok 'nothing schedules the reader of channel links'
+kubectl -n "$namespace" get cronjob itgraph-yt-channel-links >/dev/null 2>&1 && fail 'a CronJob runs the reader of channel links where no key is configured'
+ok 'without a key nothing schedules the reader of channel links: its job rides with the key'
 sleep 3
 [ -z "$(kubectl -n "$namespace" get jobs -l itgraph/console=true -o name)" ] || fail 'a console Job was left behind'
 ok 'nothing of it is left behind'
@@ -855,13 +855,13 @@ if psql_in "$namespace" "SET ROLE itgraph_bot; UPDATE tg_channels SET kind = kin
 fi
 ok "the bot's role cannot change the copy's inventory"
 kubectl -n "$namespace" get cronjob itgraph-yt-watch >/dev/null 2>&1 && fail 'a YouTube collection job without a key'
-# The subtitles' proxy, its password and its job ride with the key: without one
-# no pod could reach the proxy, and none may hold the password.
-for gone in cronjob/itgraph-yt-subtitles deployment/itgraph-proxy-youtube service/itgraph-proxy-youtube secret/itgraph-proxy-youtube secret/itgraph-youtube-exit; do
+# The subtitles' proxy, its password and the two jobs that read YouTube's site ride with
+# the key: without one no pod could reach the proxy, and none may hold the password.
+for gone in cronjob/itgraph-yt-subtitles cronjob/itgraph-yt-channel-links deployment/itgraph-proxy-youtube service/itgraph-proxy-youtube secret/itgraph-proxy-youtube secret/itgraph-youtube-exit; do
 	kubectl -n "$namespace" get "$gone" >/dev/null 2>&1 && fail "$gone without a key"
 done
 kubectl -n "$namespace" get configmap itgraph-console -o 'jsonpath={.data}' | grep -q 'subtitles' && fail "a console variant reaching the subtitles' proxy without a key"
-ok 'without a key there is no subtitles job, no second proxy and no password of its own'
+ok 'without a key there is no subtitles job, no reader of channel links, no second proxy and no password of its own'
 # The summaries' job and the Secret that holds its provider's key ride with
 # their own key: a restored copy collects nothing, and nothing on it may send
 # what was collected to the summaries' provider.
@@ -1610,6 +1610,81 @@ cross_one="$(read_rows "SELECT count(DISTINCT family_key) || ' family of ' || co
 ok 'apply-reviews run by hand lands both decisions: the confirmed pair makes the record of a channel the inventory did not hold, with the review pressed for it, and makes the two channels one family'
 psql_in "$namespace" "DELETE FROM tg_channels WHERE tg_id = 9900000015; DELETE FROM yt_raw_lookups WHERE value = 'fake_e2e_kern_podcast';
 	DELETE FROM yt_channels WHERE channel_id = 'UCfakeE2EPodcast00000000'" >/dev/null
+
+# --- a pair by a listed link, and the name a listed link parks -------------------------
+
+say 'a pair that a YouTube channel'"'"'s listed link proposes goes to the bot as one card saying the link is among its links, and a derivation parks the name of a listed link to a channel the inventory does not hold'
+# A Telegram seed of the suite's own, and a YouTube seed whose stored reading — what the
+# reader of channel links keeps from the site, seeded here since this environment has no
+# route to it — lists that seed and a username the inventory does not hold. The job that
+# offers possible families proposes the pair by the listed link alone, and the bot sends it
+# as one card whose line says where the link was. The derivation, run by hand, parks the
+# unknown name with the YouTube channel as its link source. «Нет» then closes the card, so
+# that nothing of the pair is left to ask of the chat.
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO tg_channels (tg_id, username, title, discovered_via, status, kind, resolved_at) VALUES
+	  (9900000016, 'fake_e2e_kern_notes', 'Kernel Notes', 'manual', 'seed', 'personal', now());
+	INSERT INTO yt_channels (channel_id, status, kind, lang, discovered_via) VALUES
+	  ('UCfakeE2EListed000000000', 'seed', 'personal', 'en', 'manual');
+	INSERT INTO yt_raw_channels (channel_id, payload, fetched_at) VALUES
+	  ('UCfakeE2EListed000000000', '{\"snippet\": {\"title\": \"Synthetic Talks Hub\", \"customUrl\": \"@synthetic_talks_hub\"}}', now());
+	INSERT INTO yt_raw_channel_links (channel_id, links, bytes, fetched_at) VALUES
+	  ('UCfakeE2EListed000000000', '[{\"title\": \"Fake Notes (Telegram)\", \"address\": \"t.me/fake_e2e_kern_notes\"},
+	    {\"title\": \"Fake Nobody (Telegram)\", \"address\": \"t.me/fake_e2e_linked_nobody\"}]', 0, now())" >/dev/null
+kubectl -n "$namespace" create job e2e-listed-family --from=cronjob/itgraph-offer-families >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-listed-family --timeout=180s >/dev/null || fail 'the job that offers possible families failed'
+# The scheduled run may have raised the pair first: how many it raised is not what is read here.
+said="$(kubectl -n "$namespace" logs "job/e2e-listed-family" | sed -n 's/^cross: //p')"
+kubectl -n "$namespace" delete job e2e-listed-family >/dev/null
+case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
+where="$(read_rows "SELECT description_direction::text || ':' || youtube_link_place::text FROM affiliation_candidates
+	WHERE tg_channel_id = 9900000016 AND yt_channel_id = 'UCfakeE2EListed000000000'")"
+[ "$where" = yt_to_tg:listed ] || fail "the pair's evidence says the link was: ${where:-nothing}"
+ok 'the job run by hand raises the pair a listed link proposes, and its evidence says the YouTube channel wrote its link among its links'
+
+# What the card says, as `bot/family.py` spells it: the link among the channel's links, and
+# its description not said to carry it.
+family_listed_card='🌳 Возможно, семья: <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a> и <a href="https://www.youtube.com/@synthetic_talks_hub">«Synthetic Talks Hub»</a>
+
+Склеит: <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a> и <a href="https://www.youtube.com/@synthetic_talks_hub">«Synthetic Talks Hub»</a> — пока по одному.
+
+В ссылках YouTube-канала есть <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a>.'
+listed_card_in_topic() { [ "$(telegram_calls | jq -s --arg card "$family_listed_card" '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003" and .fields.text == $card)] | length')" = 1 ]; }
+until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' listed_card_in_topic
+read -r family_listed family_listed_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
+	WHERE tg_channel_id = 9900000016 AND yt_channel_id = 'UCfakeE2EListed000000000' AND delivered_at IS NOT NULL")"
+[ -n "${family_listed_message:-}" ] || fail 'no offer of the pair by a listed link has its card sent'
+telegram_calls >"$work/listed.txt"
+listed_sent() { # <the recording>: the card once in the topic, with the two buttons of its offer and no preview, and no other card or review asked of the chat
+	jq -s -e --arg chat -100000003 --arg offer "$family_listed" --arg card "$family_listed_card" '
+		([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $card
+			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1)
+		and ([.[] | select(.method == "sendMessage" and (.fields.text | test("^🌳 Возможно, семья: |^🌱 Канал из новой семьи")))] | map(.fields.text) == [$card])
+		and ([.[] | select(.method == "sendMessage" and .fields.text == $card)] | first | (.fields.reply_markup | fromjson | .inline_keyboard) == [[
+			{text: "✅ Да", callback_data: "cf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "cf:" + $offer + ":no"}]])' "$1" >/dev/null ||
+		fail 'the pair by a listed link did not go into the Telegram topic as one card saying the link is among the YouTube channel'"'"'s links, with the two buttons of its offer and no preview'
+}
+listed_sent "$work/listed.txt"
+ok 'a pair that a listed link proposes goes to the Telegram topic as one card whose line says the link is among the YouTube channel'"'"'s links'
+
+# The derivation, as its container runs it before the alerts: the unknown name is pending,
+# with the YouTube channel as its link source — and the seed'"'"'s, which the inventory holds, is not.
+kubectl -n "$namespace" create job e2e-listed-derive --from=cronjob/itgraph-detect --dry-run=client -o json |
+	jq '.spec.template.spec.containers = [.spec.template.spec.containers[] | select(.name == "tg-alerts")]' |
+	kubectl -n "$namespace" create -f - >/dev/null
+kubectl -n "$namespace" wait --for=condition=complete job/e2e-listed-derive --timeout=180s >/dev/null || fail 'the derivation run by hand failed'
+kubectl -n "$namespace" delete job e2e-listed-derive >/dev/null
+parked="$(read_rows "SELECT string_agg(username, ',' ORDER BY username) FROM tg_pending_link_sources WHERE yt_channel_id = 'UCfakeE2EListed000000000'")"
+[ "$parked" = fake_e2e_linked_nobody ] || fail "the names the derivation parked for the reading are: ${parked:-none}"
+[ "$(read_rows "SELECT attempts FROM tg_pending_mentions WHERE username = 'fake_e2e_linked_nobody'")" = 0 ] || fail 'the parked name is not waiting for a resolution as a mentioned one does'
+ok 'a derivation over a stored reading parks the name of a listed link to a channel the inventory does not hold, with the YouTube channel as its link source, and parks nothing for a channel the inventory holds'
+
+family_press "cf:$family_listed:no" "$family_listed_message" "cf:$family_listed:no"
+listed_closed() { [ "$(read_rows "SELECT decision::text FROM affiliation_offers WHERE id = $family_listed")" = rejected ]; }
+until_true 120 '«Нет» did not record the pair'"'"'s decision' listed_closed
+psql_in "$namespace" "DELETE FROM tg_channels WHERE tg_id = 9900000016; DELETE FROM tg_pending_mentions WHERE username = 'fake_e2e_linked_nobody';
+	DELETE FROM yt_channels WHERE channel_id = 'UCfakeE2EListed000000000'" >/dev/null
 
 # --- a summary written into an alert sent without one ----------------------------------
 

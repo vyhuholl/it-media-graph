@@ -32,7 +32,7 @@ proposes it, and a video's link to its username counts for its parent.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -42,8 +42,12 @@ from itgraph.affiliation_tokens import (
     shared_token_pairs,
     title_words,
 )
-from itgraph.db.models import DescriptionDirection, TokenField
-from itgraph.derive.tg_references import extract_text_links
+from itgraph.db.models import DescriptionDirection, LinkPlace, TokenField
+from itgraph.derive.tg_references import (
+    Reference,
+    extract_text_links,
+    parse_tme_link,
+)
 from itgraph.derive.tg_youtube import Known, Post, PostLinks, name_links
 from itgraph.derive.yt_references import read_text
 
@@ -142,11 +146,34 @@ DEFAULT_WEIGHTS = Weights()
 
 @dataclass(frozen=True, slots=True)
 class LinkSignal:
-    """A pair whose descriptions link each other, and which way."""
+    """A pair whose descriptions link each other, and which way; and
+    where the YouTube channel's link was written — its description, the
+    links its page lists, or both — or ``None`` where it wrote none."""
 
     pair: Pair
     strength: float
     direction: DescriptionDirection
+    place: LinkPlace | None = None
+
+
+def _resolved(
+    reference: Reference,
+    *,
+    tg_by_username: Mapping[str, int],
+    tg_channels: frozenset[int],
+) -> int | None:
+    """The Telegram channel a YouTube link names, by its id or by its
+    username as the platform spells it; ``None`` where the inventory
+    holds none."""
+    if reference.channel_id is not None:
+        return (
+            reference.channel_id
+            if reference.channel_id in tg_channels
+            else None
+        )
+    if reference.username is None:
+        return None
+    return tg_by_username.get(reference.username)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +197,7 @@ def description_links(
     known: Known,
     tg_by_username: Mapping[str, int],
     tg_channels: frozenset[int],
+    yt_links: Mapping[str, Sequence[Mapping[str, str]]] | None = None,
 ) -> DescriptionResult:
     """Pairs proposed by a description of one platform naming a channel of
     the other.
@@ -188,9 +216,19 @@ def description_links(
     ``t.me/c/<id>`` by its id. ``tg_by_username`` maps a lowercased
     username to its channel, a chat's included: a link to a chat proposes
     the chat.
+
+    A YouTube channel's listed links — those its page on the site shows,
+    ``yt_links`` — are read beside its description, each address as a
+    description's link is: they name the same way, weigh the same, and
+    make one signal a pair with the description's. Where the YouTube
+    channel's link was written is on the signal.
     """
+    yt_links = yt_links or {}
     tg_to_yt: dict[int, set[str]] = defaultdict(set)
     yt_to_tg: dict[str, set[int]] = defaultdict(set)
+    # A YouTube channel id -> the channels its description named, and
+    # those its listed links did.
+    written: dict[str, tuple[set[int], set[int]]] = {}
     outside = 0
     for tg_id, about in tg_descriptions.items():
         found = read_text(about)
@@ -218,24 +256,37 @@ def description_links(
                 if channel not in known.inventory
             )
         )
-    for yt_id, description in yt_descriptions.items():
-        targets: set[int] = set()
-        for reference in extract_text_links(description):
-            if reference.channel_id is not None:
-                target: int | None = (
-                    reference.channel_id
-                    if reference.channel_id in tg_channels
-                    else None
-                )
-            elif reference.username is not None:
-                target = tg_by_username.get(reference.username)
-            else:  # pragma: no cover - a Reference always carries one
-                target = None
+    for yt_id in dict.fromkeys((*yt_descriptions, *yt_links)):
+        described: set[int] = set()
+        listed: set[int] = set()
+        for link in yt_links.get(yt_id, ()):
+            address = link.get("address")
+            # An invite and a service path name no channel, as they name
+            # none in a description.
+            reference = parse_tme_link(address) if address else None
+            if reference is None:
+                continue
+            target = _resolved(
+                reference,
+                tg_by_username=tg_by_username,
+                tg_channels=tg_channels,
+            )
             if target is None:
                 outside += 1
             else:
-                targets.add(target)
-        yt_to_tg[yt_id].update(targets)
+                listed.add(target)
+        for reference in extract_text_links(yt_descriptions.get(yt_id, "")):
+            target = _resolved(
+                reference,
+                tg_by_username=tg_by_username,
+                tg_channels=tg_channels,
+            )
+            if target is None:
+                outside += 1
+            else:
+                described.add(target)
+        written[yt_id] = (described, listed)
+        yt_to_tg[yt_id] = described | listed
 
     signals: list[LinkSignal] = []
     pairs = {
@@ -258,9 +309,23 @@ def description_links(
             direction, strength = DescriptionDirection.TG_TO_YT, 0.5
         else:
             direction, strength = DescriptionDirection.YT_TO_TG, 0.5
+        place: LinkPlace | None = None
+        if to_tg:
+            described, listed = written.get(yt_id, (set(), set()))
+            in_description, in_links = tg_id in described, tg_id in listed
+            place = (
+                LinkPlace.BOTH
+                if in_description and in_links
+                else LinkPlace.DESCRIPTION
+                if in_description
+                else LinkPlace.LISTED
+            )
         signals.append(
             LinkSignal(
-                pair=(tg_id, yt_id), strength=strength, direction=direction
+                pair=(tg_id, yt_id),
+                strength=strength,
+                direction=direction,
+                place=place,
             )
         )
     return DescriptionResult(signals=signals, refs_outside_inventory=outside)

@@ -30,6 +30,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-tg-offer` | daily at 11:00: selects rising Telegram channels for the bot to send as review cards. Sessionless and keyless, database-only, runs in every environment; missed runs catch up the same day. Prints counts only |
 | `itgraph-yt-offer` | daily at 11:00 alongside `itgraph-tg-offer`: selects rising YouTube channels referenced by multiple families in the window for the bot to send as cards to YouTube alert topics. Ranks from stored data so it runs in every environment; where a YouTube key is set, fetches payloads for offered channels in one call so day-one cards carry titles (making one external request), while test environments without a key ask nothing. Sessionless; missed runs catch up the same day. Prints counts only |
 | `itgraph-yt-subtitles` | hourly at :07, only where a YouTube key is configured: reads the subtitles that are due from YouTube's site, through `itgraph-proxy-youtube` and never the Data API's way. Reads nothing while the day's ceiling is 0, which is the default. Prints counts only |
+| `itgraph-yt-channel-links` | once a night at 03:20, only where a YouTube key is configured: reads the pages of the channels with no reading yet — at most `itgraph_yt_channel_links_limit`, 50 — for the links they list, from YouTube's site through `itgraph-proxy-youtube` and never the Data API's way. A channel is read once. Prints counts only |
 | `itgraph-yt-summaries` | hourly at :27, only where a summaries key is configured: sends a video's stored track, with its title and description, to the chat model the key's Secret names and stores the answer as the video's summary. Reaches the database and the internet from the host's own address, through neither proxy. Asks nothing while the daily ceiling or the monthly budget is 0, which is the default. Prints counts only |
 
 Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else.
@@ -298,13 +299,40 @@ A test environment has no key: there the second proxy, its Secrets and the job a
 
 ### Channel links
 
-The links a channel lists on its page are read by hand, from the same variant and through the same exit: `scripts/on-host.sh --subtitles yt channel-links --limit N`. Nothing schedules the reader, it needs no key and books no unit, and its readings are in the month's budget of the pass.
+The links a channel lists on its page are read from YouTube's site through the same exit as the subtitles: by the job `itgraph-yt-channel-links` once a night where a YouTube key is configured, and by hand — `scripts/on-host.sh --subtitles yt channel-links --limit N`. The reader needs no key and books no unit, and its readings are in the month's budget of the pass. Its inputs are two: `itgraph_yt_channel_links_schedule` (`20 3 * * *`) and `itgraph_yt_channel_links_limit` (`50`), the most channels a run reads.
 
-1. Three first: `--limit 3`. The line it prints names no channel. Then `scripts/on-host.sh --subtitles yt channel-links <channel id>` for one of the three, compared with the channel's page by eye. The print reads the database alone, and runs in the variant that holds no key.
-2. Then `--limit 50` a run, each line read. `known` is how many of the channels read name a Telegram channel the inventory holds, and `new` how many of those the channel's own description does not name: that second count is the measurement.
+1. Three first, by hand: `--limit 3`. The line it prints names no channel. Then `scripts/on-host.sh --subtitles yt channel-links <channel id>` for one of the three, compared with the channel's page by eye. The print reads the database alone, and runs in the variant that holds no key.
+2. Then the stock, by hand: `--limit 50` a run, each line read. `known` is how many of the channels read name a Telegram channel the inventory holds, and `new` how many of those the channel's own description does not name. From then on the job reads each night's arrivals; a run missed while the host was off starts when it is back, the same day.
 3. A halt the reader met is the pass's: `itgraph_youtube_subtitles_halted` is 1, the newest row of `yt_subtitle_runs` begins with «channel links: » and says why, and `scripts/on-host.sh --subtitles yt subtitles --resume` ends it once someone has read it.
 
-A page that is not the channel's ends the run `failed`, naming the channel, which stays due: read that channel's page by eye before anything else is asked. A channel that is gone is stored with YouTube's reason and is not asked for again.
+A page that is not the channel's ends the run `failed`, naming the channel, which stays due: read that channel's page by eye before anything else is asked. The third run ended so on one channel shelves it — no run asks for it again, every line counts it under `shelved`, and the print by id says after how many failed runs and what the last one said. To have the channel read again, delete its row as the owner:
+
+```bash
+ssh YOU@HOST "sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- psql -U itgraph -d itgraph -c \"DELETE FROM yt_channel_link_failures WHERE channel_id = 'CHANNEL_ID'\""
+```
+
+A channel that is gone is stored with YouTube's reason and is not asked for again.
+
+**The names the links park.** Nothing more is done for a link to lead to a card: within fifteen minutes of a reading the derivation parks every `t.me` link of a YouTube channel in scope that names a username the Telegram inventory does not hold, and a card follows each name resolved — the channel's record as a candidate under `youtube_link`, and its pair with the YouTube channel that linked it. The poll loop resolves ten names a day, twenty minutes apart, ahead of the rising head. The stock is faster by hand, once; the linked names are taken before any mentioned one:
+
+```bash
+scripts/on-host.sh --loop stop
+scripts/on-host.sh --session tg resolve --limit N
+scripts/on-host.sh --loop start
+```
+
+How many wait — `N`:
+
+```sql
+SELECT count(*) FROM tg_pending_mentions
+WHERE attempts = 0 AND username IN (SELECT username FROM tg_pending_link_sources);
+```
+
+**Rolling back to a release from before the names were followed** takes one step by hand. That release cannot read a channel recorded under `youtube_link`; before its tag is deployed, put those records under `mention`, as the revision's own downgrade does:
+
+```bash
+ssh YOU@HOST "sudo k3s kubectl -n itgraph exec -i statefulset/itgraph-postgres -c postgres -- psql -U itgraph -d itgraph -c \"UPDATE tg_channels SET discovered_via = 'mention' WHERE discovered_via = 'youtube_link'\""
+```
 
 ## Summaries
 

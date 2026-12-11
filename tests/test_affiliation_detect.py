@@ -23,7 +23,7 @@ from itgraph.affiliation.signals import (
     Video,
     Weights,
 )
-from itgraph.db.models import DescriptionDirection, TokenField
+from itgraph.db.models import DescriptionDirection, LinkPlace, TokenField
 from itgraph.derive.tg_youtube import Known, Post, PostLinks
 
 A = 1001
@@ -46,6 +46,7 @@ def inventory(
     posts: list[Post] | None = None,
     videos: list[Video] | None = None,
     family_of: dict[str, str] | None = None,
+    yt_links: dict[str, list[dict[str, str]]] | None = None,
 ) -> Inventory:
     handles = yt_handles or {}
     return Inventory(
@@ -69,6 +70,7 @@ def inventory(
         tg_posts=posts or [],
         yt_videos=videos or [],
         family_of=family_of or {},
+        yt_links=yt_links or {},
     )
 
 
@@ -201,6 +203,51 @@ def test_a_reference_in_both_directions_weighs_more_than_one() -> None:
         ((B, Z), DescriptionDirection.YT_TO_TG),
     ]
     assert result.candidates[0].score > result.candidates[1].score
+
+
+def test_a_listed_link_weighs_as_a_description_s() -> None:
+    """Two pairs alike in every signal but where the YouTube channel wrote
+    its link: one score, and the evidence saying which place it was."""
+    result = detect(
+        inventory(
+            usernames={A: "fake_a", B: "fake_b"},
+            yt_descriptions={Y: "t.me/fake_a"},
+            yt_links={
+                Z: [{"title": "Fake B (Telegram)", "address": "t.me/fake_b"}]
+            },
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    assert [(c.pair, c.score) for c in result.candidates] == [
+        ((A, Y), 0.5),
+        ((B, Z), 0.5),
+    ]
+    assert [c.youtube_link_place for c in result.candidates] == [
+        LinkPlace.DESCRIPTION,
+        LinkPlace.LISTED,
+    ]
+
+
+def test_a_pair_linked_in_both_places_is_proposed_once() -> None:
+    """The same link in the description and in the list: one signal's
+    worth, not two."""
+    result = detect(
+        inventory(
+            usernames={A: "fake_a"},
+            yt_descriptions={Y: "t.me/fake_a"},
+            yt_links={
+                Y: [{"title": "Fake A (Telegram)", "address": "t.me/fake_a"}]
+            },
+        ),
+        thresholds=Thresholds(),
+        weights=Weights(),
+    )
+
+    assert [
+        (c.pair, c.score, c.youtube_link_place) for c in result.candidates
+    ] == [((A, Y), 0.5, LinkPlace.BOTH)]
 
 
 def test_weights_change_the_reading_order() -> None:

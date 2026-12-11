@@ -58,11 +58,13 @@ from itgraph.db.models import (
     YtChannel,
     YtDiscoverySource,
     YtRawChannel,
+    YtRawChannelLink,
     YtRawVideo,
 )
 from itgraph.db.tg_affiliation import family_keys as telegram_family_keys
 from itgraph.db.yt_channels import create_channels
 from itgraph.db.yt_telegram_links import known_answers, own_seed_posts
+from itgraph.derive.tg_references import TELEGRAM_LINK_PREFILTER
 
 __all__ = [
     "VIDEO_PREFILTER",
@@ -86,11 +88,9 @@ __all__ = [
 ]
 
 # A superset of every video whose text the Telegram reader finds a link
-# in: the hosts a public Telegram link uses, as `derive/tg_references.py`
-# spells them. Matched without regard to case, where the reader is exact,
-# so it admits more and never fewer. Being a superset is what makes it
-# safe; the reader stays the authority.
-VIDEO_PREFILTER = r"(?:t|telegram)\.(?:me|dog)/"
+# in: the reader's own prefilter of a link in plain text. Being a
+# superset is what makes it safe; the reader stays the authority.
+VIDEO_PREFILTER = TELEGRAM_LINK_PREFILTER
 
 # Rows fetched per round trip while streaming the videos.
 _BATCH = 500
@@ -121,6 +121,7 @@ class CandidateRow:
     handle_yt: str | None
     status_yt: ChannelStatus | None
     description_direction: str | None
+    youtube_link_place: str | None
     same_handle: bool | None
     same_title: bool | None
     shared_token: str | None
@@ -402,6 +403,17 @@ async def load_inventory(
         if channel_id
     ]
 
+    # The links each channel's page lists, where its reading holds some.
+    links = YtRawChannelLink.links
+    link_rows = (
+        await session.execute(
+            select(YtRawChannelLink.channel_id, links).where(
+                func.jsonb_array_length(links) > 0
+            )
+        )
+    ).all()
+    yt_links = {channel_id: list(listed) for channel_id, listed in link_rows}
+
     return Inventory(
         tg_usernames=usernames,
         tg_titles=titles,
@@ -415,6 +427,7 @@ async def load_inventory(
         tg_posts=posts,
         yt_videos=videos,
         family_of=unified,
+        yt_links=yt_links,
     )
 
 
@@ -485,6 +498,7 @@ async def upsert_candidates(
             "score": candidate.score,
             "run_id": run_id,
             "description_direction": candidate.description_direction,
+            "youtube_link_place": candidate.youtube_link_place,
             "same_handle": candidate.same_handle,
             "same_title": candidate.same_title,
             "shared_token": candidate.shared_token,
@@ -623,6 +637,11 @@ async def list_candidates(
             description_direction=(
                 candidate.description_direction.value
                 if candidate.description_direction is not None
+                else None
+            ),
+            youtube_link_place=(
+                candidate.youtube_link_place.value
+                if candidate.youtube_link_place is not None
                 else None
             ),
             same_handle=candidate.same_handle,

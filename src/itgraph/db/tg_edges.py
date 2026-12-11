@@ -5,13 +5,26 @@ All three are disposable — everything in them is recomputable from the raw
 layer — which is what makes ``derive --rebuild`` able to truncate them
 without a second thought. Nothing here touches ``tg_channels`` beyond
 creating rows a reference discovered, and nothing here reads the network.
+
+A second source of pending usernames is beside the mentions, in
+``db/tg_link_sources.py``: the links YouTube channels wrote. Its table is
+emptied with these, and its names are taken ahead of the mentioned here.
 """
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import Select, delete, func, or_, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    delete,
+    func,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +33,7 @@ from itgraph.db.models import (
     DiscoverySource,
     Edge,
     EdgeKind,
+    PendingLinkSource,
     PendingMention,
     PendingMentionSource,
 )
@@ -33,8 +47,10 @@ __all__ = [
     "count_pending_mention_sources",
     "create_discovered_channels",
     "delete_pending_mention",
+    "has_link_source",
     "insert_edges",
     "load_channel_index",
+    "names_no_channel",
     "pending_mentions_to_resolve",
     "record_pending_failure",
     "truncate_derived",
@@ -68,10 +84,38 @@ class QueuedMention:
     caller commits between lookups, which expires mapped instances, and
     reading an attribute off an expired one is a lazy load an async
     session cannot perform.
+
+    ``linked`` — a YouTube channel's link parked the name, which puts it
+    ahead of any that is mentioned alone.
     """
 
     username: str
     sources: int
+    linked: bool = False
+
+
+def names_no_channel() -> ColumnElement[bool]:
+    """That a pending username names no channel the inventory holds.
+
+    Case-insensitively: a pending username is stored normalised, a
+    channel's the way Telegram spells it.
+    """
+    return (
+        ~select(Channel.tg_id)
+        .where(func.lower(Channel.username) == PendingMention.username)
+        .correlate(PendingMention)
+        .exists()
+    )
+
+
+def has_link_source() -> ColumnElement[bool]:
+    """That a YouTube channel's link is what parked a pending username."""
+    return (
+        select(PendingLinkSource.username)
+        .where(PendingLinkSource.username == PendingMention.username)
+        .correlate(PendingMention)
+        .exists()
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +364,10 @@ async def pending_mentions_to_resolve(
     by budget; they compose. A username with no recorded sources counts as
     zero and sorts last.
 
+    A name a YouTube channel's link parked goes first, whatever mentions
+    it: the link is a channel of the inventory saying where to look, and
+    satisfies ``min_sources`` on its own.
+
     A username whose channel already exists is left out entirely. Those
     rows accumulate because the two resolution paths are asymmetric — a
     channel resolved by id gets a username without anything clearing the
@@ -342,29 +390,32 @@ async def pending_mentions_to_resolve(
         .subquery()
     )
     total = func.coalesce(sources.c.total, 0)
+    linked = has_link_source()
 
-    statement: Select[tuple[str, int]] = select(
-        PendingMention.username, total.label("sources")
-    ).outerjoin(sources, sources.c.username == PendingMention.username)
-    # Case-insensitively: a pending username is stored normalised, a
-    # channel's is stored the way Telegram spells it.
-    statement = statement.where(
-        ~select(Channel.tg_id)
-        .where(func.lower(Channel.username) == PendingMention.username)
-        .exists()
+    statement: Select[tuple[str, int, bool]] = (
+        select(
+            PendingMention.username,
+            total.label("sources"),
+            linked.label("linked"),
+        )
+        .outerjoin(sources, sources.c.username == PendingMention.username)
+        .where(names_no_channel())
     )
     if not retry_failed:
         statement = statement.where(PendingMention.attempts == 0)
     if min_sources is not None:
-        statement = statement.where(total >= min_sources)
+        statement = statement.where(or_(linked, total >= min_sources))
     statement = statement.order_by(
-        total.desc(), PendingMention.first_seen_at, PendingMention.username
+        linked.desc(),
+        total.desc(),
+        PendingMention.first_seen_at,
+        PendingMention.username,
     )
     if limit is not None:
         statement = statement.limit(limit)
     return [
-        QueuedMention(username=username, sources=count)
-        for username, count in await session.execute(statement)
+        QueuedMention(username=username, sources=count, linked=by_link)
+        for username, count, by_link in await session.execute(statement)
     ]
 
 
@@ -399,12 +450,13 @@ async def truncate_derived(session: AsyncSession) -> None:
     kept, so a rebuild re-derives its edges rather than losing it — nor
     the raw layer, which is the source of truth a rebuild reads from.
 
-    The three tables are named, not reached through ``CASCADE``. Postgres
+    The four tables are named, not reached through ``CASCADE``. Postgres
     would accept ``CASCADE`` and follow every foreign key that ever points
     here, which is exactly the quiet reach the paragraph above forbids.
     """
     await session.execute(
         text(
-            "TRUNCATE TABLE tg_edges, tg_pending_mentions, tg_pending_mention_sources"
+            "TRUNCATE TABLE tg_edges, tg_pending_mentions, "
+            "tg_pending_mention_sources, tg_pending_link_sources"
         )
     )

@@ -44,6 +44,7 @@ from itgraph.db.models import (
     AboutDirection,
     AffiliationDecision,
     DescriptionDirection,
+    LinkPlace,
     TokenField,
     YtChannelKind,
     YtRefDirection,
@@ -401,6 +402,40 @@ def _carried(apart: dict[str, int]) -> str:
     )
 
 
+def _link_clause(telegram: Named, evidence: CrossEvidence) -> str | None:
+    """The clause of the link signal: which channel linked which and,
+    where the YouTube one did, where it wrote the link — its description,
+    the links its page lists, or both. ``None`` where the signal did not
+    fire. A pair measured before the place was stored has none, and its
+    link was read from a description alone."""
+    direction = evidence.description_direction
+    if direction is None:
+        return None
+    place = evidence.youtube_link_place
+    if direction is DescriptionDirection.TG_TO_YT:
+        return f"в описании {_linked(telegram)} есть ссылка на YouTube-канал"
+    if direction is DescriptionDirection.YT_TO_TG:
+        if place is LinkPlace.LISTED:
+            return f"в ссылках YouTube-канала есть {_linked(telegram)}"
+        if place is LinkPlace.BOTH:
+            return (
+                f"в описании и в ссылках YouTube-канала есть ссылка "
+                f"на {_linked(telegram)}"
+            )
+        return f"в описании YouTube-канала есть ссылка на {_linked(telegram)}"
+    if place is LinkPlace.LISTED:
+        return (
+            f"{_linked(telegram)} ссылается на YouTube-канал в описании, "
+            f"а тот указывает {_linked(telegram)} в своих ссылках"
+        )
+    if place is LinkPlace.BOTH:
+        return (
+            f"в описаниях ссылаются друг на друга, и в ссылках "
+            f"YouTube-канала есть {_linked(telegram)}"
+        )
+    return "в описаниях ссылаются друг на друга"
+
+
 def _cross_clauses(
     telegram: Named, youtube: Named, evidence: CrossEvidence
 ) -> list[str]:
@@ -408,17 +443,9 @@ def _cross_clauses(
     that fired, in the order the signals are described, each with what it
     measured."""
     said: list[str] = []
-    direction = evidence.description_direction
-    if direction is DescriptionDirection.MUTUAL:
-        said.append("в описаниях ссылаются друг на друга")
-    elif direction is DescriptionDirection.TG_TO_YT:
-        said.append(
-            f"в описании {_linked(telegram)} есть ссылка на YouTube-канал"
-        )
-    elif direction is DescriptionDirection.YT_TO_TG:
-        said.append(
-            f"в описании YouTube-канала есть ссылка на {_linked(telegram)}"
-        )
+    link = _link_clause(telegram, evidence)
+    if link is not None:
+        said.append(link)
     if evidence.same_handle:
         said.append(f"одинаковый юзернейм: {_linked(telegram)}")
     if evidence.same_title:

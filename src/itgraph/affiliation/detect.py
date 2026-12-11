@@ -13,7 +13,7 @@ reached by a confirmation alone.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from itgraph.affiliation.signals import (
     DEFAULT_THRESHOLDS,
@@ -30,7 +30,7 @@ from itgraph.affiliation.signals import (
     shared_tokens,
     video_links,
 )
-from itgraph.db.models import DescriptionDirection, TokenField
+from itgraph.db.models import DescriptionDirection, LinkPlace, TokenField
 from itgraph.derive.tg_youtube import Known, Post
 
 __all__ = [
@@ -96,6 +96,12 @@ class Inventory:
     # the channels in one. Two channels already in one family — through
     # pairs of either platform — have nothing left to decide.
     family_of: Mapping[str, str]
+    # The links each YouTube channel's page lists, each with its title
+    # and its address as the page gave it. A channel with no reading, or
+    # one that lists none, is absent.
+    yt_links: Mapping[str, Sequence[Mapping[str, str]]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(slots=True)
@@ -112,6 +118,9 @@ class Candidate:
     score: float = 0.0
 
     description_direction: DescriptionDirection | None = None
+    # Where the YouTube channel's link to the Telegram one was written,
+    # where it wrote one.
+    youtube_link_place: LinkPlace | None = None
     same_handle: bool | None = None
     same_title: bool | None = None
     shared_token: str | None = None
@@ -258,11 +267,13 @@ def detect(
         known=inventory.yt_known,
         tg_by_username=tg_by_username,
         tg_channels=inventory.tg_channels,
+        yt_links=inventory.yt_links,
     )
     for link in descriptions.signals:
         entry = entry_for(link.pair)
         entry.score += weights.description * link.strength
         entry.description_direction = link.direction
+        entry.youtube_link_place = link.place
 
     for handle in same_handles(
         inventory.tg_usernames, inventory.yt_known.handles, chats=chats

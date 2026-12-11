@@ -66,9 +66,11 @@ from itgraph.db.models import (
     CrossAffiliationCandidate,
     CrossAffiliationOffer,
     DescriptionDirection,
+    LinkPlace,
     RawChannel,
     TokenField,
     YtDiscoverySource,
+    YtRawChannelLink,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import confirm_affiliation as confirm_telegram
@@ -159,6 +161,7 @@ async def test_evidence_outlives_the_run_and_names_its_parameters(
                 (A, X1),
                 1.0 + 0.6 + 0.8,
                 description_direction=DescriptionDirection.MUTUAL,
+                youtube_link_place=LinkPlace.BOTH,
                 shared_token="fakey",
                 shared_token_field=TokenField.TITLE,
                 shared_token_shared=2,
@@ -184,10 +187,11 @@ async def test_evidence_outlives_the_run_and_names_its_parameters(
     assert row.score == 0.8
     assert (
         row.description_direction,
+        row.youtube_link_place,
         row.same_handle,
         row.same_title,
         row.shared_token,
-    ) == (None, None, None, None)
+    ) == (None, None, None, None, None)
     assert (row.link_posts, row.link_days, row.link_share) == (12, 11, 0.8)
 
     async with database.session() as session:
@@ -588,6 +592,69 @@ async def test_the_loader_reads_what_is_stored_and_only_that(
         (X1, "telegram.ME/fake_tg_1001 — join us "),
     ]
     assert inventory.tg_posts == []
+
+
+async def test_the_loader_reads_the_links_a_reading_holds_and_no_empty_one(
+    database: Database,
+) -> None:
+    """A channel's reading, as it is stored; a reading of no links and a
+    refusal leave nothing to carry."""
+    await youtube(database, (X1, SEED), (X2, CANDIDATE), (X3, CANDIDATE))
+    links = [
+        {"title": "Fake Notes (Telegram)", "address": "t.me/fake_tg_1001"},
+        {
+            "title": "Fake Hub on GitHub",
+            "address": "github.com/fake-organisation",
+        },
+    ]
+    async with database.session() as session:
+        session.add_all(
+            [
+                YtRawChannelLink(
+                    channel_id=X1, links=links, bytes=1, fetched_at=NOW
+                ),
+                YtRawChannelLink(
+                    channel_id=X2, links=[], bytes=1, fetched_at=NOW
+                ),
+                YtRawChannelLink(
+                    channel_id=X3,
+                    links=None,
+                    refused="gone",
+                    bytes=1,
+                    fetched_at=NOW,
+                ),
+            ]
+        )
+
+    async with database.session() as session:
+        inventory = await load_inventory(session, now=NOW)
+
+    assert inventory.yt_links == {X1: links}
+
+
+async def test_where_the_link_was_written_is_stored_and_read_back(
+    database: Database,
+) -> None:
+    await tg_channel(database, A)
+    await youtube(database, (X1, SEED))
+    await store(
+        database,
+        [
+            proposed(
+                (A, X1),
+                0.5,
+                description_direction=DescriptionDirection.YT_TO_TG,
+                youtube_link_place=LinkPlace.LISTED,
+            )
+        ],
+    )
+
+    (row,) = await listed(database)
+
+    assert (row.description_direction, row.youtube_link_place) == (
+        DescriptionDirection.YT_TO_TG,
+        LinkPlace.LISTED,
+    )
 
 
 def test_the_video_filter_admits_every_text_the_reader_finds_a_link_in() -> (
