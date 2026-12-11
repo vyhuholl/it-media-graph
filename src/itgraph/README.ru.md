@@ -8,7 +8,7 @@ CLI-утилита для сбора, разметки, мониторинга �
 
 - [Требования и установка](#требования-и-установка) — `uv`, Postgres, `backup`, `tg login`, [Прокси](#прокси)
 - [Telegram](#telegram) — `tg dump-dialogs`, `add`, `mark`, `backfill`, `metadata`, `watch`, `derive`, `resolve`
-- [YouTube](#youtube) — `yt quota`, `add`, `refresh`, `review-export`/`review-apply`, `watch`, `backfill`, `subtitles`, `summarize`, `mentions`, `tg-candidates`
+- [YouTube](#youtube) — `yt quota`, `add`, `refresh`, `review-export`/`review-apply`, `watch`, `backfill`, `subtitles`, `channel-links`, `summarize`, `mentions`, `tg-candidates`
 - [Оповещения и бот](#оповещения-и-бот) — `tg alerts`/`score`, `yt score`, `bot`, роли
 - [Списки недели](#списки-недели) — `tg weekly`, `yt weekly`, [Второе дыхание](#второе-дыхание)
 - [Растущие каналы](#растущие-каналы) — `tg rising`/`offer`, `yt rising`/`offer`, `apply-reviews`
@@ -117,7 +117,7 @@ PROXY_PASSWORD=     # опционально; никогда не коммити
 | группа команд | маршрут |
 |---|---|
 | `tg` (`login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch`) | `itgraph-proxy` (или напрямую, если не задан) |
-| `yt subtitles` | `itgraph-proxy-youtube` |
+| `yt subtitles`, `yt channel-links` | `itgraph-proxy-youtube` |
 | `bot`, остальные `yt`-команды (Data API), `yt summarize` | напрямую |
 | `derive`, `alerts`, `score`, `baselines`, `affiliates`, `comments`, `embed`, `search` | офлайн (только БД) |
 
@@ -264,6 +264,19 @@ uv run itgraph yt subtitles <url_or_id>     # вывести сохранённ�
 - **Какие дорожки сохраняются:** английская (`manual` > оригинальная `asr` > титры английского `dub`, либо fallback по языку канала при `en`/`ru`), а для русскоязычных видео также русский оригинал (`manual` > `asr`); автоперевод и чат стримов не берутся. Хранятся в `yt_raw_subtitles` с таймкодами.
 - **Частота и темп:** на 48ч и 28д (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); свежие видео из `watch` идут раньше старого запаса, без сбоев и самые длинные — вперёд. Строго по одному видео с шагом `YOUTUBE_SUBTITLES_GAP_SECONDS` (3с) и потолками `YOUTUBE_SUBTITLES_RUN_VIDEOS` (150), `YOUTUBE_SUBTITLES_DAILY_VIDEOS` (по умолчанию `0`) и `YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES` (250).
 - **Остановка:** бот-проверка / 429 / 403 или 3 отказа подряд с разных каналов переводят проход в `halted` и блокируют все запуски до `--resume` (без ретраев и смены прокси). Недоступные видео (`private`/`removed` и т.п.) помечаются навсегда; спорные мульти-ASR дорожки падают на первом запуске и со второго откладываются (`verdict_failures >= 2` в `yt_subtitle_reads`, повтор через 28д).
+
+### Ссылки каналов
+
+`yt channel-links` читает ссылки, которые канал указывает на своей странице — свой Telegram, свой чат, родственные каналы, — которых Data API не отдаёт: по одному запросу на канал, через тот же движок и тот же выход, что и проход субтитров, **никогда** через Data API и никогда по расписанию.
+
+```bash
+uv run itgraph yt channel-links --limit 3     # прочитать страницы трёх каналов: сначала сиды, затем по id
+uv run itgraph yt channel-links <channel_id>   # вывести сохранённое по каналу, только из БД
+```
+
+- **Что хранится:** `yt_raw_channel_links` — название и адрес каждой ссылки в том виде, как их отдала страница, в её порядке, либо причина от YouTube, если он не отдал страницу (пропавший канал отвечает страницей с сообщением об ошибке). Канал читается один раз; ничто его не перечитывает.
+- **Итоговая строка:** `due N, read N, linked N, telegram N, known N, new N, unknown N, invites N, requests N, bytes N, complete|halted|failed` — `known` указывает на Telegram-канал из инвентаря, `new` — на такой, который не упомянут в описании самого канала, `unknown` — на username, отсутствующий в инвентаре, `invites` — на пригласительную ссылку. Ни один канал в строке не называется.
+- **Остановка:** правила те же, что у субтитров. Чтения идут в месячный бюджет этого выхода; бот-проверка, 429, 403 или три отказа подряд на страницах каналов записываются среди запусков прохода и останавливают сбор и для субтитров, и для ссылок до `itgraph yt subtitles --resume`; страница, не принадлежащая этому каналу, завершает запуск со статусом `failed`, называя канал, а сам он остаётся в очереди.
 
 ### Саммари
 
