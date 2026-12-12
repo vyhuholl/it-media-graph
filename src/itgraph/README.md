@@ -1,10 +1,8 @@
 # itgraph
 
-**English** | [Русский](README.ru.md)
-
 CLI tool for collecting, curating, monitoring, and analyzing IT channels on Telegram and YouTube: inventory, immutable raw ingestion, graph derivation, virality/cascade alerts, comment tops, and semantic search.
 
-All commands run from the repository root (or on the collection host via `scripts/on-host.sh`, see [`deploy/runbook.md`](../../deploy/runbook.md#manual-commands)). Project overview: [root README](../../README.md). Exact contracts and edge cases live in [`openspec/specs/`](../../openspec/specs/); historical design measurements live in [`docs/PLAN.md`](../../docs/PLAN.md).
+All commands run from the repository root (or on the collection host via `scripts/on-host.sh`, see [`deploy/runbook.md`](../../deploy/runbook.md#manual-commands)). Project overview: [root README](../../README.md). Exact contracts and edge cases live in [`openspec/specs/`](../../openspec/specs/); historical design measurements live in [`docs/RESEARCH.md`](../../docs/RESEARCH.md).
 
 - [Requirements & Installation](#requirements--installation) — `uv`, Postgres, `backup`, `tg login`, [Proxy](#proxy)
 - [Telegram](#telegram) — `tg dump-dialogs`, `add`, `mark`, `backfill`, `metadata`, `watch`, `derive`, `resolve`
@@ -102,7 +100,7 @@ Do not loop `login` if the code does not arrive — failed attempts trigger a mu
 
 ## Proxy
 
-Required on any collection host so MTProto traffic leaves through an exit shared with real users (`itgraph-proxy`) rather than a single-tenant VPS IP. A second isolated proxy (`itgraph-proxy-youtube`) exists solely for YouTube site requests (`yt subtitles`), since host IPs draw YouTube bot checks.
+Required on any collection host so MTProto traffic leaves through an exit shared with real users (`itgraph-proxy`) rather than a single-tenant VPS IP. A second isolated proxy (`itgraph-proxy-youtube`) exists solely for YouTube site requests (`yt subtitles` and `yt channel-links`), since host IPs draw YouTube bot checks.
 
 ```bash
 PROXY_TYPE=socks5   # socks5 or http
@@ -118,8 +116,8 @@ Proxy settings are validated atomically at settings load; half-configured values
 |---|---|
 | `tg` (`login`, `dump-dialogs`, `add`, `backfill`, `resolve`, `metadata`, `watch`) | `itgraph-proxy` (or direct if unset) |
 | `yt subtitles`, `yt channel-links` | `itgraph-proxy-youtube` |
-| `bot`, all other `yt` commands (Data API), `yt summarize` | direct |
-| `derive`, `alerts`, `score`, `baselines`, `affiliates`, `comments`, `embed`, `search` | offline (DB only) |
+| `bot`, all other `yt` network commands (Data API), `yt summarize` | direct |
+| `tg` / `yt` offline commands (`derive`, `alerts`, `baselines`, `score`, `weekly`, `rising`, `offer`, `channels`), `apply-reviews`, `offer-families`, `affiliates`, `family`, `comments`, `embed`, `search`, `metrics`, `backup` | offline (DB only) |
 
 ### Moving to another machine
 
@@ -188,7 +186,7 @@ uv run itgraph tg resolve    # hits network for both ID and username queues
 
 `forward` edges carry target IDs and materialize in one `derive` pass (`ON CONFLICT DO NOTHING`); `@username` and `t.me/...` mentions carry only names, so they queue in `tg_pending_mentions`, resolve via `resolve`, and become edges on the next `derive`.
 
-A second kind of name waits in the same queue, parked by `derive` after the messages: every `t.me` link that a YouTube channel of the inventory with status `seed` or `candidate` wrote — among the links its page lists or in its stored description, see [Channel links](#channel-links) — and that names by a username a channel the inventory does not hold. Who linked it is in `tg_pending_link_sources`. Such a name is taken before any that is mentioned alone: by `tg resolve`, the earliest parked first, and by the poll loop's turn, one a turn under the resolution's gap and cap. Its resolution costs one public lookup, reads no message and joins nothing, and makes the record a `candidate` under the discovery source `youtube_link`; a user or a bot behind the name is marked not a channel, as a mentioned one is, and nothing of the answer is stored. A link to a channel the inventory already holds parks nothing. The derivation's line counts the names the links newly parked.
+- **YouTube-linked Telegram channels (`youtube_link`):** `derive` also scans descriptions and channel-page links ([Channel links](#channel-links)) of `seed` and `candidate` YouTube channels for `t.me` usernames not yet in the Telegram inventory (`tg_pending_link_sources`). These resolve ahead of plain mentions — FIFO in `tg resolve`, and one per turn in `tg watch` within the shared gap/cap. Each resolution takes one public lookup (no messages read, no joining), creates a `candidate` row (`discovered_via = youtube_link`), and marks users/bots as `not a channel` without storing payloads; `derive` reports how many new names were queued.
 
 - **`tg derive` options:** `--rebuild` (clears `tg_edges`, `tg_pending_mentions`, mention sources and link sources, keeping `tg_channels` and raw rows — required for newly rejected sources to stop emitting edges), `--batch-size` (1000). Sources are non-`is_chat` channels with status `candidate`, `seed`, or `maybe`; service links (`addlist`, `addstickers`, `joinchat`, `+...`, etc.) and self-reposts are ignored; albums keep one edge per message (`grouped_id`).
 - **`tg resolve` options:** optional `TG_ID` (resolves one pending ID without touching mentions; omit `-100`), `--limit`, `--delay`, `--retry-failed`, `--min-sources`.
@@ -269,19 +267,16 @@ uv run itgraph yt subtitles <url_or_id>     # print stored tracks from DB only
 
 ### Channel links
 
-`yt channel-links` reads the links a channel lists on its page — its Telegram, its chat, its siblings — which the Data API does not carry: one request a channel, through the same engine and the same exit as the subtitles pass, **never** the Data API. A nightly job runs it where a YouTube key is configured, and it runs by hand; each channel is read once.
+`yt channel-links` reads the external links listed on a channel's YouTube page (its Telegram, chat, sibling channels) — data the Data API does not expose. It makes one request per channel via `yt-dlp` through `itgraph-proxy-youtube` (never the Data API). Where a YouTube key is configured, CronJob `itgraph-yt-channel-links` runs nightly at `20 3 * * *` (`itgraph_yt_channel_links_schedule`) with a limit of `50` (`itgraph_yt_channel_links_limit`).
 
 ```bash
-uv run itgraph yt channel-links --limit 3     # read the pages of three channels: seeds first, then by id
-uv run itgraph yt channel-links <channel_id>   # print what is stored of a channel, from DB only
+uv run itgraph yt channel-links --limit 3     # read 3 unread channels (seeds first, then by ID)
+uv run itgraph yt channel-links <channel_id>   # print stored links or error state from DB only
 ```
 
-- **Schedule:** the CronJob `itgraph-yt-channel-links`, `20 3 * * *` by default (`itgraph_yt_channel_links_schedule`), reading at most `itgraph_yt_channel_links_limit` (`50`) channels a run. Where no key is configured there is no exit to read through, and nothing of the kind is scheduled.
-- **Stored:** `yt_raw_channel_links` — each link's title and address as the page gave it, in the page's order, or YouTube's reason where it would not serve the page (a channel that is gone answers with a page carrying an error alert). A channel is read once; nothing re-reads it.
-- **Shelved:** a channel whose page ends three runs failed is shelved — no run asks for it again, every run's line counts it, and the print by id says after how many failed runs and what the last one said. Its row of `yt_channel_link_failures` is what holds it: an owner's statement deleting the row is what puts it back among the due.
-- **The line:** `due N, read N, linked N, telegram N, known N, new N, unknown N, invites N, shelved N, requests N, bytes N, complete|halted|failed` — `known` names a Telegram channel the inventory holds, `new` one the channel's own description does not name, `unknown` a username the inventory does not hold, `invites` an invite link, `shelved` a channel shelved. It names no channel.
-- **Stop rules:** the subtitles' own. The readings are in the month's budget of the exit; a bot check, a 429, a 403 or three channel pages refused in a row is recorded among the runs of the pass and ends collection for both until `itgraph yt subtitles --resume`; a page that is not the channel's ends the run failed, naming the channel, which stays due — and is shelved by the third such end. A refusal is YouTube's answer and counts for none of it.
-- **Followed:** a link to a Telegram channel or chat the inventory does not hold parks its name for resolution — see [Graph: reposts and mentions](#graph-reposts-and-mentions). A link to a channel the inventory holds proposes a pair across the platforms — see [Affiliated channels](#affiliated-channels).
+- **Read once & shelving:** stores link titles and addresses (or YouTube's refusal, e.g. for gone channels) in `yt_raw_channel_links`, and never re-reads a channel automatically. If a run fails on a non-channel page, it exits failed and leaves the channel due; after 3 failed runs, the channel is shelved in `yt_channel_link_failures` until that row is deleted.
+- **Output line:** `due N, read N, linked N, telegram N, known N, new N, unknown N, invites N, shelved N, requests N, bytes N, complete|halted|failed` — no channel names are printed. `known` = Telegram channel already in inventory; `new` = not present in the YouTube channel's own description; `unknown` = Telegram username missing from inventory; `invites` = invite links; `shelved` = skipped due to prior failures.
+- **Halts & downstream flow:** shares the monthly traffic budget and halt state with `yt subtitles`. A bot check, 429, 403, or 3 consecutive refused channel pages halts **both** passes until `itgraph yt subtitles --resume`. Unknown `t.me` usernames queue for `tg resolve` ([Graph: reposts and mentions](#graph-reposts-and-mentions)); known ones feed cross-platform [Affiliated channels](#affiliated-channels).
 
 ### Summaries
 
@@ -378,17 +373,15 @@ uv run itgraph family tg:@main yt:@main [--reject | --withdraw]
 uv run itgraph offer-families [--source tg|yt|cross|all]
 ```
 
-`affiliates` prints the report of the source asked for — Telegram's, YouTube's, that of the pairs across the platforms, or all three with no source, Telegram first and the pairs across the platforms last. Every option keeps the name its platform's command gave it: one every report reads reaches each, one a single report reads is refused under a source that does not read it, and its help names the report. `family` names a channel `tg:@name`, `yt:@handle` or by its id; a bare `@name` is taken where one inventory alone carries it, and refused where both do until it is spelled with its platform. A statement may name channels of both platforms, and every pair among them is recorded: two of one platform in that platform's pairs, a Telegram channel with a YouTube one as a pair across the platforms. `--reject` and `--withdraw` take two channels, of one platform or one of each. `--reject-token` is YouTube's alone, and `--reject-all` asks once how many pairs each list awaits — Telegram's, YouTube's and the pairs across the platforms — and rejects the shown pairs of all three.
-
-Proposes same-author pairs within **Telegram** (description link, signed handle in bio, shared token, outgoing edge concentration, mutual edge density), within **YouTube** (description link, shared token, corroborated token) and **across the two** (description link either way — on YouTube a link the channel's page lists is read as a description's is — same handle, same title, shared token, a Telegram family's own posts often linking one YouTube channel — `--min-link-posts` (`10`) of them on `--min-link-days` (`10`) days, naming it in `--min-link-share` (`0.7`) of the posts that name a channel — and a channel's stored videos linking one Telegram channel, `--min-videos` (`5`) of them, a link to its discussion chat counting for the channel). Confirmations write pairwise edges via `family`: into `tg_affiliation_candidates`, `yt_affiliation_candidates` or `affiliation_candidates`, by the platforms of the pair. The `channel_families` view is the connected components over all three tables, a platform beside each channel; `tg_channel_families` and `yt_channel_families` are its projections on one platform, so a Telegram family and a YouTube one are one family once a confirmed pair joins them (`family_key` = a label for the component, its smallest ID there, no canonical channel). Subtract intra-family reposts in analytics via `COALESCE(f.family_key, c.tg_id)`.
-
-A shared token is read from both of a channel's names — its username and title on Telegram, its handle and title on YouTube — and proposes a pair in one name at a time: two usernames or two titles, two handles or two titles, and across the platforms a username against a handle or a title against a title, never one name against another. It proposes when the two names share two tokens, or when one token is at least `--min-token-coverage` (`0.6`) of each name; a word inside two longer names proposes nothing. A token on more than `--max-token-channels` (`3`) channels is a subject and proposes nothing — across the platforms, on either of them — and on Telegram a channel's own discussion chat carries no token. The report's evidence says where the token sat: `token:username:x/2`, `token:title:x/2`, `token:handle:x/2`.
-
-Only pairs with a seed on a side are shown and offered, on every list; `--any-status` lists the rest while a signal proposes them. A hidden pair no signal proposes any more is removed by the run that left it out, and a decided pair is never removed.
-
-A pair across the platforms is a Telegram channel and a YouTube one. `affiliates --source cross` gives it one row — the Telegram channel by its username, the YouTube one by its title — and under the row the `itgraph family tg:@name yt:@handle` line that would confirm it. Its evidence is one column per signal that fired: `description:<direction>` for a link the YouTube channel's description carries, `links:<direction>` for one among the links its page lists and `description+links:<direction>` where both do, `handle:same`, `title:same`, `token:<field>:<token>/<carriers>=<coverage>`, `links:<posts> posts/<days> days=<share>` and `videos:<n>`, with `, <m> through a chat` where the videos link the discussion chat. A YouTube channel the inventory does not hold is named by its id, with neither a handle nor a status; confirming the pair is what creates its record, as a `candidate` under the discovery source `affiliation`, and rejecting the pair creates nothing.
-
-Unattended `offer-families` sends **«🌳 Возможно, семья»** cards to the bot for the pairs of the sources asked for (never scheduled with reports); a pair across the platforms gets its card in Telegram's topic with the platforms' own, saying what confirming it joins on each side — the channel alone, or its family with how many channels it holds — and why it was proposed, each signal with what it measured; the link signal's clause says which channel linked which and, where the YouTube one did, whether in its description or among the links its page lists. Confirming a pair containing a `candidate` immediately sends a rising-style review card for it, and `apply-reviews` applies pair decisions before candidate reviews — the pairs across the platforms' the same way, each under its own line.
+- **Reports (`affiliates`):** prints proposed same-author pairs for `tg`, `yt`, `cross` (TG↔YT), or `all` three (`tg`, `yt`, `cross`). Options retain their per-platform names; platform-specific flags are rejected if `--source` does not read them (see `--help`). Only pairs with at least one `seed` show by default (`--any-status` shows all); unconfirmed proposals whose signals disappear are pruned on the next run, while decided pairs stay permanently.
+- **Confirming & rejecting (`family`):** identify channels as `tg:@name`, `yt:@handle`, or by ID (bare `@name` works if unique to one inventory). Naming 2+ channels of either/both platforms records all pairwise links (`tg_affiliation_candidates`, `yt_affiliation_candidates`, `affiliation_candidates`). Connected components across all three tables form unified families in `channel_families` (plus single-platform projections `tg_channel_families`, `yt_channel_families`; `family_key` is the minimum ID with no canonical channel). Subtract intra-family reposts in analytics via `COALESCE(f.family_key, c.tg_id)`. `--reject` and `--withdraw` take two channels; `--reject-token` is YouTube-only; `--reject-all` confirms once with per-list counts and rejects all pending pairs across all three lists.
+- **Detection signals:**
+  - *Telegram:* description link, signed handle in bio, shared token, outgoing edge concentration, mutual edge density.
+  - *YouTube:* description link, shared token, corroborated token.
+  - *Cross-platform:* description or channel-page link either way, same handle, same title, shared token, a TG family's posts frequently linking one YT channel (`--min-link-posts` 10 over `--min-link-days` 10 with `--min-link-share` ≥`0.7`), or a YT channel's videos linking one TG channel/chat (`--min-videos` 5).
+  - *Shared-token rule:* compares `username`/`handle`↔`username`/`handle` or `title`↔`title` (never mixed fields); requires ≥2 shared tokens or one token covering ≥`--min-token-coverage` (`0.6`) of each name (substrings inside longer names are ignored). Tokens appearing on >`--max-token-channels` (`3`) channels on a platform are treated as topics and ignored; TG discussion chats contribute no tokens.
+- **Cross-platform output (`affiliates --source cross`):** prints each pair followed by its ready-to-run `itgraph family` command and active evidence columns: `description:<dir>`, `links:<dir>`, `description+links:<dir>`, `handle:same`, `title:same`, `token:<field>:<tok>/<carriers>=<cov>`, `links:<posts> posts/<days> days=<share>`, `videos:<n>` (with `, <m> through a chat`). Uninventoried YT channels appear by ID; confirming the pair inserts them as `candidate` (`discovered_via = affiliation`), while rejecting inserts nothing.
+- **Bot review cards (`offer-families`):** sends **«🌳 Возможно, семья»** cards for unoffered seed-touching pairs (never scheduled alongside reports; cross-platform cards go to the Telegram topic with merge sizes and signal breakdown). Confirming a pair with a `candidate` immediately sends a rising-style review card; `apply-reviews` applies pair decisions before candidate reviews.
 
 ## Top comments: `comments`
 

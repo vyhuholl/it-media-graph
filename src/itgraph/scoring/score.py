@@ -25,7 +25,7 @@ kind's factor turns into an eight-hour figure, and which is only as recent
 as the history it came from.
 
 **Levels are scored, never ratios**, and that is a correction to what
-``docs/PLAN.md`` originally specified. A ratio like ``forwards / views``
+``docs/RESEARCH.md`` originally specified. A ratio like ``forwards / views``
 looks age-free and is not: forwards front-load relative to views, so the
 ratio runs about twice its settled value at fifteen minutes and scoring
 it against a mature baseline over-alerts young posts. Over-alerting is

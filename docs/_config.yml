@@ -1,4 +1,5 @@
-# GitHub Pages serves this folder as the project site. The roadmap lives
-# here too, but is a document of the repository, not a page of the site.
+# GitHub Pages serves this folder as the project site. Design notes and
+# shared infrastructure docs live here too, but belong to the repo only.
 exclude:
-  - PLAN.md
+  - RESEARCH.md
+  - INFRASTRUCTURE.md

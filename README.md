@@ -2,13 +2,11 @@
 
 **English** | [Русский](README.ru.md)
 
-Analytics over IT Telegram channels: who reposts, mentions, and comments on whom.
+Analytics over IT channels on Telegram and YouTube: who reposts, mentions, and comments on whom.
 
-The project collects the history of public IT channels into a single database and builds a graph of connections from it: an edge is a repost or mention of one channel by another. From that graph come the metrics the project was built for: who bridges different communities and who stays within their own; who gets reposted the most; which posts travel the furthest; what clusters the scene splits into and how they differ from each other. Telegram and YouTube today; other platforms later.
+The project collects the history of public IT channels into a single Postgres database and builds a reference graph from it. From that graph come the metrics the project was built for: who bridges different communities and who stays within their own, which posts travel the furthest, and what clusters the scene splits into. Telegram and YouTube today; other platforms later.
 
-Collection, curation, and real-time alerts are wired up as CLI commands and documented; offline analytics — clustering, channel roles, writing style — live as standalone scripts in [`notebooks/`](notebooks/) that query the database and output xlsx workbooks, an interactive map, and per-channel markdown reports.
-
-**Collected so far** (as of November 21, 2026): 597 Telegram channels and 892 YouTube channels in scope, 295k messages in the Telegram raw layer and 66k videos, and 3.3M metric snapshots since August 3, 2026.
+Collection, curation, and real-time alerts are wired up as CLI commands; offline analytics — clustering, channel roles, writing style, and single-channel reports — live as standalone scripts in [`notebooks/`](notebooks/) that output xlsx workbooks, an interactive HTML map, and markdown reports.
 
 ## How it works
 
@@ -22,8 +20,8 @@ Collection, curation, and real-time alerts are wired up as CLI commands and docu
 
 | path | contents |
 |---|---|
-| [`src/itgraph/`](src/itgraph/) | the `itgraph` CLI — channel collection and curation. Instructions: [src/itgraph/README.md](src/itgraph/README.md), module map: [src/itgraph/CLAUDE.md](src/itgraph/CLAUDE.md) |
-| [`docs/`](docs/) | documentation: [`docs/INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) — shared infrastructure requirements |
+| [`src/itgraph/`](src/itgraph/) | the `itgraph` CLI — collection, curation, alerts, and search. Instructions: [src/itgraph/README.md](src/itgraph/README.md), module map: [src/itgraph/AGENTS.md](src/itgraph/AGENTS.md) |
+| [`docs/`](docs/) | [`INFRASTRUCTURE.md`](docs/INFRASTRUCTURE.md) (shared infra requirements), [`RESEARCH.md`](docs/RESEARCH.md) (measurements and design notes), and GitHub Pages (`index.html`, `privacy.html`, `terms.html`) |
 | [`notebooks/`](notebooks/) | analytics: scripts that build the repost graph, cluster channels, and compute who and what gets reposted the most |
 | `data/` | analytics outputs. Spreadsheets, GEXF files, and channel reports stay out of git — the spreadsheets include curation columns, and a report is sent once (keeping a copy in the repo would only invite sending it a second time); the cluster map is tracked, as it contains only seed channels and the graph between them |
 | [`deploy/`](deploy/) | Ansible role: runs the collector, bot, and analytics in a k3s namespace. [deploy/runbook.md](deploy/runbook.md) |
@@ -60,15 +58,15 @@ The second is not "lots of views", it is a z-score: post age and channel size ar
 
 ![First-release bot message: post forwards noticeably above normal for this channel — metric, z-score, post age, link](images/bot_screenshot.png)
 
-There are no feedback buttons under alerts anymore: the 👍/👎 rating was removed in November 2026 — over three months it was used once, and the threshold gets discussed by re-reading the alerts anyway. The one button under an alert sent on its own is «👄 Топ комментариев», put there once its comments are read.
+Standalone alerts gain a «👄 Топ комментариев» button once the post's or video's comments have been collected.
 
 ```bash
-uv run itgraph tg watch        # collect counter snapshots continuously
-uv run itgraph tg derive       # edges from the raw layer
-uv run itgraph tg alerts       # cascades
-uv run itgraph tg baselines    # what is normal for a channel; once a day
-uv run itgraph tg score        # spikes
-uv run itgraph bot             # deliver to the operator
+uv run itgraph tg watch        # collect Telegram counter snapshots continuously
+uv run itgraph tg derive       # build edges from the raw layer
+uv run itgraph tg alerts       # detect cascades
+uv run itgraph tg baselines    # daily channel norms (also `yt baselines`)
+uv run itgraph tg score        # detect spikes (also `yt watch` / `yt score`)
+uv run itgraph bot             # deliver alerts, weekly lists, and review cards
 ```
 
 Collection is the only part that needs an MTProto session; everything else reads the database. The bot talks over the Bot API, runs as a separate process, and connects under its own Postgres role granted only the tables for what it delivers and maintains: alerts, weekly lists, and rising-channel cards. A bot token can easily end up on someone else's machine, and the role is what limits the damage.
@@ -99,25 +97,13 @@ Outputs go to `data/`. Shared across all scripts: edges within a single family o
 
 ### Clusters
 
-The scene does not split along a single axis, and the axes argue with each other — that is not noise, it is the most informative part of the result.
+Leiden clustering runs over the undirected graph of reposts *and* mentions: reposts alone leave roughly half of seed channels disconnected, so adding mentions is what pulls the scene together. Alongside links, `channel_style.py` computes plain, ML-free aggregates for post length, code blocks, links, and emoji (`depth` and `dryness` as averages of robust z-scores). Comparing how often a channel reposts vs. mentions inside its own cluster reveals clear structural splits (e.g., job feeds link to each other constantly while reposting from outside).
 
-**Connections.** Leiden clustering over the undirected graph of reposts *and* mentions. Reposts alone are not enough: only 279 of 544 channels repost even a single other seed channel, so half the inventory would be left without a cluster for lack of an edge rather than lack of a community. With mentions, the graph has 470 connected channels and around fifteen clusters — the exact count shifts from run to run because the collector runs continuously and the graph grows underneath.
-
-**Style.** Depth and dryness are plain aggregates over the text already collected, with no ML: median post length varies 14x between the 5th and 95th percentiles, separating essayists from meme channels more sharply than anything else. Both scores are averages of robust z-scores over columns stored in the same sheet, so any score can be broken back down into its numbers.
-
-**Divergence.** For each channel, the scripts compute what share of its reposts and what share of its mentions stay inside its own cluster. The gap between the two is the substantive finding: for example, the jobs cluster holds 0.96 on mentions versus 0.37 on reposts — job feeds link to each other constantly while reposting from outside.
-
-Two things worth reading before trusting a label. **Resolution is a choice, not a measurement**: 12 clusters at 0.8, 31 at 3.0; the default is 1.6, where the hundred-channel lump in the middle breaks apart. And each channel has a `stability` column — the fraction of 50 Leiden runs with different seeds in which it landed with the same neighbors. Currently 204 channels are below 0.80; that is not a defect, it is the border between communities, though cluster membership for those channels cannot be cited.
+Two caveats before citing cluster labels: **resolution is a tuning choice, not a measurement** (default `1.6`), and channels with `stability < 0.80` across 50 Leiden seeds sit on community borders rather than cleanly inside one cluster.
 
 ![Cluster map: graph of 470 channels, clusters spaced apart and labeled, list of named clusters on the right](images/cluster_map.png)
 
-The map is a single self-contained HTML file: no CDN, no fonts, no outbound requests. Zoom, pan, search, click-to-isolate a cluster, and four coloring modes — by cluster, depth, dryness, and stability.
-
-Every cluster gets its own color, however many there are. The palette is not stored, it is generated for the specific run: evenly spaced OKLCH hues across several lightness bands, separately for light and dark backgrounds. A stored list cannot work — the cluster count shifts with the graph, and a hardcoded list already ran short twice, failing silently: the extra cluster got painted grey, and grey on this map means "no cluster". Guarantees verified from 12 to 22 clusters: every color stays inside its lightness band and above the chroma floor — meaning none will drift into grey.
-
-What cannot be guaranteed is pairwise distinguishability across all colors. That is arithmetic: the more hues divide the circle, the closer neighbors sit. At fifteen clusters the worst pair yields ΔE 9.3 on a light background against a threshold of 15, and 0.9 under color vision deficiency against a target of 8. So color makes the picture readable at a glance, without carrying anything alone: clusters are separated in space, named in the legend, named in tooltips, and isolated on click.
-
-Cluster labels come from the frequency ratio of lemmas in channel titles and descriptions: terms frequent here and rare everywhere else. Lemmas specifically, rather than inflected forms — otherwise "вакансия", "вакансии", and "вакансий" (Russian inflections of "vacancy") split their weight three ways and look like noise individually.
+The map is a self-contained HTML file (no CDN, fonts, or outbound requests) with zoom, pan, search, click-to-isolate, generated OKLCH cluster palettes, and four coloring modes (cluster, depth, dryness, stability). Cluster names come from TF-ratio over lemmatized titles and descriptions. Further design rationale lives in the docstrings of [`clusters.py`](notebooks/clusters.py) and [`cluster_map.py`](notebooks/cluster_map.py).
 
 ### Channel report
 
@@ -126,17 +112,7 @@ uv run notebooks/channel_report.py opensource_findings
 uv run notebooks/channel_report.py opensource_findings --lang ru
 ```
 
-The only script whose output goes outside: a markdown report on a single channel that you can hand back to its author — their affiliated channels, reach, writing style, position in the graph, who reposts them, which posts traveled the furthest, and what the alert bot caught on it. Numbers come from the already-computed sheets, and from the database only what lives in no sheet: counterparts, family, and alerts. Passing multiple names in arguments produces a single file: channels of one author are treated as one voice.
-
-The bot section opens with the observation window, and that is not politeness. An empty table under a heading about spikes reads as "this channel never spikes", whereas over a window started a few days ago that is simply untrue — so it first states the start date and how many posts the bot has actually watched, and only then shows the table or notes that nothing crossed the threshold.
-
-`--lang` (`en` by default, also `ru`) changes the language of the report itself and nothing else: the same numbers in the same order, formatted with Russian separators and ordinals when set (`12 645`, `1,14%`, `97-й`). The language goes into the filename rather than overwriting the sibling file: replying to an author in both languages is natural, and a run that silently replaced the previous one would only be discovered after sending. Translations are keyed side by side, and the script refuses to run if even a single string lacks its pair.
-
-Hence the boundaries the script enforces itself, rather than leaving to whoever copies rows out of xlsx. Only seed channels are named: what a channel points to itself is mostly unreviewed candidates — i.e., the pipeline's working state — so outgoing links appear as a count and never as a list. The cluster roster is not printed: that is dozens of inventory channels, so instead of a roster the report gives the cluster's size, keywords, and dominant kind. Curation columns are never read at all, and a non-seed channel is refused rather than given a page of blank cells.
-
-There is exactly one exception — the author's own channels: a confirmed family member is named regardless of status, because it is the recipient's own channel being handed back to them. Even then, nothing travels with it about *how* the pair was found: no score, no feature columns, no reviewer note. By the same logic, operator verdicts are stripped from the bot section: which alerts the operator found useful is labeled data the project uses to tune thresholds, and it says something about the operator rather than the channel.
-
-Cluster stability is put into the prose rather than the percentile table: it measures not the channel, but how much the clustering can be trusted for it. Below 0.80, the report states explicitly that the label cannot be cited as membership — otherwise the first thing that happens to the number is a quote in someone's channel.
+Generates a single-channel markdown report from the computed xlsx sheets and the database (`--lang en|ru` writes separate files by language, and multiple arguments combine channels of one author). To avoid leaking internal pipeline state, the script refuses non-seed channels, omits curation notes and operator alert verdicts, names only seed channels and confirmed family members, and opens the bot section with the observation window before showing any spike table. Details are in [`channel_report.py`](notebooks/channel_report.py).
 
 ## Development
 

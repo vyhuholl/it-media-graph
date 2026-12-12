@@ -1,72 +1,20 @@
 #!/usr/bin/env bash
-# Run an `itgraph` command in the collection namespace, from this machine.
+# Run an `itgraph` command inside the collection namespace over SSH (`ITGRAPH_SSH=you@host`).
+# Runs commands inside a short-lived Job using the deployed image instead of opening a Postgres
+# tunnel from local code (`db/guard.py` hazard). See `deploy/runbook.md#manual-commands` for details.
 #
-# The working database lives on the collection host; this machine holds nothing
-# of it. Review is routine work at volume and happens here, in a local editor —
-# so the command runs there, in a Job of its own, and its standard input and
-# output come back here. `kubectl exec` keeps the two output streams apart and
-# returns the command's exit status:
-#
+# Common forms:
 #   scripts/on-host.sh yt review-export > ~/itgraph-review/batch.review.tsv
 #   scripts/on-host.sh yt review-apply - < ~/itgraph-review/batch.review.tsv
-#   scripts/on-host.sh yt add --from-file - --failures - < seeds.txt > failed.txt
-#
-# A command that needs the Telegram session — `resolve`, `backfill`, `metadata` —
-# asks for it, and cannot run while the loop holds it: stop the loop, run the
-# command, start the loop. The lease inside the namespace refuses the second
-# holder, which is the safety net if this is forgotten. A pod with the session
-# holds the Telegram credentials too, and can reach only the proxy:
-#
-#   scripts/on-host.sh --loop stop
-#   scripts/on-host.sh --session tg resolve
-#   scripts/on-host.sh --loop start
-#
-# `--backups` mounts the dumps instead, for reading one by hand.
-#
-# `--subtitles` reaches the subtitles' proxy and the database, and holds no
-# Telegram credential: for a first run of the subtitles pass by hand, a resume
-# after a halt, a video skipped, or the reader of channel links by hand:
-#
+#   scripts/on-host.sh --loop stop && scripts/on-host.sh --session tg resolve && scripts/on-host.sh --loop start
 #   scripts/on-host.sh --subtitles yt subtitles --limit 3
-#   scripts/on-host.sh --subtitles yt subtitles --resume
-#   scripts/on-host.sh --subtitles yt channel-links --limit 3
-#
-# `--summaries` reaches the summaries' provider and the database, and holds that
-# provider's key and no Telegram credential: for the pilot's run by hand, a
-# resume after a halt, or a video asked for again:
-#
 #   scripts/on-host.sh --summaries yt summarize --limit 3
-#   scripts/on-host.sh --summaries yt summarize --resume
+#   scripts/on-host.sh --backups backup --full
+#   scripts/on-host.sh --detach yt backfill
+#   scripts/on-host.sh embed
 #
-# Each command gets a Job of its own, made from what the deploy left in the
-# namespace, so it runs the deployed image and two commands cannot collide. The
-# Job is deleted when the command ends. A machine that goes away leaves it to
-# sleep out its time and go by itself. That time is four hours, and it bounds
-# the command too: one still running then is cut off.
-#
-# A long command is left to its Job instead, and this terminal is free: `embed`,
-# which cannot run in the console's Job — a first backfill, or a model change,
-# is hours against the console's time, and only the nightly increment is
-# minutes, nor does the console cap its CPU; a resume of the subtitles pass,
-# which is a whole pass by nature; and any command started with `--detach`, for
-# a pass a schedule runs that has to be started by hand. There the command is
-# the Job's own — `embed` from its CronJob's template, which carries the cores,
-# the memory and the deadline the role sized for it; any other from the
-# console's manifest, bounded as the console's four hours are — so nothing is
-# exec'd into it, its two streams arrive as one, and it reads no standard input.
-# The script returns once the Job has held for twenty seconds without failing,
-# or at once if the Job has already ended, with what it said and its exit
-# status. The Job is left in place — an interrupted pass is resumed by the next
-# run, and the Job's own deadline ends a stuck one — and keeps its logs: a day
-# for a console's, until they are no longer wanted and it is removed by hand
-# for `embed`'s.
-#
-# Not an SSH tunnel to Postgres: code here could run ahead of the host's schema,
-# and DATABASE_URL would switch between the working database and a local one —
-# the keystroke-identical hazard db/guard.py exists for.
-#
-# The host is ITGRAPH_SSH, you@host, your own account, which has sudo. The host's
-# login shell is assumed to be bash, which is what `printf %q` quotes for.
+# Jobs enforce a 4h deadline and auto-delete on exit (except detached runs and `embed`, which keep
+# logs for 24h / until deleted and disallow `-` stdin). Assumes bash on the host.
 set -euo pipefail
 
 NAMESPACE=${ITGRAPH_NAMESPACE:-itgraph}

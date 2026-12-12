@@ -36,7 +36,7 @@ from itgraph.scoring.score import (
     score_post,
 )
 
-# The measured shape of views, from `docs/PLAN.md`: a third of the
+# The measured shape of views, from `docs/RESEARCH.md`: a third of the
 # eight-hour value by an hour, half by two hours. Named by the band each
 # age now falls in — the bands are contiguous, so an hour is "48m" (the
 # band 48–70 minutes) rather than a window centred on the hour.
