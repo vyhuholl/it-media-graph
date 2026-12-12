@@ -281,7 +281,7 @@ If restoring a dump older than the Telegram table rename (`e4df494b6fc4`), `--cl
   - *Emergency stop without a release:* set `itgraph_yt_subtitles_daily_videos: 0`.
 - **Single failing video:** route errors leave the video due (`error` starts with its ID); skip permanently with `scripts/on-host.sh --subtitles yt subtitles --skip <id>`. Ambiguous multi-ASR track choices fail once and auto-shelve on the 2nd attempt (`verdict_failures >= 2`, retried after 28 days).
 - **Upgrading `yt-dlp`:** deploy with daily ceiling `0`, run `--limit 3`, and verify request count and bytes per video match expectations before re-enabling.
-- **Infra repo alerts:** graph `itgraph_youtube_subtitles_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_subtitles_halted == 1` for 5m and `time() - itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` (scoped to prod).
+- **Infra repo alerts:** graph `itgraph_youtube_subtitles_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_subtitles_halted == 1` for 5m and `time() - itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` for fifteen minutes (an ambiguous track choice ends a run `failed` by design, and two such runs in a row put the next complete at about the three hours), scoped to prod.
 
 ### Channel links
 
