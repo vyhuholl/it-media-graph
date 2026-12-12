@@ -142,6 +142,28 @@ async def seed_alert(
     return alert.id
 
 
+# A description that lists three chapters, as the tests that deliver an
+# alert about a video give it.
+CHAPTERS = (
+    "0:00 An invented opening\n1:30 An invented middle\n3:00 An invented end"
+)
+
+
+async def describe(
+    session: AsyncSession, video: int, description: str
+) -> None:
+    """What a stored video's description says, as a reading leaves it —
+    before an alert about the video goes, or after."""
+    await session.execute(
+        text(
+            "UPDATE yt_raw_videos SET payload = jsonb_set(payload, "
+            "'{snippet,description}', to_jsonb(CAST(:description AS text))) "
+            "WHERE video_id = :video"
+        ),
+        {"description": description, "video": fake_video(video)},
+    )
+
+
 async def delivery_of(
     session: AsyncSession,
 ) -> dict[str, tuple[str | None, str | None]]:

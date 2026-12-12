@@ -11,7 +11,8 @@ is intended rather than tolerated: the question a reader has is how far
 this went, not how far it had gone when a scheduled job noticed. Do not
 "fix" it by copying the reposter list onto the alert row — that would put
 a derived measure into an observation table, which is the trade ``Edge``
-already refuses.
+already refuses. A YouTube alert's chapter list is read the same way,
+from the stored description of its video (``render_youtube``).
 
 **Everything taken from a post, a channel, a video or a stored summary
 is escaped.** The messages are HTML, and a title with ``<`` or ``&`` in
@@ -24,18 +25,21 @@ characters" and refused the whole digest when one ran longer. A day
 summary goes the same way (``summary_parts``), and everything in it but
 the header is escaped plain text. The top comments under an alert go as
 one message too, and never as parts: the first comment that does not fit
-is cut, the rest are left out and counted (``_packed``).
+is cut, the rest are left out and counted (``_packed``). No message
+carries more than sixty entities either (``ENTITIES_PER_MESSAGE``): a
+limit Telegram is reported to keep and does not document.
 """
 
 import html
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from itgraph.db.models import AlertKind, YtAlertKind, YtAlertRoute, YtMetric
-from itgraph.derive.yt_videos import Counters
+from itgraph.derive.yt_videos import Chapter, Counters
 
 if TYPE_CHECKING:
     # Under `TYPE_CHECKING` so that importing the renderer pulls in no
@@ -45,6 +49,11 @@ if TYPE_CHECKING:
     from itgraph.db.yt_comments import VideoTop
 
 __all__ = [
+    "CHAPTERS_HEADING",
+    "CHAPTER_CHARS",
+    "CHAPTER_LINES",
+    "CHAPTER_TITLE",
+    "ENTITIES_PER_MESSAGE",
     "MESSAGE_LIMIT",
     "Carrier",
     "DigestPart",
@@ -53,6 +62,7 @@ __all__ = [
     "WeeklyEntryView",
     "age_phrase",
     "digest_parts",
+    "entities",
     "families_phrase",
     "message_parts",
     "render_cascade",
@@ -117,13 +127,40 @@ def units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+# What Telegram is reported to take of a message's entities — links and
+# styled spans — is a hundred, the rest dropped, and the Bot API's
+# reference says nothing of it. An entry brings a bold and a link, a
+# summarized one an italic, a chapter a link. A message's length keeps
+# most digests under sixty by itself; this keeps the rest — thirty-one
+# short entries are sixty-two — with room for what Telegram finds by
+# itself in a title or a summary: a hashtag, an address.
+ENTITIES_PER_MESSAGE = 60
+
+# Each opening tag the bot writes, and an address written bare, which
+# Telegram makes a link of by itself. The bare ones are counted on the
+# text without its tags, so that a link's own address is not taken for
+# one.
+_ENTITY = re.compile(r"<(?:b|i|u|s|code|pre|blockquote|tg-spoiler|a)\b")
+_TAG = re.compile(r"<[^>]+>")
+_BARE_ADDRESS = re.compile(r"https?://[^\s<>\"']+")
+
+
+def entities(text: str) -> int:
+    """How many entities — links and styled spans — a message carries."""
+    return len(_ENTITY.findall(text)) + len(
+        _BARE_ADDRESS.findall(_TAG.sub("", text))
+    )
+
+
 def _fit(text: str, limit: int = ENTRY_LIMIT) -> str:
     """The text, cut at a line boundary if it would not fit.
 
     Lines are dropped from the end, where the excerpt and the list of
     carriers are — and on a YouTube alert the note on folded videos, and
     then the link, which ``SUMMARY_CHARS`` keeps a summary from ever
-    making it reach. The markup never spans a line, so a cut never leaves
+    making it reach. A YouTube alert's chapter list comes before both and
+    is cut to the room it finds (``_chapters``), so it never brings a
+    message here. The markup never spans a line, so a cut never leaves
     a tag open.
     """
     if units(text) <= limit:
@@ -368,9 +405,24 @@ def _count(value: int) -> str:
 # message that does not fit is given up from its end (`_fit`), and a
 # YouTube alert's end is its link; with the rest of the message at about
 # 1,100 at most, this bound keeps the link out of a cut's reach whatever
-# the model wrote. Most summaries are a few hundred characters, and the
-# pass stores none past three times its limit of 120 words.
+# the model wrote. A chapter list takes what room is left — up to about
+# 3,000 with its links' markup — and is what gives way where a long one
+# meets a long summary (`_chapters`). Most summaries are a few hundred
+# characters, and the pass stores none past three times its limit of 120
+# words.
 SUMMARY_CHARS = 1500
+
+# What an alert's chapter list may take, as the reader sees it: its
+# timestamps and its titles, the links' markup left out as Telegram
+# leaves it out. Measured on the descriptions themselves, where thirty
+# lines and a thousand characters carry about nine lists in ten whole;
+# counted with the markup, a line would be at least 70 units and thirteen
+# bare timestamps would fill the thousand.
+CHAPTER_LINES = 30
+CHAPTER_CHARS = 1000
+# A chapter's title, as one line of the list shows it.
+CHAPTER_TITLE = 80
+CHAPTERS_HEADING = "🕐 Таймкоды"
 
 
 def _summary(text: str) -> str:
@@ -395,6 +447,84 @@ def _summary(text: str) -> str:
     return f"📝 <i>{escaped}</i>"
 
 
+def _more_chapters(left: int) -> str:
+    """The last line of a cut list: how many chapters it leaves out."""
+    tail = left % 100
+    if 11 <= tail <= 14:
+        noun = "таймкодов"
+    else:
+        noun = {
+            1: "таймкод",
+            2: "таймкода",
+            3: "таймкода",
+            4: "таймкода",
+        }.get(left % 10, "таймкодов")
+    return f"…и ещё {left} {noun}"
+
+
+def _chapter_title(title: str) -> str:
+    """A chapter's title for a line of the list, cut at ``CHAPTER_TITLE``."""
+    if len(title) <= CHAPTER_TITLE:
+        return title
+    return title[:CHAPTER_TITLE].rstrip() + "…"
+
+
+def _chapter_line(video_id: str, chapter: Chapter) -> str:
+    """One chapter of the list, as an alert carries it: its timestamp as
+    its author wrote it, a link to that moment of the video, and its
+    title — or the timestamp alone."""
+    line = (
+        f'<a href="https://www.youtube.com/watch?v={video_id}'
+        f'&amp;t={chapter.seconds}">{chapter.stamp}</a>'
+    )
+    if chapter.title:
+        line += f" {_escape(_chapter_title(chapter.title))}"
+    return line
+
+
+def _chapter_read(chapter: Chapter) -> str:
+    """One chapter of the list as the reader sees it, without the link."""
+    title = _chapter_title(chapter.title)
+    return f"{chapter.stamp} {title}" if title else chapter.stamp
+
+
+def _chapters(
+    video_id: str, chapters: Sequence[Chapter], *, room: int
+) -> list[str]:
+    """A video's chapter list as the lines an alert carries after its link.
+
+    The heading, then one line a chapter, and — where the list is cut —
+    a last line saying how many chapters are left out. A list nothing of
+    which fits is not begun.
+
+    Cut from its end, three times over. At ``CHAPTER_LINES``, and at
+    ``CHAPTER_CHARS`` as the reader sees it, heading and last line
+    counted in. Then at ``room``: what the alert has left under its own
+    bound once the rest of it is in, a line's link costing about 70 units
+    there. Only a long list beside a long summary reaches the third, and
+    the last line counts those chapters with the others, so that what
+    follows the list — a fold note — keeps its place.
+    """
+
+    def line(chapter: Chapter) -> str:
+        return _chapter_line(video_id, chapter)
+
+    def block(count: int, draw: Callable[[Chapter], str]) -> list[str]:
+        lines = [CHAPTERS_HEADING, *(draw(c) for c in chapters[:count])]
+        if count < len(chapters):
+            lines.append(_more_chapters(len(chapters) - count))
+        return lines
+
+    shown = min(len(chapters), CHAPTER_LINES)
+    while (
+        shown and units("\n".join(block(shown, _chapter_read))) > CHAPTER_CHARS
+    ):
+        shown -= 1
+    while shown and units("\n".join(block(shown, line))) > room:
+        shown -= 1
+    return block(shown, line) if shown else []
+
+
 def render_youtube(
     *,
     kind: YtAlertKind,
@@ -408,12 +538,13 @@ def render_youtube(
     observed: int | None = None,
     expected: float | None = None,
     folded: int = 0,
+    chapters: Sequence[Chapter] = (),
 ) -> str:
     """One video doing unusually well, as one message or digest entry.
 
     As a Telegram alert reads: the signal and how far past the usual it
     went, then the video by its title and channel with its age, and the
-    link. Three things are a YouTube alert's own:
+    link. Four things are a YouTube alert's own:
 
     * **The link is to the video on YouTube,** on every message and on
       every entry of a digest. No line names the source; Telegram's
@@ -423,6 +554,14 @@ def render_youtube(
       young videos have none — a track is first read 48 hours after
       publication — and the message is complete without it.
     * **The video's title is bold,** where a post's channel is not.
+    * **The chapter list of the video's description, where it lists
+      one,** after the link: what is in the video, and where. An author
+      writes chapters into the description as timestamps, and the list is
+      read from it as the message is rendered — stored nowhere, carried
+      whatever its first timestamp, and cut at ``_chapters``' bounds. The
+      link stays the message's first address, so the preview is the
+      video's; and a note on folded videos, where there is one, follows
+      the list.
 
     A comment alert states its count; no other count is shown, and no
     time of a reading or of a score — the weekly list's entries show
@@ -450,14 +589,25 @@ def render_youtube(
         lines += ["", _summary(summary)]
     lines += ["", f"https://www.youtube.com/watch?v={video_id}"]
 
-    if folded:
-        lines += [
-            "",
-            (
-                f"📶 Вместе с ним выше нормы ещё {folded} видео канала — "
-                "похоже, вырос охват всего канала, а не интерес к этому видео."
-            ),
-        ]
+    note = (
+        f"📶 Вместе с ним выше нормы ещё {folded} видео канала — "
+        "похоже, вырос охват всего канала, а не интерес к этому видео."
+        if folded
+        else None
+    )
+
+    if chapters:
+        # The room the list has: what the alert leaves of its own bound
+        # once everything else is in, the blank line before the list too.
+        rest = units("\n".join(lines))
+        if note is not None:
+            rest += units("\n\n" + note)
+        listed = _chapters(video_id, chapters, room=ENTRY_LIMIT - rest - 2)
+        if listed:
+            lines += ["", *listed]
+
+    if note is not None:
+        lines += ["", note]
 
     return _fit("\n".join(lines))
 
@@ -505,20 +655,30 @@ def message_parts(
     ``first`` heads the first part and ``later`` the rest; when there is
     more than one, each header's first line says which part it is. With
     no entries, the one part is the header alone.
+
+    A part is closed by its length — one message takes 4,096 characters —
+    and by its entities: no message carries more than
+    ``ENTITIES_PER_MESSAGE``, the header's counted with its entries'.
     """
     # Room for " (12/34)", whatever the numbers turn out to be.
     suffix = 12
 
     groups: list[list[int]] = [[]]
     size = units(first) + suffix
+    carried = entities(first)
     for index, entry in enumerate(entries):
         cost = units(SEPARATOR if groups[-1] else "\n\n") + units(entry)
-        if groups[-1] and size + cost > limit:
+        marks = entities(entry)
+        if groups[-1] and (
+            size + cost > limit or carried + marks > ENTITIES_PER_MESSAGE
+        ):
             groups.append([])
             size = units(later) + suffix
+            carried = entities(later)
             cost = units("\n\n") + units(entry)
         groups[-1].append(index)
         size += cost
+        carried += marks
 
     count = len(groups)
     parts: list[DigestPart] = []

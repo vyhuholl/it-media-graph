@@ -1,8 +1,11 @@
-"""Reading a stored YouTube video payload: the facts and the counters.
+"""Reading a stored YouTube video payload: the facts, the counters, the
+format and the chapters.
 
 Payloads are built by ``ytfakes.video_resource`` in the shape the
 requested ``fields`` produce. The cases that matter are the absent ones:
-a counter YouTube left out must read as absent, never as zero.
+a counter YouTube left out must read as absent, never as zero. The
+chapters are read from a description of the suite's own, every title
+invented.
 """
 
 from datetime import UTC, datetime
@@ -12,7 +15,9 @@ from ytfakes import channel_id, video_id, video_resource
 
 from itgraph.db.models import YtVideoFormat
 from itgraph.derive.yt_videos import (
+    Chapter,
     Counters,
+    chapters_of,
     counters_of,
     duration_of,
     facts_of,
@@ -157,3 +162,195 @@ def test_the_limit_is_the_caller_s() -> None:
     payload = _lasting("PT2M")
 
     assert format_of(payload, short_max_seconds=60) == YtVideoFormat.LONG
+
+
+# --- chapters, for an alert's message ---------------------------------
+#
+# The scenarios of "An Alert Carries The Chapter List Of Its Video's
+# Description" (youtube-alerts) that are the reading's own: what a
+# description must hold for a list to be read from it.
+
+
+def _described(description: str | None) -> dict[str, object]:
+    """A video whose description says ``description`` — or that has none."""
+    payload = video_resource(1, published=PUBLISHED)
+    if description is None:
+        del payload["snippet"]["description"]
+    else:
+        payload["snippet"]["description"] = description
+    return payload
+
+
+FIVE = (
+    Chapter(seconds=0, stamp="0:00", title="An invented opening"),
+    Chapter(seconds=90, stamp="1:30", title="An invented middle"),
+    Chapter(seconds=180, stamp="3:00", title="An invented turn"),
+    Chapter(seconds=270, stamp="4:30", title="An invented aside"),
+    Chapter(seconds=300, stamp="5:00", title="An invented end"),
+)
+FIVE_LISTED = (
+    "0:00 An invented opening\n"
+    "1:30 An invented middle\n"
+    "3:00 An invented turn\n"
+    "4:30 An invented aside\n"
+    "5:00 An invented end"
+)
+
+
+def test_no_list() -> None:
+    """Two lines open with a timestamp and a third holds one inside: no
+    three in a row, and so no list — and none of them is carried."""
+    described = (
+        "0:00 An invented opening\n"
+        "1:30 An invented middle\n"
+        "It goes on at 3:00 for a while."
+    )
+
+    assert chapters_of(_described(described)) == ()
+
+
+def test_a_list_and_another_time_elsewhere() -> None:
+    described = (
+        f"{FIVE_LISTED}\n"
+        "\n"
+        "An invented paragraph of its own.\n"
+        "\n"
+        "12:00 An invented time that is no chapter"
+    )
+
+    assert chapters_of(_described(described)) == FIVE
+
+
+def test_a_list_that_starts_past_zero() -> None:
+    described = (
+        "2:31 An invented start\n"
+        "10:00 An invented middle\n"
+        "45:12 An invented end"
+    )
+
+    assert chapters_of(_described(described)) == (
+        Chapter(seconds=151, stamp="2:31", title="An invented start"),
+        Chapter(seconds=600, stamp="10:00", title="An invented middle"),
+        Chapter(seconds=2712, stamp="45:12", title="An invented end"),
+    )
+
+
+def test_the_forms_a_list_takes() -> None:
+    described = (
+        "[0:00] Intro\n00:00 - A guest\n1:16:05 A topic\n00:00:00 — An outro"
+    )
+
+    assert chapters_of(_described(described)) == (
+        Chapter(seconds=0, stamp="0:00", title="Intro"),
+        Chapter(seconds=0, stamp="00:00", title="A guest"),
+        Chapter(seconds=4565, stamp="1:16:05", title="A topic"),
+        Chapter(seconds=0, stamp="00:00:00", title="An outro"),
+    )
+
+
+def test_a_chapter_without_a_title() -> None:
+    described = "0:00 An invented opening\n1:30\n3:00 An invented turn"
+
+    assert chapters_of(_described(described)) == (
+        FIVE[0],
+        Chapter(seconds=90, stamp="1:30", title=""),
+        FIVE[2],
+    )
+
+
+def test_a_payload_with_no_description_yields_no_list() -> None:
+    assert chapters_of(_described(None)) == ()
+
+
+def test_the_shapes_a_line_takes_besides_the_scenario_s() -> None:
+    """Leading spaces, round brackets and whitespace collapsed."""
+    described = (
+        "   0:00 An invented opening\n"
+        "(1:30) An invented middle\n"
+        "3:00   An   invented   turn"
+    )
+
+    assert chapters_of(_described(described)) == (FIVE[0], FIVE[1], FIVE[2])
+
+
+def test_what_separates_a_timestamp_from_its_title() -> None:
+    """A dash straight after the timestamp separates them, as a space
+    does. A title straight after it makes no chapter line: it breaks the
+    run, and the two lines after it are too few."""
+    described = (
+        "0:00-An invented opening\n"
+        "1:30 –An invented middle\n"
+        "3:00 An invented turn\n"
+        "4:30An invented line that is no chapter\n"
+        "5:00 An invented closing\n"
+        "6:00 An invented last"
+    )
+
+    assert chapters_of(_described(described)) == (FIVE[0], FIVE[1], FIVE[2])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "1:75 An invented line",
+        "123:45 An invented line",
+        "0:0 An invented line",
+        "• 1:30 An invented line",
+    ],
+)
+def test_what_is_not_a_timestamp_at_a_line_s_head_opens_no_chapter(
+    line: str,
+) -> None:
+    described = f"0:00 An invented opening\n{line}\n3:00 An invented turn"
+
+    assert chapters_of(_described(described)) == ()
+
+
+def test_of_two_runs_the_longer_is_carried() -> None:
+    described = (
+        "0:00 An invented opening\n"
+        "1:30 An invented middle\n"
+        "3:00 An invented turn\n"
+        "\n"
+        "4:00 Another invented opening\n"
+        "5:30 Another invented middle\n"
+        "7:00 Another invented end\n"
+        "8:30 Another invented last"
+    )
+
+    assert chapters_of(_described(described)) == (
+        Chapter(seconds=240, stamp="4:00", title="Another invented opening"),
+        Chapter(seconds=330, stamp="5:30", title="Another invented middle"),
+        Chapter(seconds=420, stamp="7:00", title="Another invented end"),
+        Chapter(seconds=510, stamp="8:30", title="Another invented last"),
+    )
+
+
+def test_where_two_runs_are_as_long_the_first_is_carried() -> None:
+    described = (
+        f"{FIVE_LISTED}\n"
+        "\n"
+        "10:00 Another invented opening\n"
+        "11:30 Another invented middle\n"
+        "13:00 Another invented end\n"
+        "14:30 Another invented aside\n"
+        "15:00 Another invented last"
+    )
+
+    assert chapters_of(_described(described)) == FIVE
+
+
+def test_the_chapters_are_carried_as_written_not_sorted() -> None:
+    described = (
+        "5:00 An invented end\n"
+        "0:00 An invented opening\n"
+        "3:00 An invented middle"
+    )
+
+    assert [
+        chapter.stamp for chapter in chapters_of(_described(described))
+    ] == [
+        "5:00",
+        "0:00",
+        "3:00",
+    ]

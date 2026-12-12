@@ -7,6 +7,11 @@ Alert Without A Recorded Message Are Not Edited" (youtube-alerts),
 through ``deliver_once``, against real Postgres, as the alerts' delivery
 is. Every alert was delivered with its message kept, as the bot records
 it; every value is synthetic and looks it.
+
+Two scenarios of "An Alert Carries The Chapter List Of Its Video's
+Description" are delivered here too: a message drawn again for a summary
+carries the chapters listed since it was sent, and an entry of a daily
+summary carries none.
 """
 
 from collections.abc import Sequence
@@ -28,7 +33,7 @@ from test_alert_summaries_db import (
     an_alerted_video as seed_alerted_video,
 )
 from test_bot_tg import Recorder
-from yt_alert_seed import fake_video
+from yt_alert_seed import CHAPTERS, describe, fake_video
 from yt_summaries_seed import store_track, written
 
 from itgraph.bot.app import BATCH, BotStats, Edit, configured_queues
@@ -239,6 +244,46 @@ async def test_only_the_summary_is_added(database: Database) -> None:
     assert text == sent.replace(
         "\n\nhttps://", "\n\n📝 <i>An invented summary.</i>\n\nhttps://"
     )
+
+
+# The chapter list of the first video's description, as its alert carries it.
+CHAPTER_LIST = (
+    "🕐 Таймкоды\n"
+    '<a href="https://www.youtube.com/watch?v=fakeVid0001&amp;t=0">0:00</a>'
+    " An invented opening\n"
+    '<a href="https://www.youtube.com/watch?v=fakeVid0001&amp;t=90">1:30</a>'
+    " An invented middle\n"
+    '<a href="https://www.youtube.com/watch?v=fakeVid0001&amp;t=180">3:00</a>'
+    " An invented end"
+)
+
+
+async def test_a_list_added_after_the_message_was_sent(
+    database: Database,
+) -> None:
+    """The alert went while its video's description listed no chapters.
+    The description lists chapters since, and a summary is stored since:
+    written in, the summary brings the list with it — the message is drawn
+    again from what is stored now."""
+    alert = await alerted_video(
+        database, delivered_at=DELIVERED, summarized_at=None
+    )
+    sent = await YoutubeQueue().render(
+        database, claimed(alert, 1), topic(1), now=DELIVERED
+    )
+    assert sent == message(1, summary=None)
+
+    async with database.session() as session:
+        await describe(session, 1, CHAPTERS)
+    await store_track(database, fake_video(1))
+    await written(database, fake_video(1), text=SUMMARY, at=SUMMARIZED)
+    sender = EditRecorder()
+
+    await deliver(database, sender, BotStats())
+
+    assert rewritten(sender) == [(MESSAGE, message(1) + "\n\n" + CHAPTER_LIST)]
+    assert sender.messages == []
+    assert await when_added(database, alert) is not None
 
 
 async def test_the_button_stays_under_a_message_given_a_summary(
@@ -591,3 +636,36 @@ async def test_the_day_summary_lists_the_alert_as_it_was_sent(
     assert "A fake video's title" in recap
     assert "📝" not in recap
     assert SUMMARY not in recap
+
+
+async def test_an_entry_of_a_daily_summary_carries_no_chapter(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The video's description lists chapters, and the message that carried
+    the alert to the topic carries them. The recap's entry carries the
+    signal, the video with its channel and the link, and no chapter."""
+    quiet_hours(monkeypatch)
+    alert = await alerted_video(
+        database, delivered_at=DELIVERED, summarized_at=None
+    )
+    async with database.session() as session:
+        await describe(session, 1, CHAPTERS)
+    sent = await YoutubeQueue().render(
+        database, claimed(alert, 1), topic(1), now=DELIVERED
+    )
+    assert sent == message(1, summary=None) + "\n\n" + CHAPTER_LIST
+
+    night = EditRecorder()
+    stats = BotStats()
+    await deliver(
+        database, night, stats, now=(NOW + timedelta(days=1)).replace(hour=2)
+    )
+
+    assert night.texts == []
+    assert stats.summaries == 1
+    ((recap, _),) = night.messages
+    assert "Сводка за" in recap
+    assert "A fake video's title" in recap
+    assert fake_video(1) in recap
+    assert "🕐 Таймкоды" not in recap
+    assert "&amp;t=" not in recap

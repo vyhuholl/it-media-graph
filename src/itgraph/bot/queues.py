@@ -438,9 +438,13 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
 
     An alert belongs to a topic by its channel's language as labelled when
     it is sent, so a claim is per route, and what no route takes is
-    excluded before anything is claimed. The top-comments button is put
-    under the message its alert was sent to, as delivery recorded it, and
-    so is a summary of its video that was stored after the alert went.
+    excluded before anything is claimed. What a message shows of the
+    video — its title, its summary where one is stored, the chapter list
+    of its description where it lists one — is read from storage as the
+    message is rendered, in one session, and never kept on the alert.
+    The top-comments button is put under the message its alert was sent
+    to, as delivery recorded it, and so is a summary of its video that
+    was stored after the alert went.
     """
 
     platform = Platform.YOUTUBE
@@ -532,7 +536,10 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         """Each alert of the topic due one, drawn as it would have read
         with the summary: its message rendered again at the moment of its
         delivery, so that only the summary's lines differ from what was
-        sent — the age of the video is the age it was told at."""
+        sent — the age of the video is the age it was told at. The
+        chapter list is the one the description holds at this moment: one
+        listed since the message went is drawn with the summary, and one
+        taken away since is gone."""
         async with database.session() as session:
             due = await yt.summaries_due(
                 session, _route(destination), limit=limit
@@ -575,9 +582,11 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         *,
         now: datetime,
     ) -> str | None:
-        """The video's evidence and its stored summary, read in one
-        session: the message describes a single moment, the summary of
-        the video included — where one is stored when it is rendered."""
+        """The video's evidence, its stored summary and the chapters its
+        description lists, read in one session: the message describes a
+        single moment, the summary of the video included — where one is
+        stored when it is rendered, and the list as the description
+        holds it then."""
         async with database.session() as session:
             evidence = await yt.yt_alert_evidence(session, alert)
             folded = await yt.folded_videos(session, head=alert)
@@ -600,6 +609,7 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
             ),
             expected=alert.expected,
             folded=folded,
+            chapters=evidence.chapters,
         )
 
     async def summary_entries(

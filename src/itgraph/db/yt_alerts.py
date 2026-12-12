@@ -11,7 +11,8 @@ excluded rather than sent.
 Raising is the scoring pass's: a head and its folds written in one
 transaction, each naming the reading its score came from. Nothing here
 copies what YouTube said onto an alert: the evidence is read from where it
-is stored, at the moment of sending, and so is the video's summary.
+is stored, at the moment of sending — the video, its counts, the chapters
+its description lists — and so is the video's summary.
 
 A summary is almost never stored by then. Which alerts sent on their own
 are due to have one written into their message afterwards — and the
@@ -44,7 +45,13 @@ from itgraph.db.models import (
     YtVideoSummary,
 )
 from itgraph.db.tg_alerts import OutstandingAlerts
-from itgraph.derive.yt_videos import Counters, facts_of, format_of
+from itgraph.derive.yt_videos import (
+    Chapter,
+    Counters,
+    chapters_of,
+    facts_of,
+    format_of,
+)
 from itgraph.scoring.fold import Head, Placed
 from itgraph.scoring.score import Spike
 
@@ -494,7 +501,9 @@ class YtEvidence:
 
     Never stored: each field is read from where it is kept, and goes when
     that does. ``started_at`` is the broadcast's actual start where there
-    is one, else publication, as the schedule counts age.
+    is one, else publication, as the schedule counts age. ``chapters``
+    are the ones the stored description lists, read from it as an alert
+    or a digest entry is rendered — none where it lists none.
     """
 
     title: str | None
@@ -506,6 +515,7 @@ class YtEvidence:
     scored: Counters = field(default_factory=Counters)
     # Worked out from the payload when the caller asks, never stored.
     format: YtVideoFormat | None = None
+    chapters: tuple[Chapter, ...] = ()
 
 
 def _title(payload: dict[str, Any] | None) -> str | None:
@@ -530,7 +540,8 @@ async def video_evidence(
     scored_at: datetime,
     short_max_seconds: int | None = None,
 ) -> YtEvidence | None:
-    """A scored video, its channel, its newest counts and its scored ones.
+    """A scored video, its channel, its newest counts, its scored ones and
+    the chapters its description lists.
 
     ``None`` when the video is no longer stored — YouTube stopped
     returning it. A channel without a stored payload is left out, and the
@@ -603,6 +614,7 @@ async def video_evidence(
             if short_max_seconds is not None
             else None
         ),
+        chapters=chapters_of(payload),
     )
 
 

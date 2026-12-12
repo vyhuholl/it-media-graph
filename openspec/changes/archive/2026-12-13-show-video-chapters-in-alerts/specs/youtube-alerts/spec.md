@@ -81,7 +81,7 @@ Where a video's stored description lists chapters — three or more consecutive 
 
 ### Requirement: A Chapter List Is Cut At Thirty Lines Or A Thousand Characters
 
-An alert's chapter list SHALL be cut at thirty lines and at a thousand characters, a chapter's title at eighty. What is cut is the end of the list, and the list's last line SHALL say how many chapters are left out.
+An alert's chapter list SHALL be cut at thirty lines and at a thousand characters, a chapter's title at eighty — a thousand as the reader sees the list, its links' markup not counted. What is cut SHALL be the end of the list, and the list's last line SHALL say how many chapters are left out. Where the rest of the message leaves less room, the list SHALL be cut to that room, the last line counting those chapters too.
 
 #### Scenario: Past the bound of lines
 
@@ -100,3 +100,9 @@ An alert's chapter list SHALL be cut at thirty lines and at a thousand character
 - **GIVEN** a chapter whose title is longer than eighty characters
 - **WHEN** the alert is sent
 - **THEN** its line carries the beginning of the title, cut with «…»
+
+#### Scenario: A list and a long summary
+
+- **GIVEN** an alert about a video with a stored summary at its bound, a chapter list at thirty lines and a note on folded videos
+- **WHEN** it is sent
+- **THEN** the message carries as many of the list's lines as the room leaves it, after its link and before the note, its last line counting every chapter left out, and the whole message within one alert's bound

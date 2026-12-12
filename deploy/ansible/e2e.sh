@@ -1743,6 +1743,61 @@ until_true 120 'the summary was not written into the message that carried the al
 	fail 'a summary was written into a digest'
 ok "a summary stored after an alert went is written into the message that carried it on its own, by an edit naming the text alone — and into no digest, and by no message"
 
+# --- the chapter list of an alerted video ---------------------------------------------
+
+say 'an alert carries the chapter list of its video'"'"'s description, each timestamp a link to its moment, and a digest of two such lists arrives as two messages'
+# Three videos of a seed channel of the suite's own, each with a description listing thirty chapters a minute
+# apart, titled shortly enough that all thirty stay within a thousand characters: the first alerted about on its
+# own, the other two held for the digest. Seeded with the bot stopped, so that its first pass sees the rows. The
+# other blocks' seeds carry no description, so no other message of the suite carries a list.
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
+kubectl -n "$namespace" wait --for=delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
+telegram_control reset
+psql_in "$namespace" "
+	INSERT INTO yt_channels (channel_id, status, kind, lang, discovered_via)
+	VALUES ('UCfakeSeedChapters000000', 'seed', 'personal', 'en', 'manual');
+	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
+	SELECT video, jsonb_build_object('snippet', jsonb_build_object('channelId', 'UCfakeSeedChapters000000',
+	         'title', 'A synthetic video for the suite, ' || video,
+	         'publishedAt', to_char((now() - interval '3 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+	         'description', (SELECT string_agg(lpad(n::text, 2, '0') || ':00 A synthetic chapter ' || (n + 1), E'\n') FROM generate_series(0, 29) n))),
+	       now(), now(), 'count'
+	FROM (VALUES ('e2eChaptr01'), ('e2eChaptr02'), ('e2eChaptr03')) v(video);
+	INSERT INTO yt_raw_video_stats (video_id, observed_at, views, likes, comments)
+	SELECT video_id, date_trunc('second', now() - interval '3 hours'), 1000, 10, 1
+	FROM yt_raw_videos WHERE video_id LIKE 'e2eChaptr%';
+	INSERT INTO yt_alerts (kind, video_id, scored_at, band, value, raised_at, held_at)
+	SELECT 'views_spike', video_id, observed_at, 1, 5.0, observed_at,
+	       CASE WHEN video_id = 'e2eChaptr01' THEN NULL ELSE now() END
+	FROM yt_raw_video_stats WHERE video_id LIKE 'e2eChaptr%'" >/dev/null
+kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
+
+carries_its_list() { # <a video of the block>: one message in the English topic carries it, with its thirty chapters after its link, each timestamp a link to its moment
+	telegram_calls | jq -s -e --arg video "$1" '
+		[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003" and .fields.message_thread_id == "7301"
+			and (.fields.text | contains("https://www.youtube.com/watch?v=" + $video)))] as $carrying
+		| ($carrying | length) == 1
+		and (($carrying[0].fields.text | index("🕐 Таймкоды"))
+			> ($carrying[0].fields.text | index("https://www.youtube.com/watch?v=" + $video)))
+		and [$carrying[0].fields.text | scan("v=" + $video + "&amp;t=([0-9]+)\">([0-9:]+)</a>")]
+			== [range(0; 30) | [(60 * . | tostring), (. | tostring | if length < 2 then "0" + . else . end) + ":00"]]' >/dev/null
+}
+lists_carried() { carries_its_list e2eChaptr01 && carries_its_list e2eChaptr02 && carries_its_list e2eChaptr03; }
+until_true 120 'the chapter list of an alerted video did not reach the English topic after its video'"'"'s link' lists_carried
+# The alert on its own by one message, and the digest as two — two entries of thirty links are past one message's
+# length — each one entry with its list; and no message of the block edited, no summary of these videos being stored.
+[ "$(read_rows "SELECT string_agg(delivery::text, ',' ORDER BY video_id) FROM yt_alerts WHERE video_id LIKE 'e2eChaptr%'")" = direct,digest,digest ] ||
+	fail "the three alerts were not delivered as one message and a digest: $(read_rows "SELECT string_agg(delivery::text, ',' ORDER BY video_id) FROM yt_alerts WHERE video_id LIKE 'e2eChaptr%'")"
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | test("e2eChaptr")))] | length')" = 3 ] ||
+	fail 'the three alerts went as other than three messages'
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and ((.fields.text // "") | test("оповещение\\(й\\) \\(1/2\\)|Продолжение \\(2/2\\)")))
+	| select(([.fields.text | scan("watch\\?v=e2eChaptr0[0-9]\\n")] | length) != 1)] | length')" = 0 ] ||
+	fail 'a part of the digest carries other than one entry with its list'
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText" and ((.fields.text // "") | test("e2eChaptr")))] | length')" = 0 ] ||
+	fail 'the message of an alert about a video with chapters was edited, no summary being due'
+ok "an alert carries the chapter list of its video's description after its link, each timestamp a link to its moment, by one message and no edit — and a digest of two such lists arrives as two messages, each one entry with its list"
+
 kubectl -n "$namespace" set env deployment/itgraph-bot ALERT_QUIET_FROM_HOUR- ALERT_QUIET_TO_HOUR- \
 	YOUTUBE_ALERT_QUIET_FROM_HOUR- YOUTUBE_ALERT_QUIET_TO_HOUR- YOUTUBE_ALERT_DIGEST_HOUR- ALERT_POLL_SECONDS- >/dev/null
 telegram_control reset

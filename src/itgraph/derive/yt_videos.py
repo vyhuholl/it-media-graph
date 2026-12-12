@@ -11,9 +11,12 @@ on — which channel the video belongs to now, when it was published,
 whether its broadcast has started. The **counters** are what a reading
 records. Neither interprets anything.
 
-A third reading belongs to scoring alone: the **format** a video is scored
-in, short-form or long-form by its duration, or none for a broadcast. It is
-worked out here whenever it is asked for and never stored per video.
+Two readings belong to one reader each. They are worked out here whenever
+they are asked for and never stored per video. The **format** a video is
+scored in — short-form or long-form by its duration, or none for a
+broadcast — is scoring's. The **chapters** its description lists are the
+alert's: a message about the video carries them as links to its moments,
+read from the description at the moment the message is rendered.
 """
 
 import re
@@ -25,8 +28,10 @@ from typing import Any
 from itgraph.db.models import YtVideoFormat
 
 __all__ = [
+    "Chapter",
     "Counters",
     "VideoFacts",
+    "chapters_of",
     "counters_of",
     "duration_of",
     "facts_of",
@@ -77,6 +82,22 @@ class VideoFacts:
     def upcoming(self) -> bool:
         """A broadcast that has not started: tracked, not read."""
         return self.broadcast == UPCOMING
+
+
+@dataclass(frozen=True, slots=True)
+class Chapter:
+    """One chapter of a video, as its description lists it.
+
+    ``seconds`` is where the chapter starts. ``stamp`` is its timestamp
+    as the author wrote it — ``0:00`` or ``00:00``, the reader's cue,
+    where a link carries the seconds — and ``title`` what follows it,
+    its whitespace collapsed: empty for a line that is the timestamp
+    alone.
+    """
+
+    seconds: int
+    stamp: str
+    title: str
 
 
 def moment_of(value: Any) -> datetime | None:
@@ -185,3 +206,74 @@ def format_of(
     if seconds <= short_max_seconds:
         return YtVideoFormat.SHORT
     return YtVideoFormat.LONG
+
+
+# A timestamp as a description writes one: `M:SS`, `MM:SS` or `H:MM:SS`,
+# the seconds under sixty.
+_TIMESTAMP = r"\d{1,2}(?::[0-5]\d){1,2}"
+# A chapter's line: after its leading spaces, the timestamp — bare, or in
+# `[`…`]` or `(`…`)` — and then the rest of the line.
+_CHAPTER_LINE = re.compile(
+    rf"\s*(?:\[(?P<square>{_TIMESTAMP})\]|\((?P<round>{_TIMESTAMP})\)"
+    rf"|(?P<bare>{_TIMESTAMP}))(?P<rest>.*)"
+)
+# What stands between a timestamp and its title: whitespace, or a dash
+# with any whitespace about it.
+_CHAPTER_TITLE = re.compile(r"(?:\s*[-–—]\s*|\s+)(?P<title>.*)")
+
+
+def _chapter_line(line: str) -> Chapter | None:
+    """The chapter a line of a description lists, or ``None`` where the
+    line does not open with a timestamp — or opens with one that a title
+    follows with nothing between, which is not how a chapter is written."""
+    match = _CHAPTER_LINE.fullmatch(line)
+    if match is None:
+        return None
+    stamp = match["square"] or match["round"] or match["bare"]
+    rest = match["rest"]
+    if rest.strip():
+        after = _CHAPTER_TITLE.fullmatch(rest)
+        if after is None:
+            return None
+        title = " ".join(after["title"].split())
+    else:
+        title = ""
+    seconds = 0
+    for part in stamp.split(":"):
+        seconds = seconds * 60 + int(part)
+    return Chapter(seconds=seconds, stamp=stamp, title=title)
+
+
+def chapters_of(payload: Mapping[str, Any]) -> tuple[Chapter, ...]:
+    """The chapters a video's description lists, in its order; none where
+    it lists none.
+
+    A **chapter line** opens, after its leading spaces, with a timestamp
+    — ``M:SS``, ``MM:SS`` or ``H:MM:SS``, the seconds under sixty — bare
+    or in ``[…]`` or ``(…)``, and what follows it is the title, or a
+    dash and the title, or nothing. The list is the longest run of
+    consecutive chapter lines, of at least three; where two runs are as
+    long, the one that comes first.
+
+    Nothing is asked of a list that YouTube asks of chapters — a first
+    timestamp at ``0:00``, timestamps ascending, a chapter ten seconds
+    long — and it is carried as written, not sorted: whether YouTube
+    shows it as chapters is YouTube's, and a reader is told what the
+    author wrote. A run, and not every line opening with a timestamp: a
+    time opens lines elsewhere in a description too — a schedule's, an
+    address's — and is no chapter for it.
+    """
+    description = _section(payload, "snippet").get("description")
+    if not isinstance(description, str):
+        return ()
+    longest: list[Chapter] = []
+    run: list[Chapter] = []
+    for line in description.splitlines():
+        chapter = _chapter_line(line)
+        if chapter is None:
+            run = []
+            continue
+        run.append(chapter)
+        if len(run) > len(longest):
+            longest = run
+    return tuple(longest) if len(longest) >= 3 else ()
