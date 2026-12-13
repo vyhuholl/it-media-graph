@@ -11,6 +11,10 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -3154,6 +3158,42 @@ def deleted(run: Run) -> list[str]:
     ]
 
 
+@contextmanager
+def _fake_telegram_webhook() -> Iterator[str]:
+    """Minimal HTTP stub so routed deploy tests never call api.telegram.org."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body = json.dumps(
+                {
+                    "ok": True,
+                    "result": {"url": ""}
+                    if self.path.endswith("/getWebhookInfo")
+                    else True,
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 @pytest.mark.parametrize(
     ("route", "has", "gone"),
     [
@@ -3179,15 +3219,23 @@ def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
     has: tuple[str, ...],
     gone: tuple[str, ...],
 ) -> None:
-    run = run_role(
-        tmp_path,
-        "main",
-        rules=[
-            *whole_run_rules(version=HEAD, marks=marks_set()),
-            *([rule("api-resources", "\n".join(has) + "\n")] if has else []),
-        ],
-        extra={**route, "__itgraph_now_hour": 12},
-    )
+    with _fake_telegram_webhook() if route else nullcontext() as api_base:
+        extra: dict[str, Any] = {**route, "__itgraph_now_hour": 12}
+        if api_base is not None:
+            extra["itgraph_tg_api"] = api_base
+        run = run_role(
+            tmp_path,
+            "main",
+            rules=[
+                *whole_run_rules(version=HEAD, marks=marks_set()),
+                *(
+                    [rule("api-resources", "\n".join(has) + "\n")]
+                    if has
+                    else []
+                ),
+            ],
+            extra=extra,
+        )
 
     assert not run.failed, run.output
     of_the_route = BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS

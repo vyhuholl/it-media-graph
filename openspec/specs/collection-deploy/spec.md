@@ -1234,9 +1234,9 @@ The role's route inputs SHALL be optional, defaulting to `/itgraph` and polling,
 - **WHEN** the role runs with the route omitted
 - **THEN** `Ingress/itgraph-bot`, `Middleware/strip-prefix`, `Certificate/itgraph-bot-tls`, `Secret/itgraph-bot-tls` and `NetworkPolicy/itgraph-bot-ingress` are deleted
 
-### Requirement: Registering The Webhook Is A Run Of Its Own
+### Requirement: Registering The Webhook On Deploy And By Hand
 
-The role SHALL provide a `webhook` entry point (`tasks/webhook.yml`) that validates its inputs without logging secrets, calls Bot API `deleteWebhook` and then `setWebhook` for `https://<host><path>/webhook` with `secret_token`, `allowed_updates: ["message", "callback_query"]` and optional `drop_pending_updates`. A `main` deploy SHALL NOT call `setWebhook`; one that takes the route away SHALL call `deleteWebhook` first; one in check mode SHALL call neither.
+The role SHALL ensure the webhook during a `main` deploy when webhook routing is configured (not in check mode) after `itgraph-bot` rolls out and settles: it SHALL query Bot API `getWebhookInfo` without reporting a change, and SHALL POST `setWebhook` (without calling `deleteWebhook` and without `drop_pending_updates`) for `https://<host><path>/webhook` with `secret_token` and `allowed_updates: ["message", "callback_query"]` whenever `url` or `allowed_updates` differs or the `bot` stream changed in that deploy, scrubbing `itgraph_bot_token` and `itgraph_webhook_secret` from any failure message. A `main` deploy taking the route away SHALL still call `deleteWebhook` first; one in check mode SHALL call none of these. The role SHALL also keep the standalone `webhook` entry point (`tasks/webhook.yml`) as a manual fallback that validates inputs, calls `deleteWebhook` then `setWebhook`, and supports optional `itgraph_webhook_drop_pending` without check mode.
 
 #### Scenario: Webhook registration succeeds without leaking secrets
 
@@ -1252,19 +1252,27 @@ The role SHALL provide a `webhook` entry point (`tasks/webhook.yml`) that valida
 - **THEN** it fails saying what Telegram said, with the token and the secret cut out of it
 - **AND** `setWebhook` is not sent
 
-#### Scenario: Regular deploy does not register webhook
+#### Scenario: Deploy with a route ensures the webhook once settled
 
-- **WHEN** the role's `main` entry point runs with webhook configured
-- **THEN** no `setWebhook` request is sent to Telegram
+- **WHEN** the role's `main` entry point runs with webhook configured and applies changes to `bot`, or `getWebhookInfo` reports a missing/mismatched `url` or `allowed_updates`
+- **THEN** after `itgraph-bot` rolls out and settles it queries `getWebhookInfo` and POSTs `setWebhook` with `url = https://<host><path>/webhook`, `secret_token` and `allowed_updates = ["message", "callback_query"]`, without calling `deleteWebhook` and without `drop_pending_updates`
+- **AND** logs neither `itgraph_bot_token` nor `itgraph_webhook_secret`
+
+#### Scenario: Unchanged deploy with matching webhook makes no write
+
+- **GIVEN** webhook routing configured, no changes applied to the `bot` stream, and `getWebhookInfo` matching `https://<host><path>/webhook` and `["message", "callback_query"]`
+- **WHEN** the role's `main` entry point runs
+- **THEN** it queries `getWebhookInfo` and sends no `setWebhook`
+- **AND** reports zero changed tasks for webhook synchronization
 
 #### Scenario: A deploy that takes the route away tells Telegram first
 
 - **GIVEN** `Ingress/itgraph-bot` on the cluster
 - **WHEN** the role's `main` entry point runs with the route omitted, not in check mode
 - **THEN** `deleteWebhook` is sent before the bot's new template is applied
-- **AND** `setWebhook` is not sent
+- **AND** neither `getWebhookInfo` nor `setWebhook` is sent
 
-#### Scenario: A deploy with no route to take away calls Telegram of no webhook
+#### Scenario: A deploy with no route or in check mode calls Telegram of no webhook
 
 - **WHEN** the role's `main` entry point runs in check mode, or with the route omitted and no `Ingress/itgraph-bot` on the cluster
 - **THEN** no request about a webhook is sent to Telegram

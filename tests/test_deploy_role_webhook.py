@@ -10,7 +10,7 @@ import json
 import sys
 import threading
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import yaml
 from roleharness import ANSIBLE_DIR, INPUTS, Run, rule, run_role
-from test_deploy_role_run import whole_run_rules
+from test_deploy_role_run import HEAD, marks_set, whole_run_rules
 
 # Spelled out, as every fake secret in the suite is. The token is set A's.
 HOST = "bot.example-invalid"
@@ -77,8 +77,25 @@ class Telegram:
             return [
                 call["method"]
                 for call in self.module.calls
-                if call["method"] in ("deleteWebhook", "setWebhook")
+                if call["method"]
+                in ("getWebhookInfo", "deleteWebhook", "setWebhook")
             ]
+
+    def seed_webhook(
+        self,
+        *,
+        url: str = ADDRESS,
+        allowed_updates: Sequence[str] = ("message", "callback_query"),
+    ) -> None:
+        """Pre-populate the stand-in's active webhook state."""
+        request = urllib.request.Request(
+            f"{self.address}/control/set-webhook",
+            data=json.dumps(
+                {"url": url, "allowed_updates": list(allowed_updates)}
+            ).encode(),
+            method="POST",
+        )
+        urllib.request.urlopen(request, timeout=10).read()
 
     def refuses(self, description: str, *, method: str = "setWebhook") -> None:
         """Have the stand-in refuse the next call of the webhook's in these words."""
@@ -346,10 +363,12 @@ def test_the_registration_has_no_check_mode(
     assert telegram.asked() == []
 
 
-def test_a_deploy_routes_the_bot_in_and_never_registers_its_webhook(
+def test_a_deploy_routes_the_bot_in_and_registers_its_webhook_once_settled(
     tmp_path: Path, telegram: Telegram
 ) -> None:
-    """The registration is a run of its own, once the route answers."""
+    """A deploy with a route queries getWebhookInfo and sets setWebhook once
+    the bot has rolled out and settled, without deleting first or dropping
+    pending updates."""
     run = run_role(
         tmp_path,
         "main",
@@ -357,6 +376,7 @@ def test_a_deploy_routes_the_bot_in_and_never_registers_its_webhook(
         extra={
             **telegram.route,
             "itgraph_cluster_issuer": "letsencrypt",
+            "itgraph_webhook_drop_pending": True,
             "__itgraph_now_hour": 12,
         },
     )
@@ -371,7 +391,153 @@ def test_a_deploy_routes_the_bot_in_and_never_registers_its_webhook(
     assert {"Ingress", "Middleware", "Certificate"} <= {
         document["kind"] for document in applied
     }
+    assert telegram.asked() == ["getWebhookInfo", "setWebhook"]
+    assert telegram.registered() == [
+        {
+            "url": ADDRESS,
+            "secret_token": SECRET,
+            "allowed_updates": ["message", "callback_query"],
+        }
+    ]
+    assert (
+        run.output.index("Apply the bot")
+        < run.output.index("Assert none of them restarted")
+        < run.output.index("Read the bot's webhook from Telegram")
+        < run.output.index("Register the bot's webhook with Telegram")
+    )
+    shown_neither(run)
+
+
+def test_an_unchanged_deploy_checks_the_webhook_and_makes_no_write(
+    tmp_path: Path, telegram: Telegram
+) -> None:
+    """When manifests are unchanged and Telegram already matches, getWebhookInfo
+    is read-only and no setWebhook runs."""
+    telegram.seed_webhook()
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=whole_run_rules(version=HEAD, marks=marks_set()),
+        extra={
+            **telegram.route,
+            "itgraph_cluster_issuer": "letsencrypt",
+            "__itgraph_now_hour": 12,
+        },
+    )
+
+    assert not run.failed, run.output
+    assert run.called("apply") == []
+    assert run.called("scale") == []
+    assert run.called("patch") == []
+    assert "restarted: none" in run.output
+    assert telegram.asked() == ["getWebhookInfo"]
+    assert telegram.registered() == []
+    read_section = run.output.split(
+        "TASK [itgraph : Read the bot's webhook from Telegram]"
+    )[1].split("TASK [itgraph : Register the bot's webhook with Telegram]")[0]
+    assert "ok: [localhost]" in read_section
+    assert "changed: [localhost]" not in read_section
+    register_section = run.output.split(
+        "TASK [itgraph : Register the bot's webhook with Telegram]"
+    )[1].split("TASK [itgraph : Report]")[0]
+    assert "skipping: [localhost]" in register_section
+    shown_neither(run)
+
+
+@pytest.mark.parametrize(
+    ("bot_diff_rc", "seed"),
+    [
+        # Telegram holds no webhook (or wrong URL/updates) while manifests stayed unchanged.
+        (0, {"url": "", "allowed_updates": ()}),
+        (0, {"url": "https://other.example-invalid/itgraph/webhook"}),
+        (0, {"allowed_updates": ("message",)}),
+        # `bot` stream changed (e.g. rotated secret): setWebhook runs even if URL matches.
+        (
+            1,
+            {"url": ADDRESS, "allowed_updates": ("message", "callback_query")},
+        ),
+    ],
+    ids=["missing", "wrong-url", "wrong-updates", "bot-changed"],
+)
+def test_a_deploy_sets_the_webhook_when_registration_differs_or_bot_changed(
+    tmp_path: Path,
+    telegram: Telegram,
+    bot_diff_rc: int,
+    seed: dict[str, Any],
+) -> None:
+    telegram.seed_webhook(**seed)
+    rules = [
+        *([rule("^diff ", rc=1)] if bot_diff_rc else []),
+        *whole_run_rules(
+            version="a89cb273f885" if bot_diff_rc else HEAD,
+            marks=marks_set() if not bot_diff_rc else "",
+        ),
+    ]
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=rules,
+        extra={
+            **telegram.route,
+            "itgraph_cluster_issuer": "letsencrypt",
+            "__itgraph_now_hour": 12,
+        },
+    )
+
+    assert not run.failed, run.output
+    assert telegram.asked() == ["getWebhookInfo", "setWebhook"]
+    assert len(telegram.registered()) == 1
+    shown_neither(run)
+
+
+def test_a_check_with_a_route_asks_nothing_of_telegram(
+    tmp_path: Path, telegram: Telegram
+) -> None:
+    """Check mode with webhook configured never calls getWebhookInfo or setWebhook."""
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[
+            rule("^diff ", rc=1),
+            rule("get namespace itgraph", "namespace/itgraph"),
+        ],
+        extra={
+            **telegram.route,
+            "itgraph_cluster_issuer": "letsencrypt",
+        },
+        arguments=("--check",),
+    )
+
+    assert not run.failed, run.output
+    assert "A run with the bot's route reads Telegram's webhook" in run.output
     assert telegram.asked() == []
+    assert run.changing() == []
+    shown_neither(run)
+
+
+def test_a_deploy_scrubs_secrets_if_telegram_refuses_auto_set_webhook(
+    tmp_path: Path, telegram: Telegram
+) -> None:
+    telegram.refuses(
+        f"Bad Request: {SECRET} bad cert {TOKEN}", method="setWebhook"
+    )
+
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[rule("^diff ", rc=1), *whole_run_rules(version="a89cb273f885")],
+        extra={
+            **telegram.route,
+            "itgraph_cluster_issuer": "letsencrypt",
+            "__itgraph_now_hour": 12,
+        },
+    )
+
+    assert run.failed
+    assert "Telegram did not take the webhook: HTTP 400: Bad Request" in (
+        run.output
+    )
+    assert telegram.asked() == ["getWebhookInfo", "setWebhook"]
     shown_neither(run)
 
 

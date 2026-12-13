@@ -20,6 +20,14 @@
       is served nothing while a webhook stands.
   when: __itgraph_route_goes | bool
 
+- name: Say that a run would ensure the webhook
+  ansible.builtin.debug:
+    msg: >-
+      A run with the bot's route reads Telegram's webhook once the bot has settled, and
+      sets https://{{ itgraph_public_host }}{{ itgraph_public_path }}/webhook if its
+      route, bot, or Telegram's registration changed.
+  when: __itgraph_has_webhook | bool
+
 - name: Compare each stream
   ansible.builtin.include_tasks: apply.yml
   vars:

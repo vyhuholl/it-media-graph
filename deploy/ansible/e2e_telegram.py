@@ -12,9 +12,10 @@ What it answers, and what the suite steers through `/control/…`:
   refuses a deleted one, until `/control/reset`;
 * updates the suite queues through `/control/enqueue` are handed out by the next
   `getUpdates`, once each;
-* `deleteWebhook` and `setWebhook` — asked by the role, over JSON where the bot
-  asks over a form — are answered as done, or one of them is refused with the
-  words given to `/control/refuse-webhook`, until `/control/reset`.
+* `getWebhookInfo`, `deleteWebhook` and `setWebhook` — asked by the role, over
+  JSON where the bot asks over a form — are answered against the webhook state
+  held here, or refused with the words given to `/control/refuse-webhook`,
+  until `/control/reset`.
 
 Started as a script it listens on 8081. A test loads it as a module and serves
 its handler on an address of its own.
@@ -24,6 +25,7 @@ import http.server
 import json
 import threading
 import time
+from typing import TypedDict
 from urllib.parse import parse_qs
 
 PORT = 8081
@@ -34,6 +36,15 @@ updates = []
 refused = set()
 # The method of the webhook refused next, and the words it is refused in.
 webhook_refusal = None
+
+
+class WebhookState(TypedDict):
+    url: str
+    allowed_updates: list[str]
+
+
+# What the stand-in holds as registered for the bot's webhook right now.
+webhook_state: WebhookState = {"url": "", "allowed_updates": []}
 numbers = {"message": 0, "update": 0}
 
 GIFTS = {
@@ -70,10 +81,18 @@ def control(handler, action, raw):
                 asked.get("method", "setWebhook"),
                 asked["description"],
             )
+        elif action == "set-webhook":
+            asked = json.loads(raw)
+            webhook_state["url"] = str(asked.get("url", ""))
+            webhook_state["allowed_updates"] = [
+                str(item) for item in (asked.get("allowed_updates") or [])
+            ]
         elif action == "reset":
             calls.clear()
             refused.clear()
             webhook_refusal = None
+            webhook_state["url"] = ""
+            webhook_state["allowed_updates"] = []
     return answer(handler, {"ok": True})
 
 
@@ -176,12 +195,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     },
                 },
             )
+        if method == "getWebhookInfo":
+            with lock:
+                result: dict[str, object] = {
+                    "url": webhook_state["url"],
+                    "has_custom_certificate": False,
+                    "pending_update_count": 0,
+                }
+                if webhook_state["allowed_updates"]:
+                    result["allowed_updates"] = list(
+                        webhook_state["allowed_updates"]
+                    )
+            return answer(self, {"ok": True, "result": result})
         if method == "setWebhook":
+            with lock:
+                webhook_state["url"] = str(fields.get("url", ""))
+                webhook_state["allowed_updates"] = [
+                    str(item) for item in (fields.get("allowed_updates") or [])
+                ]
             return answer(
                 self,
                 {"ok": True, "result": True, "description": "Webhook was set"},
             )
         if method == "deleteWebhook":
+            with lock:
+                webhook_state["url"] = ""
+                webhook_state["allowed_updates"] = []
             return answer(
                 self,
                 {

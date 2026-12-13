@@ -1,8 +1,8 @@
 ---
-# Registers the bot's webhook with Telegram: the address its updates are posted
-# to, and the token each of them is named by. A run of its own, after a deploy has
-# routed the bot in and its probes answer — and never part of one, since Telegram
-# must not be sent to an address nothing answers on yet.
+# Registers the bot's webhook with Telegram by hand: the address its updates are
+# posted to, and the token each of them is named by. A fallback for manual
+# re-registration or dropping pending updates; a deploy ensures the webhook on its
+# own once the bot has settled.
 #
 # What stands comes off first, and then the webhook is put on: one Telegram then
 # refuses leaves none behind, for an address or a token that is no longer the

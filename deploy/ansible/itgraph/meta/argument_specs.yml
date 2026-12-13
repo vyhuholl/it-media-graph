@@ -262,9 +262,10 @@ argument_specs:
         type: int
         description: Seconds the bot has to come up.
   webhook:
-    short_description: Register the bot's webhook with Telegram.
+    short_description: Register the bot's webhook with Telegram by hand.
     description:
-      - A run of its own, after a deploy has routed the bot in. A deploy never registers it.
+      - Manual fallback after or outside a deploy, or to drop pending updates on first setup.
+      - A regular deploy checks `getWebhookInfo` and sets the webhook on its own once settled.
       - Takes the webhook off first, whatever it is registered as, and then puts it on.
       - Sends the bot's token and the webhook's secret to the Bot API, and shows neither.
       - "Has no check mode: it is two calls, and nothing to read first."

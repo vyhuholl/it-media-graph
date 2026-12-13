@@ -336,6 +336,48 @@
       changed_when: "'not labeled' not in __itgraph_labelled.stdout"
       failed_when: __itgraph_labelled.rc != 0 or 'Warning' in __itgraph_labelled.stderr
 
+    # Once the bot is settled and labelled: check Telegram's current webhook first so
+    # an unchanged re-run makes no write, and set it directly (without deleteWebhook
+    # or drop_pending_updates) when the address, allowed_updates, or bot stream changed.
+    - name: Read the bot's webhook from Telegram
+      ansible.builtin.include_tasks: webhook_call.yml
+      vars:
+        __itgraph_webhook_call: getWebhookInfo
+        __itgraph_webhook_not: answer what webhook is set
+        __itgraph_webhook_hint: >-
+          The bot is deployed and settled; run the deploy again (or tasks_from=webhook)
+          once Telegram answers.
+      when: __itgraph_has_webhook | bool
+
+    - name: Keep whether the bot's webhook needs setting
+      ansible.builtin.set_fact:
+        __itgraph_webhook_needs_set: >-
+          {{ ('bot' in (__itgraph_changed | default([])))
+             or ((__itgraph_webhook_info.url | default('')) != __itgraph_webhook_url)
+             or ((__itgraph_webhook_info.allowed_updates | default([]) | sort)
+                 != ['callback_query', 'message']) }}
+      vars:
+        __itgraph_webhook_info: "{{ (__itgraph_webhook_reply.json | default({})).result | default({}) }}"
+        __itgraph_webhook_url: "https://{{ itgraph_public_host }}{{ itgraph_public_path }}/webhook"
+      when: __itgraph_has_webhook | bool
+
+    - name: Register the bot's webhook with Telegram
+      ansible.builtin.include_tasks: webhook_call.yml
+      vars:
+        __itgraph_webhook_call: setWebhook
+        __itgraph_webhook_not: take the webhook
+        __itgraph_webhook_body:
+          url: "https://{{ itgraph_public_host }}{{ itgraph_public_path }}/webhook"
+          secret_token: "{{ itgraph_webhook_secret }}"
+          allowed_updates: ['message', 'callback_query']
+        __itgraph_webhook_hint: >-
+          The bot is deployed and settled; if TLS is still being issued or Telegram
+          rejected https://{{ itgraph_public_host }}{{ itgraph_public_path }}/webhook,
+          run the deploy again (or tasks_from=webhook) once it answers.
+      when:
+        - __itgraph_has_webhook | bool
+        - __itgraph_webhook_needs_set | bool
+
     - name: Report
       ansible.builtin.debug:
         msg: >-

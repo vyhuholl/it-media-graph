@@ -1,9 +1,10 @@
 ---
 # One call of the Bot API about the bot's webhook, asked by the role in two places:
-# by the registration (tasks/webhook.yml), which takes the webhook off and puts it
-# on again; and by a deploy that takes the route away (tasks/deploy.yml), which
-# takes it off before the bot is started on polling. It is given the method, for
-# `setWebhook` its body, and the words it fails with.
+# by the manual fallback registration (tasks/webhook.yml), which takes the webhook
+# off and puts it on again; and by a deploy (tasks/deploy.yml), which takes it off
+# before putting the bot back on polling, or checks and sets it once the bot has
+# settled when a route is configured. It is given the method, for `setWebhook` its
+# body, and the words it fails with.
 #
 # The token is in the address of the request, and for a registration the secret in
 # its body: the result is not shown. `failed_when` is off because the answer is
@@ -22,7 +23,9 @@
          | regex_replace('/+$', '') }}
   register: __itgraph_webhook_reply
   failed_when: false
-  changed_when: __itgraph_webhook_reply.status | default(-1) | int == 200
+  changed_when: >-
+    __itgraph_webhook_call != 'getWebhookInfo'
+    and __itgraph_webhook_reply.status | default(-1) | int == 200
   no_log: true
 
 # Kept to what a failure may repeat: the status, and Telegram's description —
