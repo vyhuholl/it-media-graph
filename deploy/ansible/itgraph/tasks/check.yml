@@ -7,6 +7,19 @@
     msg: The namespace {{ itgraph_namespace }} does not exist yet; a run would create it and everything in it, which a check cannot compare.
   when: __itgraph_namespace_found.stdout | length == 0
 
+- name: Look for the bot's route
+  ansible.builtin.include_tasks: bot_route.yml
+
+# Said on its own: it is a request a run would make of the Bot API, which no
+# diff of the cluster's objects shows.
+- name: Say that a run would tell Telegram the route is gone
+  ansible.builtin.debug:
+    msg: >-
+      The bot's route is on the cluster and the inputs give none: a run would take it
+      away, telling Telegram first, since the bot would then be back on polling and
+      is served nothing while a webhook stands.
+  when: __itgraph_route_goes | bool
+
 - name: Compare each stream
   ansible.builtin.include_tasks: apply.yml
   vars:

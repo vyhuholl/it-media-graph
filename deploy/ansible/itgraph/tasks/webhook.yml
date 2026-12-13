@@ -1,0 +1,61 @@
+---
+# Registers the bot's webhook with Telegram: the address its updates are posted
+# to, and the token each of them is named by. A run of its own, after a deploy has
+# routed the bot in and its probes answer — and never part of one, since Telegram
+# must not be sent to an address nothing answers on yet.
+#
+# What stands comes off first, and then the webhook is put on: one Telegram then
+# refuses leaves none behind, for an address or a token that is no longer the
+# bot's. The token and the secret go to the Bot API and nowhere else: not into a
+# log, and not into the words of a failure.
+
+- name: Assert a registration belongs here
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - itgraph_public_host | length > 0
+      - itgraph_webhook_secret | length > 0
+      - itgraph_bot_token | length > 0
+    fail_msg: >-
+      {% if ansible_check_mode %}The registration has no check mode: it is two calls,
+      and nothing to read first.{% else %}Registering the webhook needs
+      itgraph_public_host, itgraph_webhook_secret and itgraph_bot_token, and one of
+      them is empty: the address the updates are posted to, the token each is named
+      by, and the bot's own.{% endif %}
+    quiet: true
+  no_log: true
+
+- name: Check the forms of the bot's public route
+  ansible.builtin.import_tasks: webhook_inputs.yml
+
+- name: Take the webhook off
+  ansible.builtin.include_tasks: webhook_call.yml
+  vars:
+    __itgraph_webhook_call: deleteWebhook
+    __itgraph_webhook_not: let the webhook go
+    __itgraph_webhook_hint: >-
+      Nothing is put in its place until it does: run this again once Telegram answers.
+
+- name: Register the webhook with Telegram
+  ansible.builtin.include_tasks: webhook_call.yml
+  vars:
+    __itgraph_webhook_call: setWebhook
+    __itgraph_webhook_not: take the webhook
+    __itgraph_webhook_body: >-
+      {{ {'url': 'https://' ~ itgraph_public_host ~ itgraph_public_path ~ '/webhook',
+          'secret_token': itgraph_webhook_secret,
+          'allowed_updates': ['message', 'callback_query']}
+         | combine({'drop_pending_updates': true} if itgraph_webhook_drop_pending | bool else {}) }}
+    __itgraph_webhook_hint: >-
+      The address it is given is
+      https://{{ itgraph_public_host }}{{ itgraph_public_path }}/webhook, and the bot
+      has to be deployed there, listening on 8080 and routed in, before its webhook
+      is registered.
+
+- name: Say where the bot's updates are posted now
+  ansible.builtin.debug:
+    msg: >-
+      {{ (["Telegram posts the bot's updates to https://"
+           ~ itgraph_public_host ~ itgraph_public_path ~ '/webhook.']
+          + (['The updates Telegram was holding for the bot are dropped.']
+             if itgraph_webhook_drop_pending | bool else [])) | join(' ') }}

@@ -46,7 +46,7 @@ argument_specs:
       itgraph_tg_collection:
         type: bool
         required: true
-        description: Whether this environment runs the collector. No default on purpose.
+        description: Whether this environment runs the collector. No default on purpose; a public route for the bot is refused where it does not.
       itgraph_tg_api_id:
         type: int
         required: true
@@ -191,6 +191,40 @@ argument_specs:
       itgraph_tg_api:
         type: str
         description: The Bot API's address; empty for Telegram's own. The end-to-end suite gives a stub.
+      itgraph_public_host:
+        type: str
+        description: >-
+          The host the bot's webhook and health check are served on, over TLS; a bare name, with no scheme and
+          no path. Empty, the default: nothing is routed in, and the bot takes updates by polling. Given only
+          where itgraph_tg_collection is true, and with itgraph_cluster_issuer.
+      itgraph_public_path:
+        type: str
+        description: >-
+          The path the two are served under; a leading slash and one segment. Its /webhook and /healthz alone
+          are routed.
+      itgraph_webhook_secret:
+        type: str
+        no_log: true
+        description: >-
+          The token Telegram names every update with, and the bot insists on; 1 to 256 letters, digits, `_`
+          and `-`. Given with itgraph_public_host, or both empty.
+      itgraph_cluster_issuer:
+        type: str
+        description: The ClusterIssuer the route's certificate is asked of; given wherever a route is.
+      itgraph_ingress_class:
+        type: str
+        description: The class of the Ingress that routes the bot's two paths in.
+      itgraph_ingress_namespace:
+        type: str
+        description: The namespace of the ingress controller's pods, alone admitted to the bot's HTTP port.
+      itgraph_ingress_labels:
+        type: dict
+        description: The labels of the ingress controller's pods.
+      itgraph_webhook_drop_pending:
+        type: bool
+        description: >-
+          Whether the webhook entry point drops the updates Telegram is holding for the bot; for a first
+          registration, where they were never read.
       itgraph_rollout_timeout:
         type: int
         description: Seconds a workload has to come up.
@@ -227,3 +261,38 @@ argument_specs:
       itgraph_rollout_timeout:
         type: int
         description: Seconds the bot has to come up.
+  webhook:
+    short_description: Register the bot's webhook with Telegram.
+    description:
+      - A run of its own, after a deploy has routed the bot in. A deploy never registers it.
+      - Takes the webhook off first, whatever it is registered as, and then puts it on.
+      - Sends the bot's token and the webhook's secret to the Bot API, and shows neither.
+      - "Has no check mode: it is two calls, and nothing to read first."
+    options:
+      itgraph_tg_collection:
+        type: bool
+        required: true
+        description: Whether this environment runs the collector. No default on purpose; a webhook is registered nowhere that does not.
+      itgraph_public_host:
+        type: str
+        required: true
+        description: The host the bot's webhook is served on; a bare name, as a deploy was given it.
+      itgraph_public_path:
+        type: str
+        description: The path it is served under, as a deploy was given it.
+      itgraph_webhook_secret:
+        type: str
+        required: true
+        no_log: true
+        description: The token Telegram is to name every update with.
+      itgraph_bot_token:
+        type: str
+        required: true
+        no_log: true
+        description: The alert bot's token.
+      itgraph_webhook_drop_pending:
+        type: bool
+        description: Whether the updates Telegram is holding for the bot are dropped.
+      itgraph_tg_api:
+        type: str
+        description: The Bot API's address; empty for Telegram's own. The end-to-end suite gives a stub.

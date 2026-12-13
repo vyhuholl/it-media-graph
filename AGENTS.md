@@ -23,9 +23,11 @@ uv run itgraph --help    # CLI entrypoint (typer)
 ```
 
 ## Naming rules
-**Platform naming treats every platform as a peer; none is the unprefixed default.** CLI commands and database tables (along with views, platform-only enum types and anything restricted to single platform) follow these rules:
-- **Platform-agnostic (not belonging to one platform): no prefix.** E.g. the `bot` command and the `bot_daily_summaries` table.
-- **Single-platform only: `tg` prefix for Telegram, `yt` prefix for YouTube.** Tables use `tg_` / `yt_` (e.g. `tg_channels`, `yt_channels`); CLI commands live under the corresponding subcommand group (`itgraph tg ...`, `itgraph yt ...`).
+**Platform naming treats every channel platform as a peer; none is the unprefixed default.** Here "platform" means one of the channel platforms in our database (Telegram, YouTube, later Threads / Instagram) — not the platform the alert bot itself runs on. There is only one bot, so its own components, credentials, and delivery/webhook settings take no `tg` prefix even though it uses Telegram (e.g. `itgraph bot`, `bot_daily_summaries`, `itgraph_bot_token`, `itgraph_public_host`, `itgraph_webhook_secret`).
+
+CLI commands, database objects (tables, views, platform-only enum types), Python modules, test files, CronJobs, and Ansible role variables follow these rules:
+- **Not tied to one channel platform (cross-platform, shared infrastructure, or the bot itself): no prefix.** E.g. `affiliation_offers`, `itgraph backup`, `itgraph_alert_chat_id`.
+- **Single channel platform only: `tg` prefix for Telegram, `yt` prefix for YouTube.** Tables use `tg_` / `yt_` (e.g. `tg_channels`, `yt_channels`), role variables use `itgraph_tg_*` / `itgraph_yt_*`, and CLI commands live under the corresponding subcommand group (`itgraph tg ...`, `itgraph yt ...`). Per-channel-platform items in or around the bot still take the prefix (`itgraph_tg_alert_topic` beside `itgraph_yt_alert_topic_en`, `bot/tg_review.py`, `tg_alerts`).
 - **Multi-platform CLI commands (callable for a single platform or for all): no prefix, with `--source <tg|yt|all>` (default `all`).** E.g. the `search` command.
 
 ## Architecture invariants
@@ -74,6 +76,7 @@ uv run itgraph --help    # CLI entrypoint (typer)
 - the Telegram **bot token**. Unlike the api hash it plausibly ends up on a machine you do not own, which is why the bot also gets its own database role: the role is what bounds the damage when the token leaks, and a token in a migration or a fixture defeats both
 - the **proxy password** (`PROXY_PASSWORD`), on the same footing as the api hash. It buys someone else a shared exit billed to the operator, and — worse — an address the collector's traffic is known to come from
 - **production's inventory or vault**, or any value from them. They live on the controller alone, and this repository is public: no host, address, token or chat id belongs in it, in code, docs, OpenSpec artifacts or commit messages. Inputs under `deploy/ansible/inputs/` are synthetic and spelled so
+- **the infrastructure repository's name, its local path, or the names of any other projects or bots sharing the server** — this repository is public; refer to them neutrally (e.g. *the infrastructure repository*, *other bots*, *other services*) across code, docs, OpenSpec artifacts and commit messages
 - the **YouTube API key** (`YOUTUBE_API_KEY`), on the same footing as the api hash. Whoever holds it spends the project's daily quota
 - the **B2 application key** (`b2_application_key`), on the same footing as the api hash. Whoever holds it fills the off-site store the account pays for; the account's caps are $0 precisely so that this fails loudly instead of billing quietly
 - the **age identity** that decrypts the off-site copies. It pairs with the public recipient the role is given as `itgraph_backup_age_recipient`; on the collection host it would undo the point of encrypting before upload (the host cannot read its own copies), and anywhere else it turns every off-site copy into plaintext for whoever finds it. It lives in the password manager only

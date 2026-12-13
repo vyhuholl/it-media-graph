@@ -1,0 +1,56 @@
+---
+# One call of the Bot API about the bot's webhook, asked by the role in two places:
+# by the registration (tasks/webhook.yml), which takes the webhook off and puts it
+# on again; and by a deploy that takes the route away (tasks/deploy.yml), which
+# takes it off before the bot is started on polling. It is given the method, for
+# `setWebhook` its body, and the words it fails with.
+#
+# The token is in the address of the request, and for a registration the secret in
+# its body: the result is not shown. `failed_when` is off because the answer is
+# judged by the task after, in words of its own.
+
+- name: Ask the Bot API about the webhook
+  ansible.builtin.uri:
+    url: "{{ __itgraph_bot_api }}/bot{{ itgraph_bot_token }}/{{ __itgraph_webhook_call }}"
+    method: POST
+    body_format: json
+    body: "{{ __itgraph_webhook_body | default({}) }}"
+  vars:
+    # Telegram's own, or the stand-in of a suite; a trailing slash would double.
+    __itgraph_bot_api: >-
+      {{ (itgraph_tg_api | default('https://api.telegram.org', true) or 'https://api.telegram.org')
+         | regex_replace('/+$', '') }}
+  register: __itgraph_webhook_reply
+  failed_when: false
+  changed_when: __itgraph_webhook_reply.status | default(-1) | int == 200
+  no_log: true
+
+# Kept to what a failure may repeat: the status, and Telegram's description —
+# with the token and the secret cut out of it, should either ever come back in
+# one. Never the module's own message: it can name the address of the request.
+- name: Keep what Telegram said of it
+  ansible.builtin.set_fact:
+    __itgraph_webhook_said: >-
+      {{ ('HTTP ' ~ __itgraph_webhook_reply.status ~ ': ' ~ __itgraph_webhook_scrubbed)
+         if __itgraph_webhook_reply.status | default(-1) | int > 0
+         else 'it did not answer' }}
+  vars:
+    __itgraph_webhook_description: "{{ (__itgraph_webhook_reply.json | default({})).description | default('') }}"
+    # Each cut out only where there is one: an empty value would be found in every gap.
+    __itgraph_webhook_without_secret: >-
+      {{ __itgraph_webhook_description | replace(itgraph_webhook_secret, '…')
+         if itgraph_webhook_secret | length > 0 else __itgraph_webhook_description }}
+    __itgraph_webhook_scrubbed: >-
+      {{ __itgraph_webhook_without_secret | replace(itgraph_bot_token, '…')
+         if itgraph_bot_token | length > 0 else __itgraph_webhook_without_secret }}
+  no_log: true
+
+- name: Stop here
+  ansible.builtin.assert:
+    that:
+      - __itgraph_webhook_reply.status | default(-1) | int == 200
+      - (__itgraph_webhook_reply.json | default({})).ok | default(false) | bool
+    fail_msg: >-
+      Telegram did not {{ __itgraph_webhook_not }}: {{ __itgraph_webhook_said }}.
+      {{ __itgraph_webhook_hint }}
+    quiet: true

@@ -1153,3 +1153,64 @@ def test_a_summaries_extra_body_that_names_the_request_is_refused(
         ValidationError, match="youtube_summaries_request_extra"
     ):
         build()
+
+
+# Spelled out, as the api hash above is: not shaped like a token anyone
+# generated.
+WEBHOOK_SECRET = "test-webhook-token-for-the-suite"
+
+
+def test_a_webhook_secret_is_optional(env: pytest.MonkeyPatch) -> None:
+    """Unset, the bot polls: what a machine with no public address does."""
+    assert build().telegram_webhook_secret is None
+
+
+def test_an_empty_webhook_secret_is_no_secret(env: pytest.MonkeyPatch) -> None:
+    """The line `.env.example` and the deploy template leave blank."""
+    env.setenv("TELEGRAM_WEBHOOK_SECRET", "")
+    assert build().telegram_webhook_secret is None
+
+
+def test_a_webhook_secret_is_read_and_not_printed(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("TELEGRAM_WEBHOOK_SECRET", WEBHOOK_SECRET)
+    settings = build()
+    assert WEBHOOK_SECRET not in repr(settings)
+    assert settings.telegram_webhook_secret is not None
+    assert (
+        settings.telegram_webhook_secret.get_secret_value() == WEBHOOK_SECRET
+    )
+
+
+@pytest.mark.parametrize("token", ["_", "z" * 256])
+def test_the_shortest_and_the_longest_token_are_taken(
+    env: pytest.MonkeyPatch, token: str
+) -> None:
+    """Both ends of Telegram's own bound for a webhook's token."""
+    env.setenv("TELEGRAM_WEBHOOK_SECRET", token)
+    assert build().telegram_webhook_secret is not None
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        ("a token with a blank in it"),
+        ("tokén"),
+        # A `$` on its own would let a trailing newline through.
+        ("token\n"),
+        ("z" * 257),
+    ],
+)
+def test_a_token_telegram_would_refuse_is_refused(
+    env: pytest.MonkeyPatch, token: str
+) -> None:
+    """At load, by the setting's name — and never by the token itself."""
+    env.setenv("TELEGRAM_WEBHOOK_SECRET", token)
+
+    with pytest.raises(ValidationError) as caught:
+        build()
+
+    said = str(caught.value)
+    assert "telegram_webhook_secret" in said
+    assert token not in said

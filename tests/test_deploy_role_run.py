@@ -33,9 +33,17 @@ OLD = "a89cb273f885"
 HISTORY = (
     f"<base> -> {OLD}, the past\n{OLD} -> {HEAD} (head), the metrics role\n"
 )
+# The bot's public route, spelled out as every fake input is.
+HOST = "bot.example-invalid"
+WEBHOOK_SECRET = "test-webhook-secret-for-the-run"
+PUBLIC_ROUTE = {
+    "itgraph_public_host": HOST,
+    "itgraph_webhook_secret": WEBHOOK_SECRET,
+}
 SECRETS = (
     "itgraph_tg_api_hash",
     "itgraph_bot_token",
+    "itgraph_webhook_secret",
     "itgraph_postgres_password",
     "itgraph_bot_postgres_password",
     "itgraph_metrics_postgres_password",
@@ -143,6 +151,40 @@ def proxied_answers(
             {"itgraph_yt_channel_links_limit": 0},
             "itgraph_yt_channel_links_limit",
         ),
+        # The bot's public route and the token Telegram names its updates by:
+        # one without the other, and neither outside its form.
+        (
+            {"itgraph_public_host": HOST},
+            "itgraph_public_host and itgraph_webhook_secret go together",
+        ),
+        (
+            {"itgraph_webhook_secret": WEBHOOK_SECRET},
+            "itgraph_public_host and itgraph_webhook_secret go together",
+        ),
+        (
+            {"itgraph_public_path": "itgraph"},
+            "itgraph_public_path must be",
+        ),
+        (
+            {"itgraph_public_path": "/itgraph/nested"},
+            "itgraph_public_path must be",
+        ),
+        (
+            PUBLIC_ROUTE
+            | {"itgraph_webhook_secret": "has a blank in it and is long"},
+            "itgraph_webhook_secret must be",
+        ),
+        (
+            PUBLIC_ROUTE | {"itgraph_public_host": f"https://{HOST}/itgraph"},
+            "itgraph_public_host must be a bare host name",
+        ),
+        (
+            PUBLIC_ROUTE | {"itgraph_ingress_labels": {}},
+            "itgraph_ingress_labels",
+        ),
+        # A route carries its certificate: with no issuer the Ingress would
+        # name a Secret that nothing makes.
+        (PUBLIC_ROUTE, "itgraph_cluster_issuer"),
     ],
 )
 def test_a_bad_input_is_refused_before_anything_is_called(
@@ -153,6 +195,22 @@ def test_a_bad_input_is_refused_before_anything_is_called(
     assert run.failed
     assert names in run.output
     assert run.calls == []
+    assert "has a blank in it and is long" not in run.output
+
+
+def test_a_route_is_refused_where_nothing_is_collected(tmp_path: Path) -> None:
+    """Set B does not collect, and so has no public route to give."""
+    run = run_role(
+        tmp_path,
+        "main",
+        inputs="b",
+        extra=PUBLIC_ROUTE | {"itgraph_cluster_issuer": "letsencrypt"},
+    )
+
+    assert run.failed
+    assert "itgraph_tg_collection is false" in run.output
+    assert run.calls == []
+    assert WEBHOOK_SECRET not in run.output
 
 
 def test_a_real_outbound_is_refused_where_collection_is_off(
@@ -3065,3 +3123,78 @@ def test_trials_with_both_waits_to_spare_are_run(tmp_path: Path) -> None:
     assert not run.failed, run.output
     assert [c for c in run.joined() if "INSERT INTO tg_alerts" in c]
     assert [c for c in run.joined() if "INSERT INTO yt_raw_videos" in c]
+
+
+# --- the bot's public route, taken away ----------------------------------------
+
+# What a route renders, as `kind name`. The first three are of kinds every
+# cluster has. The rest are of kinds not every cluster does — the end-to-end
+# cluster has neither — and a delete naming a kind the server lacks fails: they
+# go only where the cluster says it has the kind.
+BUILT_IN_OF_THE_ROUTE = (
+    "ingress itgraph-bot",
+    "networkpolicy itgraph-bot-ingress",
+    "networkpolicy itgraph-acme-solver",
+)
+OF_OTHER_KINDS = (
+    "middleware strip-prefix",
+    "certificate itgraph-bot-tls",
+    "secret itgraph-bot-tls",
+)
+TRAEFIK = "middlewares.traefik.io"
+CERT_MANAGER = "certificates.cert-manager.io"
+
+
+def deleted(run: Run) -> list[str]:
+    """Each delete a run made, as `kind name`."""
+    return [
+        " ".join(call["args"][call["args"].index("delete") + 1 :][:2])
+        for call in run.calls
+        if "delete" in call["args"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("route", "has", "gone"),
+    [
+        # No route, on a cluster with neither kind: what a test environment and
+        # the end-to-end cluster are given, and what such a cluster can delete.
+        ({}, (), BUILT_IN_OF_THE_ROUTE),
+        # No route, on a cluster with both kinds: nothing of it is left behind.
+        ({}, (TRAEFIK, CERT_MANAGER), BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS),
+        # No route, with Traefik's kind alone: what that kind holds, and no more.
+        ({}, (TRAEFIK,), BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS[:1]),
+        # A route: nothing of it is deleted.
+        (
+            PUBLIC_ROUTE | {"itgraph_cluster_issuer": "letsencrypt"},
+            (TRAEFIK, CERT_MANAGER),
+            (),
+        ),
+    ],
+    ids=["none", "both-kinds", "traefik-alone", "routed"],
+)
+def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
+    tmp_path: Path,
+    route: dict[str, Any],
+    has: tuple[str, ...],
+    gone: tuple[str, ...],
+) -> None:
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[
+            *whole_run_rules(version=HEAD, marks=marks_set()),
+            *([rule("api-resources", "\n".join(has) + "\n")] if has else []),
+        ],
+        extra={**route, "__itgraph_now_hour": 12},
+    )
+
+    assert not run.failed, run.output
+    of_the_route = BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS
+    assert [call for call in deleted(run) if call in of_the_route] == list(
+        gone
+    )
+    assert WEBHOOK_SECRET not in run.output
+    assert not [
+        call for call in run.calls if WEBHOOK_SECRET in " ".join(call["args"])
+    ]

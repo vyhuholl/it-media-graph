@@ -108,6 +108,50 @@
       itgraph_yt_alert_topic_ru go together: the one chat and its three topics, all four.
     quiet: true
 
+# The bot's public route and the token Telegram names its updates by: one without
+# the other is a mistake in an inventory. A route with no token would take
+# updates from anyone, and a token with no route leaves the bot polling for
+# nothing. This one reads the token, and is named by its rule for that reason.
+- name: Assert the public host and the webhook secret are given together
+  ansible.builtin.assert:
+    that: (itgraph_public_host | length > 0) == (itgraph_webhook_secret | length > 0)
+    fail_msg: >-
+      itgraph_public_host and itgraph_webhook_secret go together: the route is registered
+      with Telegram by the token. Set both, or neither for a bot that polls.
+    quiet: true
+  no_log: true
+
+- name: Check the forms of the bot's public route
+  ansible.builtin.import_tasks: webhook_inputs.yml
+
+# A route nothing can bring in, and nothing admitted to the port it brings it
+# to, is a bot that polls for nothing and is posted to by no one.
+- name: Assert the route names what serves it
+  ansible.builtin.assert:
+    that:
+      - itgraph_ingress_class | length > 0
+      - itgraph_ingress_namespace | length > 0
+      - itgraph_ingress_labels | length > 0
+    fail_msg: >-
+      itgraph_public_host is set, so the route needs itgraph_ingress_class,
+      itgraph_ingress_namespace and itgraph_ingress_labels: what routes the bot's
+      two paths in, and the namespace and labels of the pods alone admitted to its
+      HTTP port.
+    quiet: true
+  when: itgraph_public_host | length > 0
+
+# Every route is read over TLS, and its certificate is asked of an issuer: with
+# none given, the Ingress would name a Secret that nothing makes.
+- name: Assert the route has an issuer
+  ansible.builtin.assert:
+    that: itgraph_cluster_issuer | length > 0
+    fail_msg: >-
+      itgraph_public_host is set, so the route needs itgraph_cluster_issuer: the
+      ClusterIssuer its certificate is asked of, since a route serves none but
+      one that is made for it.
+    quiet: true
+  when: itgraph_public_host | length > 0
+
 # Each proxy's one outbound: the collector's and the subtitles'.
 - name: Assert each outbound fits whether this environment collects
   ansible.builtin.assert:

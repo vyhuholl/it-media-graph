@@ -51,6 +51,26 @@
              | reject('eq', 'itgraph-watch' if not (itgraph_tg_collection | bool) else '')
              | list }}
 
+    # Read here, under the lock: the run that held it before this one may have
+    # put the route on or taken it away, and what is told to Telegram is decided
+    # on what stands now.
+    - name: Look for the bot's route
+      ansible.builtin.import_tasks: bot_route.yml
+
+    # First under the lock, with all as it was: the route goes in this run, and
+    # Telegram is told before the bot is put on polling, which it serves nothing
+    # while a webhook stands. A refusal stops the run here: the route stays, with
+    # its webhook.
+    - name: Tell Telegram the route is gone
+      ansible.builtin.include_tasks: webhook_call.yml
+      vars:
+        __itgraph_webhook_call: deleteWebhook
+        __itgraph_webhook_not: let the webhook go
+        __itgraph_webhook_hint: >-
+          This run takes the route away, and stopped with the route as it is: run it
+          again once Telegram answers.
+      when: __itgraph_route_goes | bool
+
     - name: Read what the storage class does with a released volume
       ansible.builtin.command:
         argv: "{{ itgraph_kubectl + ['get', 'storageclass', itgraph_storage_class, '-o', 'jsonpath={.reclaimPolicy}'] }}"
@@ -233,11 +253,27 @@
         __itgraph_what: cronjobs
         __itgraph_stream: "{{ __itgraph_streams.cronjobs }}"
 
+    # Which kinds the cluster has, for what a route left of kinds not every cluster
+    # does: a delete naming a kind the server lacks fails.
+    - name: Read which kinds the cluster has
+      ansible.builtin.command:
+        argv: "{{ itgraph_kubectl + ['api-resources', '-o', 'name'] }}"
+      register: __itgraph_kinds
+      changed_when: false
+
+    - name: Keep what of the route this cluster can delete
+      ansible.builtin.set_fact:
+        __itgraph_retired_route: >-
+          {{ __itgraph_route_crd | selectattr('resource', 'in', __itgraph_kinds.stdout_lines)
+             | map(attribute='of') | flatten(levels=1) | list
+             if not (__itgraph_has_webhook | bool) else [] }}
+
     # By name, one by one, never a claim.
     - name: Delete what has left the templates
       ansible.builtin.command:
         argv: "{{ __itgraph_in_namespace + ['delete', item[0], item[1], '--ignore-not-found'] }}"
-      loop: "{{ __itgraph_retired + __itgraph_retired_yt }}"
+      loop: >-
+        {{ __itgraph_retired + __itgraph_retired_yt + __itgraph_retired_webhook + __itgraph_retired_route }}
       register: __itgraph_deleted
       changed_when: "'deleted' in __itgraph_deleted.stdout"
 

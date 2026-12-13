@@ -10,6 +10,26 @@ itgraph_restore_allowed: false
 # The Bot API's address; empty is Telegram's own.
 itgraph_tg_api: ""
 
+# The bot's public route: where Telegram posts its updates, and where its health
+# check is asked from outside. With no host there is no route, and the bot takes
+# updates by polling. A route is given only where Telegram is collected, and only
+# with an issuer: tasks/inputs.yml and tasks/webhook_inputs.yml check the three.
+itgraph_public_host: ""
+itgraph_public_path: /itgraph
+itgraph_webhook_secret: ""
+
+# The ClusterIssuer the route's certificate is asked of; part of a route, and
+# nothing where there is none.
+itgraph_cluster_issuer: ""
+# What routes the two paths in, and whose pods alone the bot's HTTP port admits.
+itgraph_ingress_class: traefik
+itgraph_ingress_namespace: kube-system
+itgraph_ingress_labels:
+  app.kubernetes.io/name: traefik
+# Whether registering the webhook (tasks/webhook.yml) drops the updates Telegram
+# is holding for the bot.
+itgraph_webhook_drop_pending: false
+
 # The one alert chat's two YouTube topics, alongside the required chat and its
 # Telegram topic: the four go together, all non-zero (tasks/inputs.yml).
 itgraph_yt_alert_topic_en: 0

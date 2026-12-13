@@ -1,0 +1,52 @@
+---
+# Where the bot's public route may be given, and in what form, before anything is
+# done with it. Read twice — by a deploy (tasks/inputs.yml) and by the
+# registration of the webhook (tasks/webhook.yml) — from this one place, so that
+# the two cannot come to disagree on what a route is.
+#
+# A failure names the input and never its value. Each rule is a task of its
+# own, named by its rule, since one that reads the token prints nothing else
+# of itself.
+
+# Read with no default on purpose: where it is not said whether this environment
+# collects, the answer is not "it does".
+- name: Assert a route is given where Telegram is collected
+  ansible.builtin.assert:
+    that: itgraph_tg_collection | bool
+    fail_msg: >-
+      itgraph_tg_collection is false, and an environment that does not collect has
+      no public route: itgraph_public_host and itgraph_webhook_secret are for one
+      that does. Set neither here.
+    quiet: true
+  when: itgraph_public_host | length > 0
+
+- name: Assert the webhook secret is one Telegram takes
+  ansible.builtin.assert:
+    that:
+      - itgraph_webhook_secret is match('^[A-Za-z0-9_-]{1,256}$')
+      # `$` on its own lets a trailing newline through, as a block scalar leaves one.
+      - itgraph_webhook_secret | trim | length == itgraph_webhook_secret | length
+    fail_msg: >-
+      itgraph_webhook_secret must be 1 to 256 characters of letters, digits, `_` and
+      `-`, and nothing else: what Telegram takes as a webhook's token, and what the
+      bot refuses a setting load for.
+    quiet: true
+  when: itgraph_webhook_secret | length > 0
+  no_log: true
+
+- name: Assert the public path is one segment under a leading slash
+  ansible.builtin.assert:
+    that: itgraph_public_path is match('^/[A-Za-z0-9._~-]+$')
+    fail_msg: >-
+      itgraph_public_path must be a leading slash and one segment, as /itgraph: the
+      route exposes that path's /webhook and /healthz alone.
+    quiet: true
+
+- name: Assert the public host is a bare name
+  ansible.builtin.assert:
+    that: itgraph_public_host is match('^[A-Za-z0-9.-]+$')
+    fail_msg: >-
+      itgraph_public_host must be a bare host name, with no scheme and no path: the
+      role writes the scheme before it and itgraph_public_path after.
+    quiet: true
+  when: itgraph_public_host | length > 0

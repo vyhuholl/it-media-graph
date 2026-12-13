@@ -14,6 +14,7 @@ import yaml
 from roleharness import ANSIBLE_DIR, INPUTS, REPO_ROOT, render_set
 
 from itgraph import config as config_module
+from itgraph.bot.webhook import BOT_HTTP_PORT
 from itgraph.metrics.serve import METRICS_PORT
 
 ROLE = ANSIBLE_DIR / "itgraph"
@@ -424,6 +425,7 @@ SECRET_KEYS = {
     "TELEGRAM_API_ID",
     "TELEGRAM_API_HASH",
     "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_WEBHOOK_SECRET",
     "PROXY_PASSWORD",
     "B2_APPLICATION_KEY",
     "YOUTUBE_API_KEY",
@@ -1216,21 +1218,38 @@ def test_nothing_ignored_is_in_the_image() -> None:
     assert all(rule.startswith("!") for rule in rules[1:])
 
 
-def test_neither_the_collector_nor_the_bot_listens(
+def test_the_collector_listens_on_nothing_and_the_bot_on_its_one_port(
     rendered: dict[str, dict[str, Objects]],
 ) -> None:
-    objects = everything(rendered["a"])
-    for name in ("itgraph-watch", "itgraph-bot"):
-        spec = named(objects, "Deployment", name)["spec"]["template"]["spec"]
-        for container in containers(spec):
+    """What the pod specs say, and what the code could do behind them: a
+    port nobody declared is not opened, either way."""
+    for name in SETS:
+        objects = everything(rendered[name])
+        watch = named(objects, "Deployment", "itgraph-watch")["spec"][
+            "template"
+        ]["spec"]
+        for container in containers(watch):
             assert "ports" not in container, name
+        bot = named(objects, "Deployment", "itgraph-bot")["spec"]["template"][
+            "spec"
+        ]
+        [container] = containers(bot)
+        assert [port["containerPort"] for port in container["ports"]] == [
+            BOT_HTTP_PORT
+        ]
     sources = (REPO_ROOT / "src" / "itgraph").rglob("*.py")
     listening = {
         path.relative_to(REPO_ROOT).as_posix()
         for path in sources
-        if "start_server(" in path.read_text()
+        if any(
+            call in path.read_text()
+            for call in ("start_server(", "web.TCPSite(", "run_app(")
+        )
     }
-    assert listening == {"src/itgraph/metrics/serve.py"}
+    assert listening == {
+        "src/itgraph/metrics/serve.py",
+        "src/itgraph/bot/webhook.py",
+    }
 
 
 def test_defaults_are_held_to_the_code() -> None:
@@ -1757,3 +1776,219 @@ def test_without_a_key_the_console_has_no_subtitles_variant(
         "session",
         "backups",
     }
+
+
+# --- the bot's HTTP port, its public route and its webhook ---------------------
+
+
+def test_the_bot_s_port_is_probed_and_served_whatever_the_environment(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """In an environment nothing routes to as much as in one something
+    does: the cluster asks after the bot either way."""
+    for streams in rendered.values():
+        objects = everything(streams)
+        bot = named(objects, "Deployment", "itgraph-bot")["spec"]["template"]
+        [container] = containers(bot["spec"])
+        assert container["ports"] == [
+            {"name": "http", "containerPort": BOT_HTTP_PORT}
+        ]
+        # Three probes of one path, which reads nothing.
+        for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+            assert container[probe]["httpGet"] == {
+                "path": "/healthz",
+                "port": "http",
+            }, probe
+        service = named(objects, "Service", "itgraph-bot")["spec"]
+        assert service["type"] == "ClusterIP"
+        assert service["selector"] == {"app": "itgraph-bot"}
+        assert service["ports"] == [
+            {"name": "http", "port": 80, "targetPort": "http"}
+        ]
+
+
+# Spelled out, as every fake secret in the suite is.
+WEBHOOK_SECRET = "test-webhook-secret-for-the-route"
+HOST = "bot.example-invalid"
+ROUTE = {
+    "itgraph_public_host": HOST,
+    "itgraph_webhook_secret": WEBHOOK_SECRET,
+    "itgraph_cluster_issuer": "letsencrypt",
+}
+SERVICE = {"name": "itgraph-bot", "port": {"name": "http"}}
+
+
+@pytest.fixture(scope="session")
+def routed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Objects]:
+    """Set A with the bot routed in: every stream, as a run renders it."""
+    return render_set("a", tmp_path_factory.mktemp("routed"), extra=ROUTE)
+
+
+def annotation(streams: dict[str, Objects], name: str) -> str:
+    obj = named(everything(streams), "Deployment", name)
+    checksum: str = obj["spec"]["template"]["metadata"]["annotations"][
+        "itgraph/config-checksum"
+    ]
+    return checksum
+
+
+def test_a_route_exposes_two_paths_of_the_bot_and_nothing_else(
+    routed: dict[str, Objects],
+) -> None:
+    objects = everything(routed)
+    ingress = named(objects, "Ingress", "itgraph-bot")
+
+    [rule] = ingress["spec"]["rules"]
+    assert rule["host"] == HOST
+    assert [
+        (path["path"], path["pathType"], path["backend"]["service"])
+        for path in rule["http"]["paths"]
+    ] == [
+        ("/itgraph/webhook", "Exact", SERVICE),
+        ("/itgraph/healthz", "Exact", SERVICE),
+    ]
+    # Over TLS alone: the certificate of that host, and the listener of it.
+    assert ingress["spec"]["tls"] == [
+        {"hosts": [HOST], "secretName": "itgraph-bot-tls"}
+    ]
+    annotations = ingress["metadata"]["annotations"]
+    assert annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == (
+        "websecure"
+    )
+    assert annotations["traefik.ingress.kubernetes.io/router.middlewares"] == (
+        "itgraph-strip-prefix@kubernetescrd"
+    )
+    # The prefix comes off on the way in: the bot serves the two paths alone.
+    middleware = named(objects, "Middleware", "strip-prefix")
+    assert middleware["spec"]["stripPrefix"]["prefixes"] == ["/itgraph"]
+    assert [of(routed["bot"], kind) for kind in ("Ingress", "Middleware")] == [
+        [ingress],
+        [middleware],
+    ]
+
+
+def test_a_route_s_certificate_is_asked_of_the_cluster_s_issuer(
+    routed: dict[str, Objects],
+) -> None:
+    certificate = named(everything(routed), "Certificate", "itgraph-bot-tls")
+
+    assert certificate["spec"] == {
+        "secretName": "itgraph-bot-tls",
+        "issuerRef": {"name": "letsencrypt", "kind": "ClusterIssuer"},
+        "dnsNames": [HOST],
+    }
+
+
+def test_the_bot_s_port_admits_the_ingress_controller_alone(
+    routed: dict[str, Objects],
+) -> None:
+    objects = everything(routed)
+    policy = named(objects, "NetworkPolicy", "itgraph-bot-ingress")
+    admitted = {
+        "namespaceSelector": {
+            "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+        },
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+    }
+
+    assert policy["spec"] == {
+        "podSelector": {"matchLabels": {"app": "itgraph-bot"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [
+            {
+                "from": [admitted],
+                "ports": [{"protocol": "TCP", "port": BOT_HTTP_PORT}],
+            }
+        ],
+    }
+    # That policy alone opens the port, in the whole namespace.
+    opening = [
+        other["metadata"]["name"]
+        for other in of(objects, "NetworkPolicy")
+        if other is not policy
+        and any(
+            BOT_HTTP_PORT in [port["port"] for port in rule.get("ports", [])]
+            for rule in other["spec"].get("ingress", [])
+        )
+    ]
+    assert opening == []
+    # The issuer's challenge is brought to a solver of cert-manager's, which
+    # the ingress controller alone reaches, on that port alone.
+    solver = named(objects, "NetworkPolicy", "itgraph-acme-solver")
+    assert solver["spec"] == {
+        "podSelector": {
+            "matchLabels": {"acme.cert-manager.io/http01-solver": "true"}
+        },
+        "policyTypes": ["Ingress"],
+        "ingress": [
+            {"from": [admitted], "ports": [{"protocol": "TCP", "port": 8089}]}
+        ],
+    }
+
+
+def test_the_webhook_secret_is_the_bot_s_alone(
+    routed: dict[str, Objects],
+) -> None:
+    """Whoever holds it can post the bot an update: it goes to one pod's
+    environment, from one Secret."""
+    objects = everything(routed)
+
+    assert [
+        secret["metadata"]["name"]
+        for secret in of(objects, "Secret")
+        if "TELEGRAM_WEBHOOK_SECRET" in secret.get("stringData", {})
+    ] == ["itgraph-bot"]
+    assert [
+        name
+        for name, _labels, spec in pods(objects)
+        if any(
+            "TELEGRAM_WEBHOOK_SECRET" in keys_read(objects, container)
+            for container in containers(spec)
+        )
+    ] == ["itgraph-bot"]
+    elsewhere = [
+        obj
+        for obj in objects
+        if (obj["kind"], obj["metadata"]["name"]) != ("Secret", "itgraph-bot")
+    ]
+    assert WEBHOOK_SECRET not in json.dumps(elsewhere)
+    assert "itgraph-bot" in {o["metadata"]["name"] for o in routed["secrets"]}
+
+
+def test_a_new_webhook_secret_restarts_the_bot_alone(
+    routed: dict[str, Objects], tmp_path: Path
+) -> None:
+    rotated = render_set(
+        "a",
+        tmp_path / "rotated",
+        extra={**ROUTE, "itgraph_webhook_secret": "anotherTestWebhookSecret"},
+    )
+
+    assert annotation(rotated, "itgraph-bot") != annotation(
+        routed, "itgraph-bot"
+    )
+    for name in ("itgraph-watch", "itgraph-metrics", "itgraph-proxy"):
+        assert annotation(rotated, name) == annotation(routed, name), name
+    assert rotated["foundation"] == routed["foundation"]
+
+
+def test_without_a_route_none_of_it_is_rendered(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    """What a test environment and the end-to-end cluster are given: no
+    object of a kind a cluster without Traefik or cert-manager lacks, and
+    no policy opening the bot's port."""
+    for streams in rendered.values():
+        objects = everything(streams)
+        assert not of(objects, "Ingress")
+        assert not of(objects, "Middleware")
+        assert not of(objects, "Certificate")
+        assert not [
+            policy["metadata"]["name"]
+            for policy in of(objects, "NetworkPolicy")
+            if any(
+                BOT_HTTP_PORT
+                in [port["port"] for port in rule.get("ports", [])]
+                for rule in policy["spec"].get("ingress", [])
+            )
+        ]

@@ -12,7 +12,8 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-postgres-access` | Fixed-IP Service where the operator's SSH tunnel terminates |
 | `itgraph-console` | ConfigMap with Job templates for `scripts/on-host.sh` (`plain`, `session`, `--backups`, plus `--subtitles` when keyed and `--summaries` when configured); Jobs auto-delete on exit |
 | `itgraph-watch` | Telegram MTProto collector (`Recreate`: two pollers on one session are forbidden) |
-| `itgraph-bot` | Telegram delivery bot (`Recreate`; no proxy access) |
+| `itgraph-bot` | Telegram delivery bot (`Recreate`; no proxy access); listens on HTTP `8080` — `GET /healthz` always, `POST /webhook` where it has a public route — behind `Service/itgraph-bot` (`ClusterIP`, `80 → 8080`) |
+| `itgraph-bot` route | With `itgraph_public_host` set only: `Ingress/itgraph-bot` (two `Exact` paths over TLS), `Middleware/strip-prefix`, and `Certificate/itgraph-bot-tls` from `itgraph_cluster_issuer`; see [The bot's public route](#the-bots-public-route) |
 | `itgraph-proxy` | xray SOCKS5 proxy with a single outbound and no `freedom` fallback (unreachable exit fails closed) |
 | `itgraph-proxy-youtube` | Isolated xray proxy for YouTube site reads (`subtitles`, `channel-links`), rendered only when a YouTube API key is set; no pod reaches both proxies |
 | `itgraph-metrics` | Read-only Prometheus exporter on port 9090 (DB only, no network calls) |
@@ -31,7 +32,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-yt-channel-links` | Nightly (03:20 MSK, when YT keyed): reads external links once per channel page via `itgraph-proxy-youtube` (up to `itgraph_yt_channel_links_limit`, default `50`) |
 | `itgraph-yt-summaries` | Hourly (`:27`, when summaries key set): sends stored video tracks to the chat model directly over TLS (no-op while daily video or monthly token limit is `0`) |
 
-Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else.
+Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else. Ingress is denied too: nothing reaches a pod from another namespace unless a policy admits it, and where the bot has a public route its HTTP port admits the ingress controller's pods alone.
 
 The namespace enforces the `restricted` pod security standard; all containers run with a read-only root filesystem.
 
@@ -214,11 +215,38 @@ At startup, the bot queries Telegram for the chat. If it cannot resolve the chat
 
 `/status` replies in whichever topic it was asked, and a single answer covers both platforms.
 
-The test environment has its own bot and three-topic chat: restore verifies delivery to each.
+The test environment has its own bot and three-topic chat: restore verifies delivery to each. It has no public route: `itgraph_public_host` and `itgraph_webhook_secret` stay empty there — the role refuses them where nothing is collected — and its bot takes updates by polling.
+
+### The bot's public route
+
+By default the bot asks the Bot API for updates by long polling, and listens on HTTP `8080` for one thing: `GET /healthz`, which the cluster's probes ask for. It reads nothing, so a restart of the database is not made a restart of the bot.
+
+Giving the bot a route turns polling off: Telegram then posts each update to the bot's `POST /webhook`, naming the request with a token that the bot insists on. The role takes six inputs for it:
+
+| Input | Value |
+|---|---|
+| `itgraph_public_host` | The host the bot is served on, a bare name — one the ingress of the cluster answers for |
+| `itgraph_public_path` | The path it is served under, `/itgraph` by default: one segment, under a leading slash |
+| `itgraph_webhook_secret` | 1 to 256 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`; vault, `no_log`. Whoever holds it can post the bot an update, so it lives beside the bot token and nowhere else |
+| `itgraph_cluster_issuer` | The ClusterIssuer the route's certificate is asked of; empty where there is no route, and refused empty where one is given |
+| `itgraph_ingress_class` | The class of the Ingress that routes the bot's two paths in, `traefik` by default |
+| `itgraph_ingress_namespace`, `itgraph_ingress_labels` | The namespace and the labels of the ingress controller's pods, the only ones admitted to the bot's HTTP port |
+
+The host and the secret are set together or both empty, and the role refuses any of the six outside its form before it changes anything. A route belongs to an environment that collects: one is refused where `itgraph_tg_collection` is false, and one without an issuer. The route exposes two paths and no more of the bot's: `<path>/webhook` and `<path>/healthz`, the prefix coming off on the way in.
+
+Setting it up, in this order:
+
+1. **Deploy with the route.** The role renders the Ingress, the middleware, the certificate from the issuer, and the policies that admit the ingress controller to port `8080` and the ACME solver to the namespace — and from that deploy on the bot no longer polls. Read the run with `--check --diff` first, on a cluster that has Traefik's and cert-manager's kinds: one without them refuses the route's `Middleware` and `Certificate` even in a check, which is one more reason the inputs stay empty in a test environment.
+2. **Register the webhook with Telegram.** The role's `webhook` entry point (`tasks_from: webhook`) does it, once the bot's probes answer: `deleteWebhook` first, taking off whatever stood, and then `setWebhook` with `https://<host><path>/webhook`, the secret, and `message` and `callback_query` as the updates the bot takes. Nothing is put where the old one stood until Telegram has let it go. A deploy never registers — Telegram is not to be sent to an address nothing answers on yet — and the entry point has no check mode, being two calls. Between the two runs `/status` is not answered; alerts are delivered throughout. `itgraph_webhook_drop_pending` belongs to a first registration alone: it drops every update Telegram is holding for the bot, none of which was ever read.
+3. **Check it from outside.** `https://<host><path>/healthz` answers `200`, and `/status` in the chat is answered.
+
+A new secret is a new value, a deploy — the bot restarts, and nothing else — and the registration again.
+
+**Taking the route away is one deploy.** Both inputs emptied, and a run that finds the Ingress on the cluster tells Telegram itself, first: under the lock, before anything else is changed, it calls `deleteWebhook` from wherever the role runs — the bot is about to be put back on polling, which Telegram serves nothing while a webhook stands. It then redeploys the bot and deletes what the route had rendered: the Ingress, its two policies and, on a cluster that has their kinds, the `Middleware`, the `Certificate` and the TLS `Secret` it issued. A run in check mode says it would tell Telegram, and asks nothing. Does Telegram refuse the deletion, the run stops with the route as it is, and is to be run again.
 
 ## Test environment
 
-`itgraph_tg_collection: false`. The collector is at zero replicas, there is no YouTube key and no off-site backups, and the role refuses to run if given any of them; the sole egress is a `blackhole` proxy that closes every connection. In place of the collector, the role runs one pod with the collector's spec: it must acquire the session lease, log its proxy route, and exit non-zero, all of which is verified. Real MTProto, the session, and the entity cache are not exercised here; production is their first real check.
+`itgraph_tg_collection: false`. The collector is at zero replicas, there is no YouTube key, no off-site backups and no public route, and the role refuses to run if given any of them; the sole egress is a `blackhole` proxy that closes every connection. In place of the collector, the role runs one pod with the collector's spec: it must acquire the session lease, log its proxy route, and exit non-zero, all of which is verified. Real MTProto, the session, and the entity cache are not exercised here; production is their first real check.
 
 ## Restore
 
@@ -339,7 +367,7 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 
 ## Monitoring
 
-`itgraph metrics` serves Prometheus series on port 9090, `GET /metrics` (returning 503 if Postgres is unreachable). It runs as a standalone read-only process so neither the collector nor the bot opens listening ports, computes every series at scrape time from the database, and never contacts Telegram, YouTube, or B2.
+`itgraph metrics` serves Prometheus series on port 9090, `GET /metrics` (returning 503 if Postgres is unreachable). It runs as a standalone read-only process, so that the collector opens no listening port and the bot's one port is HTTP `8080` — its health check, and its webhook where it has a public route — which serves no series. It computes every series at scrape time from the database, and never contacts Telegram, YouTube, or B2.
 
 | Series | Meaning |
 |---|---|

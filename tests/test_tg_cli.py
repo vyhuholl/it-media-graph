@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -8,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiogram import Dispatcher
+from pydantic import SecretStr
 from tgfakes import (
     FakeChannel,
     FakeFullChannel,
@@ -16,6 +20,7 @@ from tgfakes import (
 )
 from typer.testing import CliRunner
 
+from itgraph.bot.app import BotStats
 from itgraph.cli import app
 from itgraph.db import backup as backup_module
 from itgraph.db import offsite as offsite_module
@@ -2023,16 +2028,92 @@ def test_bot_refuses_without_a_token(
     assert "TELEGRAM_BOT_TOKEN" in result.output
 
 
-def test_bot_refuses_a_chat_it_cannot_reach_before_delivering(
-    monkeypatch: pytest.MonkeyPatch, database_url: str
-) -> None:
-    """Named by its setting, before anything is delivered or polled."""
-    from pydantic import SecretStr
+# Spelled out, as every fake secret in the suite is.
+WEBHOOK_SECRET = "test-webhook-secret-for-the-cli"
 
+
+class Loops:
+    """`itgraph bot` with its loops faked.
+
+    Each records how it was asked to start, and holds until the bot is
+    stopped — or, where ``dies`` names it, raises instead. Each says on
+    the way out whether the bot was stopping.
+    """
+
+    def __init__(self) -> None:
+        self.started: list[object] = []
+        self.stopped: list[bool] = []
+        self.dies: str | None = None
+        # The test's: SIGTERM is to arrive as soon as the listener is up.
+        self.signalled = False
+        self._stop: asyncio.Event | None = None
+        self.polling = False
+        self._polling_stops = asyncio.Event()
+        self._polling_stopped = asyncio.Event()
+
+    async def check_chats(self, bot: Any, destinations: Any) -> None:
+        return None
+
+    async def run_bot(
+        self, database: Any, sender: Any, *, stop: asyncio.Event
+    ) -> BotStats:
+        self._stop = stop
+        self.started.append("run_bot")
+        if self.dies == "run_bot":
+            raise RuntimeError("the delivery loop died")
+        await stop.wait()
+        self.stopped.append(stop.is_set())
+        return BotStats(sent=3)
+
+    async def serve_bot(
+        self,
+        dispatcher: Any,
+        bot: Any,
+        *,
+        secret: str | None,
+        stop: asyncio.Event,
+    ) -> None:
+        self.started.append(("serve_bot", secret))
+        if self.dies == "serve_bot":
+            raise RuntimeError("the listener died")
+        if self.signalled:
+            stop.set()
+        await stop.wait()
+        self.stopped.append(stop.is_set())
+
+    async def start_polling(self, *bots: Any, **kwargs: Any) -> None:
+        self.started.append("start_polling")
+        self.polling = True
+        try:
+            if self.dies == "start_polling":
+                raise RuntimeError("the poller died")
+            await self._polling_stops.wait()
+            assert self._stop is not None
+            self.stopped.append(self._stop.is_set())
+        finally:
+            self.polling = False
+            self._polling_stopped.set()
+
+    async def stop_polling(self) -> None:
+        """As aiogram's: refused once no polling runs, and back only once
+        polling has stopped."""
+        if not self.polling:
+            raise RuntimeError("Polling is not started")
+        self._polling_stops.set()
+        await self._polling_stopped.wait()
+
+
+@pytest.fixture
+def loops(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> Iterator[Loops]:
+    """`itgraph bot` on the test's database, with a token, its chat and
+    its topics, and with its loops faked."""
     from itgraph.bot import app as bot_app
-    from itgraph.bot import handlers
+    from itgraph.bot import handlers, webhook
     from itgraph.config import settings as live_settings
 
+    fakes = Loops()
     # The bot builds its database from the setting: here, the test's.
     monkeypatch.setattr(live_settings, "database_url", database_url)
     monkeypatch.setattr(
@@ -2044,20 +2125,124 @@ def test_bot_refuses_a_chat_it_cannot_reach_before_delivering(
     monkeypatch.setattr(live_settings, "telegram_alert_topic", 7100)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_en", 7101)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_ru", 7102)
+    monkeypatch.setattr(live_settings, "telegram_webhook_secret", None)
+    monkeypatch.setattr(handlers, "check_chats", fakes.check_chats)
+    monkeypatch.setattr(bot_app, "run_bot", fakes.run_bot)
+    monkeypatch.setattr(webhook, "serve_bot", fakes.serve_bot)
+    monkeypatch.setattr(Dispatcher, "start_polling", fakes.start_polling)
+    monkeypatch.setattr(Dispatcher, "stop_polling", fakes.stop_polling)
+    return fakes
+
+
+def given_a_secret(
+    monkeypatch: pytest.MonkeyPatch, secret: str | None
+) -> None:
+    from itgraph.config import settings as live_settings
+
+    monkeypatch.setattr(
+        live_settings,
+        "telegram_webhook_secret",
+        SecretStr(secret) if secret is not None else None,
+    )
+
+
+def test_without_a_secret_the_bot_polls_and_serves_its_health_check(
+    loops: Loops,
+) -> None:
+    """What an environment does that gives the bot no public address."""
+    loops.signalled = True
+
+    result = runner.invoke(app, ["bot"])
+
+    assert result.exit_code == 0, result.output
+    assert "sent 3" in result.output
+    assert "run_bot" in loops.started
+    assert ("serve_bot", None) in loops.started
+    assert "start_polling" in loops.started
+    assert loops.stopped == [True, True, True]
+
+
+def test_with_a_secret_the_bot_takes_updates_by_webhook_and_never_polls(
+    loops: Loops,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The secret reaches the listener, and nothing else: neither the
+    output nor the log."""
+    caplog.set_level(logging.INFO)
+    given_a_secret(monkeypatch, WEBHOOK_SECRET)
+    loops.signalled = True
+
+    result = runner.invoke(app, ["bot"])
+
+    assert result.exit_code == 0, result.output
+    assert ("serve_bot", WEBHOOK_SECRET) in loops.started
+    assert "start_polling" not in loops.started
+    assert loops.stopped == [True, True]
+    assert WEBHOOK_SECRET not in result.output + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("dies", "secret"),
+    [
+        ("run_bot", None),
+        ("serve_bot", None),
+        ("start_polling", None),
+        ("run_bot", WEBHOOK_SECRET),
+        ("serve_bot", WEBHOOK_SECRET),
+    ],
+    ids=[
+        "delivery",
+        "listener",
+        "poller",
+        "delivery-on-webhook",
+        "listener-on-webhook",
+    ],
+)
+def test_a_loop_that_dies_stops_the_others_and_fails_the_bot(
+    loops: Loops,
+    monkeypatch: pytest.MonkeyPatch,
+    dies: str,
+    secret: str | None,
+) -> None:
+    """Its own error is what exits the bot, not a symptom of the
+    shutdown; and the loops it ran beside are stopped."""
+    given_a_secret(monkeypatch, secret)
+    loops.dies = dies
+
+    result = runner.invoke(app, ["bot"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert "died" in str(result.exception)
+    assert loops.stopped == [True] * (2 if secret is None else 1)
+
+
+@pytest.mark.parametrize(
+    "secret", [None, WEBHOOK_SECRET], ids=["polling", "webhook"]
+)
+def test_bot_refuses_a_chat_it_cannot_reach_before_anything_starts(
+    loops: Loops,
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str | None,
+) -> None:
+    """Named by its setting, before anything is delivered, listened for
+    or polled: nothing answers the health check of a bot that would
+    deliver nowhere."""
+    from itgraph.bot import handlers
+
+    given_a_secret(monkeypatch, secret)
 
     async def unreachable(bot: Any, destinations: Any) -> None:
         raise handlers.ChatUnreachableError("the chat is not a forum")
 
-    async def never(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("nothing may be delivered")
-
     monkeypatch.setattr(handlers, "check_chats", unreachable)
-    monkeypatch.setattr(bot_app, "run_bot", never)
 
     result = runner.invoke(app, ["bot"])
 
     assert result.exit_code == 1
     assert "ALERT_CHAT_ID" in result.output
+    assert loops.started == []
 
 
 def test_neither_alert_command_connects_to_telegram(

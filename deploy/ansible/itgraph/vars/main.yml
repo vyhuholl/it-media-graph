@@ -227,7 +227,8 @@ __itgraph_secrets:
     PROXY_PASSWORD: "{{ itgraph_tg_proxy_password }}"
   # DATABASE_URL, and no other: this pod's one URL is its own role's. The chat
   # id and the three topic ids are the chat's inseparable shape: the bot's pod
-  # always holds all four.
+  # always holds all four. The webhook's token is added below, where the bot
+  # has a route.
   itgraph-bot:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_bot:{{ itgraph_bot_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
@@ -275,12 +276,28 @@ __itgraph_yt_summaries_secret:
 __itgraph_has_yt: "{{ itgraph_yt_api_key | length > 0 }}"
 __itgraph_has_summaries: "{{ itgraph_yt_summaries_api_key | length > 0 }}"
 __itgraph_has_offsite: "{{ itgraph_backup_offsite == 'b2' }}"
+# Whether the bot has a public route, and with it a webhook to be posted to.
+__itgraph_has_webhook: "{{ itgraph_public_host | length > 0 }}"
+# A route on the cluster that the inputs no longer give: this run takes it away.
+# Nothing is read of a namespace that does not exist yet, so nothing stands in one.
+__itgraph_route_goes: >-
+  {{ not (__itgraph_has_webhook | bool)
+     and __itgraph_route_found.stdout | default('', true) | trim | length > 0 }}
+# The webhook's token, in the bot's Secret alone and only where the bot has a
+# route: Telegram names every update with it, and whoever holds it can post the
+# bot one. It is summed with the rest of that Secret, so a new one restarts the
+# bot and nothing else.
+__itgraph_webhook_secret_key:
+  itgraph-bot:
+    TELEGRAM_WEBHOOK_SECRET: "{{ itgraph_webhook_secret }}"
 __itgraph_all_secrets: >-
   {{ __itgraph_secrets
      | combine(__itgraph_offsite_secret if __itgraph_has_offsite | bool else {})
      | combine(__itgraph_yt_secret if __itgraph_has_yt | bool else {})
      | combine(__itgraph_yt_exit_secret if __itgraph_has_yt | bool else {})
-     | combine(__itgraph_yt_summaries_secret if __itgraph_has_summaries | bool else {}) }}
+     | combine(__itgraph_yt_summaries_secret if __itgraph_has_summaries | bool else {})
+     | combine(__itgraph_webhook_secret_key if __itgraph_has_webhook | bool else {},
+               recursive=True) }}
 
 # Each proxy: its name, the password of its SOCKS input, its one outbound, and
 # the whole configuration built from those two — exactly one outbound and no
@@ -391,6 +408,20 @@ __itgraph_bot_spec:
       envFrom:
         - "{{ __itgraph_from_config }}"
         - "{{ __itgraph_from_bot }}"
+      # The one port the bot listens on: its health check, and — where the bot
+      # has a route — where Telegram posts its updates. Three probes of the one
+      # path, which reads nothing, so a restart of the database is not made a
+      # restart of the bot. Startup gives the bot a minute to check its chat
+      # before it listens; liveness replaces a listener that has stopped
+      # answering after ninety seconds.
+      ports:
+        - {name: http, containerPort: 8080}
+      startupProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 2, failureThreshold: 30}
+      readinessProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 10}
+      livenessProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 30, failureThreshold: 3}
       securityContext: "{{ __itgraph_container_security }}"
       resources:
         requests: {cpu: 20m, memory: 256Mi}
@@ -797,3 +828,18 @@ __itgraph_retired_yt: >-
      + ([['secret', 'itgraph-offsite']] if not (__itgraph_has_offsite | bool) else [])
      + ([['cronjob', 'itgraph-yt-summaries'], ['secret', 'itgraph-yt-summaries']]
         if not (__itgraph_has_summaries | bool) else []) }}
+# The bot's route, where the inputs no longer give one: its Ingress and the
+# policies that admitted what brings it in, of kinds every cluster has. What it
+# rendered of other kinds is `__itgraph_route_crd` below, retired only where the
+# cluster says it has the kind.
+__itgraph_retired_webhook: >-
+  {{ [['ingress', 'itgraph-bot'], ['networkpolicy', 'itgraph-bot-ingress'],
+       ['networkpolicy', 'itgraph-acme-solver']]
+      if not (__itgraph_has_webhook | bool) else [] }}
+# What a route renders of kinds not every cluster has, each by the name the API
+# gives its kind (`kubectl api-resources -o name`): a delete naming a kind the
+# server lacks fails. With the certificate goes the Secret it made, which
+# cert-manager leaves behind unless it runs with `--enable-certificate-owner-ref`.
+__itgraph_route_crd:
+  - {resource: middlewares.traefik.io, of: [[middleware, strip-prefix]]}
+  - {resource: certificates.cert-manager.io, of: [[certificate, itgraph-bot-tls], [secret, itgraph-bot-tls]]}

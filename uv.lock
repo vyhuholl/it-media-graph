@@ -929,6 +929,7 @@ version = "0.21.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiogram" },
+    { name = "aiohttp" },
     { name = "alembic" },
     { name = "asyncpg" },
     { name = "httpx", extra = ["socks"] },
@@ -974,6 +975,7 @@ embed = [
 [package.metadata]
 requires-dist = [
     { name = "aiogram", specifier = ">=3.30.0" },
+    { name = "aiohttp", specifier = ">=3.14.3" },
     { name = "alembic", specifier = ">=1.18.5" },
     { name = "asyncpg", specifier = ">=0.31.0" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.1" },

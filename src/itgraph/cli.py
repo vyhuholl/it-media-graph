@@ -1015,6 +1015,11 @@ def bot() -> None:
     lease, so it runs while collection runs. Point it at the database
     with the restricted `itgraph_bot` role rather than the collector's
     credentials — see the bot section of src/itgraph/README.md.
+
+    Listens on port 8080 for the cluster's health check. Where a webhook
+    secret is configured, Telegram pushes updates to that listener too
+    and nothing is polled; where none is, the handlers are fed by long
+    polling.
     """
     import signal
 
@@ -1030,6 +1035,7 @@ def bot() -> None:
         build_dispatcher,
         check_chats,
     )
+    from itgraph.bot.webhook import serve_bot
 
     # Inside the body, like every other import that reads the
     # environment: `itgraph --help` has to work on a machine that has no
@@ -1067,9 +1073,9 @@ def bot() -> None:
         stop = asyncio.Event()
         dispatcher = build_dispatcher(database, destinations)
         try:
-            # Before anything is delivered: a chat the bot cannot reach is
-            # refused now, by the setting an operator changes, rather than
-            # at the first alert for it.
+            # Before anything is delivered, listened for or polled: a chat
+            # the bot cannot reach is refused now, by the setting an
+            # operator changes, rather than at the first alert for it.
             try:
                 await check_chats(telegram, destinations)
             except ChatUnreachableError as exc:
@@ -1083,33 +1089,57 @@ def bot() -> None:
                 with suppress(NotImplementedError):
                     loop.add_signal_handler(received, stop.set)
 
-            # Delivery and the handlers are separate concerns on one
-            # connection: one pushes alerts out, the other answers
-            # `/status`. Neither may stall the other, so they run as
-            # siblings rather than in sequence.
+            # Delivery, the listener and the handlers are separate
+            # concerns on one connection: one pushes alerts out, the
+            # listener answers the probes, and the handlers answer
+            # `/status`. None may stall another, so they run as siblings
+            # rather than in sequence. A webhook secret makes the listener
+            # the handlers' way in; without one they are fed by polling.
+            secret = (
+                settings.telegram_webhook_secret.get_secret_value()
+                if settings.telegram_webhook_secret is not None
+                else None
+            )
             delivery = asyncio.create_task(
                 run_bot(database, BotSender(telegram), stop=stop)
             )
-            polling = asyncio.create_task(
-                dispatcher.start_polling(telegram, handle_signals=False)
+            listening = asyncio.create_task(
+                serve_bot(dispatcher, telegram, secret=secret, stop=stop)
             )
+            siblings = [delivery, listening]
+            polling: asyncio.Task[None] | None = None
+            if secret is None:
+                polling = asyncio.create_task(
+                    dispatcher.start_polling(telegram, handle_signals=False)
+                )
+                siblings.append(polling)
 
-            # Whichever of the two ends first ends the bot. Waiting only
-            # on `stop` here let a dead sibling go unnoticed for hours:
-            # see `bot.app.supervise` for what that looked like from the
+            # Whichever of them ends first ends the bot. Waiting only on
+            # `stop` here let a dead sibling go unnoticed for hours: see
+            # `bot.app.supervise` for what that looked like from the
             # outside.
-            await supervise([delivery, polling], stop=stop)
+            await supervise(siblings, stop=stop)
 
-            await dispatcher.stop_polling()
-            with suppress(asyncio.CancelledError):
-                polling.cancel()
-                await polling
+            # A poller that ended the bot itself is not asked to stop:
+            # aiogram refuses once its runner has exited, and its refusal
+            # would be the error the process dies of — a symptom in place
+            # of whatever killed the poller, which is read below.
+            if polling is not None and not polling.done():
+                await dispatcher.stop_polling()
+                with suppress(asyncio.CancelledError):
+                    polling.cancel()
+                    await polling
 
-            # Asked rather than discarded. Either await re-raises what
+            # Asked rather than discarded. Each await re-raises what
             # killed that task, so the process exits non-zero and
             # `Restart=always` gets something to act on — with the
             # traceback in the journal instead of silence.
-            if polling.done() and not polling.cancelled():
+            await listening
+            if (
+                polling is not None
+                and polling.done()
+                and not polling.cancelled()
+            ):
                 polling.result()
             stats = await delivery
         finally:

@@ -36,6 +36,15 @@ fail() {
 	printf 'e2e: FAILED - %s\n' "$*" >&2
 	exit 1
 }
+until_true() { # <tries of a second> <what failed> <command...>
+	local tries=0 limit=$1 what=$2
+	shift 2
+	until "$@"; do
+		tries=$((tries + 1))
+		[ "$tries" -lt "$limit" ] || fail "$what"
+		sleep 1
+	done
+}
 
 for tool in docker k3d kubectl jq uv; do
 	command -v "$tool" >/dev/null 2>&1 || fail "needs $tool"
@@ -436,6 +445,9 @@ probe "$namespace" e2e-analysis-proxy "$reach_database" "$proxy" >/dev/null && f
 ok 'an analysis job cannot reach the proxy'
 probe "$namespace" e2e-nothing-db '{"itgraph/none": "true"}' "$database" >/dev/null && fail 'a pod with no label reached the database'
 ok 'a pod with no label reaches nothing'
+probe "$namespace" e2e-nothing-bot '{"itgraph/none": "true"}' "$(connects itgraph-bot 80)" >/dev/null &&
+	fail "a pod with no label reached the bot's port"
+ok 'a pod with no label does not reach the bot either'
 probe "$namespace" e2e-internet "$reach_internet" "$public" >/dev/null || fail 'a pod with internet could not leave'
 ok 'a pod labelled so reaches the internet'
 probe "$namespace" e2e-internet-db "$reach_internet" "$database" >/dev/null && fail 'internet alone reached the database'
@@ -703,10 +715,15 @@ kubectl -n "$namespace" delete pod e2e-previous --wait=false >/dev/null
 kubectl -n "$namespace" exec -i statefulset/itgraph-postgres -c postgres -- \
 	psql -X -q -U itgraph -d itgraph_previous -v ON_ERROR_STOP=1 -f - <"$here/e2e_seed.sql"
 kubectl -n "$namespace" delete job --all >/dev/null
+# The tier asked for by name. A scheduled run takes what is due, and the schedule's
+# own tick may have made this week's full dump already — of the database of this
+# cluster, with none of the seeds — between the role's first deploy and this job.
 kubectl -n "$namespace" get cronjob itgraph-backup -o json |
 	jq --arg url "$previous_url" '{apiVersion: "batch/v1", kind: "Job",
 		metadata: {name: "e2e-dump", namespace: .metadata.namespace},
-		spec: (.spec.jobTemplate.spec | .template.spec.containers[0].env = [{name: "DATABASE_URL", value: $url}])}' |
+		spec: (.spec.jobTemplate.spec
+			| .template.spec.containers[0].env = [{name: "DATABASE_URL", value: $url}]
+			| .template.spec.containers[0].args = ["backup", "--full"])}' |
 	kubectl create -f - >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-dump --timeout=180s >/dev/null || {
 	kubectl -n "$namespace" logs job/e2e-dump >&2 || true
@@ -732,6 +749,12 @@ dump_from_claim() { # <file on this machine>
 }
 dump_from_claim "$work/seeded.dump"
 [ -s "$work/seeded.dump" ] || fail 'no dump came out of the claim'
+# The previous release's own, by the names of its tables — from before Telegram's
+# took `tg` — where a dump of the database of this cluster carries today's.
+toc="$(kubectl -n "$namespace" exec -i statefulset/itgraph-postgres -c postgres -- \
+	pg_restore --list <"$work/seeded.dump")"
+grep -q 'TABLE DATA public raw_messages ' <<<"$toc" ||
+	fail 'what came off the claim is not a dump of the seeded previous release'
 ok 'a backup made a dump of the seeded rows'
 
 say 'bad files are refused, and touch nothing'
@@ -775,15 +798,33 @@ ok 'the restore completes'
 kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": false}}' >/dev/null
 ok 'the schedules are as they were found'
 
+# The schedules are back, and a tick one of theirs missed while they stood suspended
+# runs the moment they are: what it writes into the copy is written before the copy
+# is read, not while. Fifteen seconds is past the controller's longest look at one.
+sleep 15
+schedules_settled() {
+	[ "$(kubectl -n "$namespace" get cronjob -o json |
+		jq '[.items[].status.active // [] | length] | add // 0')" = 0 ]
+}
+until_true 60 'a job the schedules started on their return did not end' schedules_settled
+
 read_rows() { psql_in "$namespace" "$1"; }
 [ "$(read_rows "SELECT count(*) FROM tg_channels WHERE discovered_via = 'own_subscriptions'")" = 0 ] || fail 'subscriptions in the copy'
 [ "$(read_rows 'SELECT count(*) FROM tg_channels')" = 3 ] || fail "channels in the copy: $(read_rows 'SELECT count(*) FROM tg_channels')"
 [ "$(read_rows 'SELECT count(*) FROM tg_pending_mentions')" = 0 ] || fail 'pending mentions in the copy'
 [ "$(read_rows "SELECT count(*) FROM yt_channels WHERE reject_note IS NOT NULL OR kind_note IS NOT NULL")" = 0 ] || fail 'notes in the copy'
 [ "$(read_rows 'SELECT count(*) FROM tg_affiliation_candidates WHERE decision_note IS NOT NULL')" = 0 ] || fail 'a note on a pair in the copy'
-[ "$(read_rows 'SELECT count(*) FROM tg_affiliation_candidates')" = 1 ] || fail 'the decision on a pair did not come across'
-[ "$(read_rows 'SELECT count(*) FROM yt_channels')" = 3 ] || fail 'the YouTube records did not come across'
-[ "$(read_rows 'SELECT count(*) FROM yt_raw_channels')" = 1 ] || fail 'the YouTube data did not come across'
+# The pair of the dump, and not the table's size: the schedules are back by now, and
+# one a tick of theirs missed while they stood suspended runs the moment they are.
+[ "$(read_rows 'SELECT count(*) FROM tg_affiliation_candidates WHERE channel_a = 4 AND channel_b = 5')" = 1 ] ||
+	fail 'the decision on a pair did not come across'
+# The dump's own records and payload, by their ids: the families pass buys a
+# payload for a channel about to be named on a card and holding none, and the
+# day's offers give a record to a channel the inventory does not hold.
+[ "$(read_rows "SELECT count(*) FROM yt_channels WHERE channel_id IN ('UCfake000000000000000000', 'UCfakeSeedEnglish0000000', 'UCfakeSeedRussian0000000')")" = 3 ] ||
+	fail 'the YouTube records did not come across'
+[ "$(read_rows "SELECT count(*) FROM yt_raw_channels WHERE channel_id = 'UCfake000000000000000000'")" = 1 ] ||
+	fail 'the YouTube data did not come across'
 payload="$(read_rows "SELECT payload FROM tg_raw_messages WHERE msg_id = 10")"
 case "$payload" in *777000111* | *"A Fake"* | *"Another Fake"*) fail "a person in the copy: $payload" ;; esac
 case "$payload" in *"a public post"*) ;; *) fail 'the text did not come across' ;; esac
@@ -819,14 +860,28 @@ if grep -q 'Delivered through the bot: could not be proven' "$work/restore.log";
 else
 	[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band = 2147483647 AND delivered_at IS NOT NULL')" = 1 ] ||
 		fail 'the bot did not deliver the synthetic alert'
+	# By what each trial raised, and not by how many messages a topic holds: the
+	# schedules are back, and a job of theirs may have had the bot speak.
 	telegram_calls >"$work/telegram.txt"
-	grep -q '"method": "sendMessage"' "$work/telegram.txt" || fail 'the stand-in saw no message'
-	[ "$(sent_to -100000003 7303)" = 1 ] || fail 'the undelivered alert of the dump was sent, or the synthetic one was not'
+	synthetic="$(read_rows 'SELECT message_id FROM tg_alerts WHERE band = 2147483647')"
+	jq -s -e --argjson id "$synthetic" '[.[] | select(.method == "sendMessage" and .answered == $id
+		and .fields.message_thread_id == "7303")] | length == 1' "$work/telegram.txt" >/dev/null ||
+		fail "the synthetic alert was not sent to the Telegram topic: $(jq -c -s '[.[] | select(.method == "sendMessage")
+			| {topic: .fields.message_thread_id, answered}]' "$work/telegram.txt")"
+	[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band <> 2147483647 AND message_id IS NOT NULL')" = 0 ] ||
+		fail 'an alert of the dump was sent'
 	ok "the bot delivers one alert, the synthetic one, and none of the dump, to the chat's Telegram topic"
 	grep -q 'YouTube: to the topics en,ru' "$work/restore.log" || fail 'the YouTube trial did not reach both topics'
-	[ "$(sent_to -100000003 7301)" = 1 ] || fail 'the English topic did not receive the YouTube trial'
-	[ "$(sent_to -100000003 7302)" = 1 ] || fail 'the Russian topic did not receive the YouTube trial'
-	[ "$(read_rows "SELECT count(*) FROM yt_raw_videos")" = 0 ] || fail 'the synthetic videos were left behind'
+	# What the trial raised: a synthetic video of a seed of each language.
+	for raised in 'itgTrialEn0 7301 English' 'itgTrialRu0 7302 Russian'; do
+		read -r video topic name <<<"$raised"
+		jq -s -e --arg video "$video" --arg topic "$topic" '[.[] | select(.method == "sendMessage"
+			and .fields.message_thread_id == $topic and (.fields.text | contains("watch?v=" + $video)))] | length == 1' \
+			"$work/telegram.txt" >/dev/null || fail "the $name topic did not receive the alert on $video"
+	done
+	# The trial's own videos, and not whatever a schedule has since collected.
+	[ "$(read_rows "SELECT count(*) FROM yt_raw_videos WHERE video_id LIKE 'itgTrial%'")" = 0 ] ||
+		fail 'the synthetic videos were left behind'
 	ok "a synthetic YouTube alert reaches each of the chat's YouTube topics, and is removed after"
 fi
 [ "$(read_rows 'SELECT count(*) FROM tg_baseline_runs WHERE completed_at IS NOT NULL')" -ge 1 ] || fail 'no baseline run on the copy'
@@ -1018,16 +1073,6 @@ kubectl -n "$namespace" set env deployment/itgraph-bot \
 	ALERT_POLL_SECONDS=2 >/dev/null
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
-
-until_true() { # <tries of a second> <what failed> <command...>
-	local tries=0 limit=$1 what=$2
-	shift 2
-	until "$@"; do
-		tries=$((tries + 1))
-		[ "$tries" -lt "$limit" ] || fail "$what"
-		sleep 1
-	done
-}
 
 digest_sent() { [ "$(read_rows "SELECT count(*) FROM yt_alerts WHERE video_id LIKE 'e2eDigest%' AND delivery = 'digest' AND route = 'en'")" = 24 ]; }
 until_true 120 'the digest of twenty-four held alerts did not go out' digest_sent
@@ -1264,6 +1309,170 @@ status_answered() {
 }
 until_true 60 '/status in the English topic was not answered there' status_answered
 ok '/status in a topic is answered in that topic, about YouTube'
+
+# --- the bot's listener, and the webhook behind its token -----------------------------
+
+say "the bot's health check answers, and its webhook takes /status once its token names the request"
+telegram_control reset
+# The suite alone brings a pod of its to the bot's port, both ways: the bot has
+# no route here, so no policy of the role's lets anything leave for it or
+# reach it. The listener is asked from such a pod, by what it answers; the
+# answers to what it dispatches are the stand-in's to see.
+bot=http://itgraph-bot.itgraph.svc
+webhook_secret=fakeWebhookSecretSetE
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-probe-asks-the-bot
+  namespace: $namespace
+spec:
+  podSelector:
+    matchLabels: {e2e/probe: "true"}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: itgraph-bot}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-probe-reaches-the-bot
+  namespace: $namespace
+spec:
+  podSelector:
+    matchLabels: {app: itgraph-bot}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {e2e/probe: "true"}
+      ports: [{protocol: TCP, port: 8080}]
+YAML
+ask_listener() { # [the webhook's token]: what the listener answered, a line each
+	probe "$namespace" e2e-bot-listener '{"e2e/probe": "true"}' \
+		"$(jq -n --arg script "$(cat "$here/e2e_webhook.py")" --arg address "$bot" --arg secret "${1:-}" \
+			'["python3", "-c", $script, $address] + (if $secret != "" then [$secret] else [] end)')"
+}
+if answers="$(ask_listener)"; then
+	:
+else
+	printf '%s\n' "$answers" >&2
+	fail 'the listener did not answer as it does where the bot polls'
+fi
+ok 'the health check answers where the bot polls, and there is no webhook to post to'
+
+# On its webhook: the token in the bot's environment, as the role gives it with a
+# route. No route is rendered here — the cluster has neither Traefik nor cert-manager.
+kubectl -n "$namespace" set env deployment/itgraph-bot TELEGRAM_WEBHOOK_SECRET="$webhook_secret" >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back on its webhook'
+if answers="$(ask_listener "$webhook_secret")"; then
+	:
+else
+	printf '%s\n' "$answers" >&2
+	fail 'the webhook did not refuse a request with no token or another, and take the secret'
+fi
+ok 'the health check answers on the webhook too; no token or another is refused; the secret is taken'
+until_true 60 '/status posted to the webhook was not answered' status_answered
+ok '/status posted to the webhook is answered in its topic, and nothing is answered to a refused request'
+
+# A route belongs where Telegram is collected, and with an issuer, and this cluster
+# has neither: refused before anything is asked. The address given is one nothing
+# listens on, so a refusal that failed to stop a run would reach no one.
+telegram_control reset
+role webhook -e itgraph_tg_api=http://127.0.0.1:1 -e itgraph_public_host=bot.example-invalid \
+	-e itgraph_webhook_secret="$webhook_secret" >"$work/webhook-uncollected.log" 2>&1 &&
+	fail 'a webhook was registered for an environment that does not collect'
+grep -q 'itgraph_tg_collection is false' "$work/webhook-uncollected.log" ||
+	fail 'the registration was not refused for not collecting'
+role main -e itgraph_tg_api=http://127.0.0.1:1 -e itgraph_public_host=bot.example-invalid \
+	-e itgraph_webhook_secret="$webhook_secret" >"$work/route-uncollected.log" 2>&1 &&
+	fail 'a route was deployed for an environment that does not collect'
+grep -q 'itgraph_tg_collection is false' "$work/route-uncollected.log" ||
+	fail 'the deploy was not refused for not collecting'
+role main -e itgraph_tg_api=http://127.0.0.1:1 -e itgraph_tg_collection=true \
+	-e itgraph_public_host=bot.example-invalid -e itgraph_webhook_secret="$webhook_secret" >"$work/route-unissued.log" 2>&1 &&
+	fail 'a route was deployed with no issuer for its certificate'
+grep -q 'itgraph_cluster_issuer' "$work/route-unissued.log" || fail 'the deploy was not refused for having no issuer'
+telegram_calls | jq -s -e 'map(select(.method == "deleteWebhook" or .method == "setWebhook")) == []' >/dev/null ||
+	fail 'a refused run asked something of the Bot API'
+ok 'a route is refused where nothing is collected and where no issuer is given, before anything is asked'
+
+# The registration: a run of the role's own, from this machine to the stand-in, which
+# the cluster alone can name — so through a port forwarded for it. Asked for an
+# environment that collects.
+kubectl -n e2e-telegram port-forward deployment/telegram :8081 >"$work/forward.log" 2>&1 &
+forward=$!
+forwarded=""
+for _ in $(seq 30); do
+	forwarded="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) -> 8081$/\1/p' "$work/forward.log" | head -1)"
+	[ -n "$forwarded" ] && break
+	sleep 1
+done
+[ -n "$forwarded" ] || {
+	cat "$work/forward.log" >&2
+	fail 'the stand-in could not be forwarded'
+}
+role webhook -e itgraph_tg_collection=true -e itgraph_tg_api="http://127.0.0.1:$forwarded" \
+	-e itgraph_public_host=bot.example-invalid -e itgraph_webhook_secret="$webhook_secret" >"$work/webhook.log" 2>&1 || {
+	tail -20 "$work/webhook.log" >&2
+	fail 'registering the webhook failed'
+}
+telegram_calls | jq -s -e --arg secret "$webhook_secret" '
+	[.[] | select(.method == "deleteWebhook" or .method == "setWebhook")
+	 | if .method == "setWebhook" then {method, fields} else {method} end]
+	== [{method: "deleteWebhook"},
+	    {method: "setWebhook", fields: {url: "https://bot.example-invalid/itgraph/webhook",
+	                                    secret_token: $secret, allowed_updates: ["message", "callback_query"]}}]' >/dev/null ||
+	fail "the webhook was not taken off and put on as the role is asked to: $(telegram_calls |
+		jq -c -s '[.[] | select(.method == "deleteWebhook" or .method == "setWebhook")]')"
+grep -qF "Telegram posts the bot's updates to https://bot.example-invalid/itgraph/webhook" "$work/webhook.log" ||
+	fail 'the registration did not say where the updates are posted'
+ok 'the webhook entry point takes the webhook off, then registers the address, the token and the two update types'
+role webhook -e itgraph_tg_collection=true -e itgraph_tg_api="http://127.0.0.1:$forwarded" \
+	-e itgraph_public_host=bot.example-invalid -e itgraph_webhook_secret="$webhook_secret" \
+	-e itgraph_webhook_drop_pending=true >"$work/webhook-dropped.log" 2>&1 || {
+	tail -20 "$work/webhook-dropped.log" >&2
+	fail 'registering the webhook to drop the pending updates failed'
+}
+telegram_calls | jq -s -e '
+	([.[] | select(.method == "deleteWebhook" or .method == "setWebhook") | .method]
+	 == ["deleteWebhook", "setWebhook", "deleteWebhook", "setWebhook"])
+	and ([.[] | select(.method == "setWebhook") | .fields.drop_pending_updates] == [null, true])' >/dev/null ||
+	fail 'the pending updates were not dropped where asked alone'
+# Quoted in the set of inputs, as a token with a colon in it is.
+bot_token="$(sed -n 's/^itgraph_bot_token: //p' "$here/inputs/e2e.yml" | tr -d "'\"")"
+[ -n "$bot_token" ] || fail "the suite's set of inputs names no bot token"
+for log in "$work/webhook.log" "$work/webhook-dropped.log" "$work/webhook-uncollected.log" \
+	"$work/route-uncollected.log" "$work/route-unissued.log"; do
+	! grep -qF "$bot_token" "$log" || fail 'a run about the route showed the bot token'
+	! grep -qF "$webhook_secret" "$log" || fail 'a run about the route showed the webhook secret'
+done
+ok 'the pending updates are dropped only where asked, and no run about the route shows either token or secret'
+kill "$forward" 2>/dev/null || true
+wait "$forward" 2>/dev/null || true
+
+# Back on polling, and the object as the role renders it: `set env` leaves an empty
+# list behind where there was none. The suite takes the webhook off the bot by hand,
+# where a deploy that took the route away would tell Telegram first: this cluster
+# never has a route, and the stand-in serves `getUpdates` whatever is registered, so
+# it stands in for nothing of that step.
+kubectl -n "$namespace" set env deployment/itgraph-bot TELEGRAM_WEBHOOK_SECRET- >/dev/null
+if kubectl -n "$namespace" get deployment itgraph-bot -o json | jq -e '.spec.template.spec.containers[0].env == []' >/dev/null; then
+	kubectl -n "$namespace" patch deployment itgraph-bot --type=json \
+		-p '[{"op": "remove", "path": "/spec/template/spec/containers/0/env"}]' >/dev/null
+fi
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back on polling'
+kubectl -n "$namespace" delete networkpolicy e2e-probe-asks-the-bot e2e-probe-reaches-the-bot >/dev/null
+telegram_control reset
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 6, date: $at,
+	chat: {id: -100000003, type: "supergroup", is_forum: true}, message_thread_id: 7301, is_topic_message: true,
+	from: {id: 7, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
+	entities: [{type: "bot_command", offset: 0, length: 16}]}}')"
+until_true 60 'the bot did not take updates by polling again' status_answered
+ok 'the bot is back on polling'
 
 # --- the top-comments button under an alert ------------------------------------------
 

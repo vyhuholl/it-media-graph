@@ -1,5 +1,9 @@
 # The alert bot. Recreate, like the collector: one poller per bot token. No session
 # volume and no way to the proxy: it speaks the Bot API, from the host's address.
+#
+# It listens on one HTTP port: for the cluster's probes, in every environment,
+# and — where the inputs give the bot a route — for the updates Telegram posts
+# to it. The Service and the probes are rendered always; the route only then.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,3 +22,77 @@ spec:
       annotations:
         itgraph/config-checksum: {{ __itgraph_checksums.bot | to_json }}
     spec: {{ __itgraph_bot_spec | to_json }}
+---
+# The bot's one port, by name, inside the cluster: what its route leads to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: itgraph-bot
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  type: ClusterIP
+  selector:
+    app: itgraph-bot
+  ports:
+    - {name: http, port: 80, targetPort: http}
+{% if __itgraph_has_webhook | bool %}
+---
+# The route's prefix comes off on the way in: the bot itself serves /webhook and
+# /healthz, and knows nothing of the path it is reached by.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-prefix
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  stripPrefix:
+    prefixes:
+      - {{ itgraph_public_path | to_json }}
+---
+# Two paths and no more: what Telegram posts to, and what says the bot is up —
+# on the one host, over TLS, and nothing else of the bot's.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: itgraph-bot
+  namespace: {{ itgraph_namespace | to_json }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: {{ (itgraph_namespace ~ '-strip-prefix@kubernetescrd') | to_json }}
+spec:
+  ingressClassName: {{ itgraph_ingress_class | to_json }}
+  tls:
+    - hosts:
+        - {{ itgraph_public_host | to_json }}
+      secretName: itgraph-bot-tls
+  rules:
+    - host: {{ itgraph_public_host | to_json }}
+      http:
+        paths:
+{% for path in ("webhook", "healthz") %}
+          - path: {{ (itgraph_public_path ~ "/" ~ path) | to_json }}
+            pathType: Exact
+            backend:
+              service:
+                name: itgraph-bot
+                port:
+                  name: http
+{% endfor %}
+---
+# The route's certificate, asked of the cluster's issuer: a route is given with
+# one. Its challenge is brought to a solver of cert-manager's, up in this
+# namespace while the certificate is issued: network-policies.yaml.j2 admits it
+# on its port.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: itgraph-bot-tls
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  secretName: itgraph-bot-tls
+  issuerRef:
+    name: {{ itgraph_cluster_issuer | to_json }}
+    kind: ClusterIssuer
+  dnsNames:
+    - {{ itgraph_public_host | to_json }}
+{% endif %}

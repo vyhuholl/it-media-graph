@@ -4,13 +4,20 @@ the bot asked. No real token ever reaches it.
 
 What it answers, and what the suite steers through `/control/…`:
 
-* messages are numbered, as Telegram numbers them;
+* messages are numbered, as Telegram numbers them, and each call is kept with
+  the number it was answered (`answered`);
 * `getChat` knows every chat, and a chat whose id is below zero is a forum —
   as the one alert chat is, with its three topics;
 * a topic the suite names through `/control/refuse` is refused as Telegram
   refuses a deleted one, until `/control/reset`;
 * updates the suite queues through `/control/enqueue` are handed out by the next
-  `getUpdates`, once each.
+  `getUpdates`, once each;
+* `deleteWebhook` and `setWebhook` — asked by the role, over JSON where the bot
+  asks over a form — are answered as done, or one of them is refused with the
+  words given to `/control/refuse-webhook`, until `/control/reset`.
+
+Started as a script it listens on 8081. A test loads it as a module and serves
+its handler on an address of its own.
 """
 
 import http.server
@@ -19,10 +26,14 @@ import threading
 import time
 from urllib.parse import parse_qs
 
+PORT = 8081
+
 lock = threading.Lock()
 calls = []
 updates = []
 refused = set()
+# The method of the webhook refused next, and the words it is refused in.
+webhook_refusal = None
 numbers = {"message": 0, "update": 0}
 
 GIFTS = {
@@ -44,6 +55,7 @@ def answer(handler, body, status=200):
 
 
 def control(handler, action, raw):
+    global webhook_refusal
     with lock:
         if action == "enqueue":
             update = json.loads(raw)
@@ -52,10 +64,24 @@ def control(handler, action, raw):
             updates.append(update)
         elif action == "refuse":
             refused.add(str(json.loads(raw)["thread"]))
+        elif action == "refuse-webhook":
+            asked = json.loads(raw)
+            webhook_refusal = (
+                asked.get("method", "setWebhook"),
+                asked["description"],
+            )
         elif action == "reset":
             calls.clear()
             refused.clear()
+            webhook_refusal = None
     return answer(handler, {"ok": True})
+
+
+def fields_of(handler, raw):
+    """What a call asked: a JSON body as it is, a form's values one each."""
+    if handler.headers.get_content_type() == "application/json":
+        return json.loads(raw)
+    return {k: v[0] for k, v in parse_qs(raw.decode(errors="replace")).items()}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -79,15 +105,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not handed:
                 time.sleep(1)
             return answer(self, {"ok": True, "result": handed})
-        fields = {
-            k: v[0] for k, v in parse_qs(raw.decode(errors="replace")).items()
-        }
+        fields = fields_of(self, raw)
+        call = {"method": method, "fields": fields}
         with lock:
-            calls.append(
-                {
-                    "method": method,
-                    "fields": fields,
-                }
+            calls.append(call)
+            refusal = webhook_refusal
+        if refusal is not None and method == refusal[0]:
+            return answer(
+                self,
+                {"ok": False, "error_code": 400, "description": refusal[1]},
+                status=400,
             )
         if method == "getMe":
             return answer(
@@ -132,6 +159,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with lock:
                 numbers["message"] += 1
                 number = numbers["message"]
+            # Kept with the call: who was sent a message holds its number, and
+            # looks for it here.
+            call["answered"] = number
             return answer(
                 self,
                 {
@@ -146,7 +176,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     },
                 },
             )
+        if method == "setWebhook":
+            return answer(
+                self,
+                {"ok": True, "result": True, "description": "Webhook was set"},
+            )
+        if method == "deleteWebhook":
+            return answer(
+                self,
+                {
+                    "ok": True,
+                    "result": True,
+                    "description": "Webhook was deleted",
+                },
+            )
         return answer(self, {"ok": True, "result": True})
 
 
-http.server.ThreadingHTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+if __name__ == "__main__":
+    http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

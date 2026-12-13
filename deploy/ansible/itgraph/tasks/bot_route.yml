@@ -1,0 +1,14 @@
+---
+# Whether the bot's route stands on the cluster: the Ingress that brings it in.
+# A run reads it under the lock, where it decides what to tell Telegram, and a
+# check — which takes no lock — reads it to say what a run would.
+
+# In a namespace that does not exist yet nothing can stand, and none is asked of it.
+- name: Look for the bot's route
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_in_namespace + ['get', 'ingress', 'itgraph-bot', '-o', 'name', '--ignore-not-found'] }}
+  when: __itgraph_namespace_found.stdout | length > 0
+  register: __itgraph_route_found
+  check_mode: false
+  changed_when: false

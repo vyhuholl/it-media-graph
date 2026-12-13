@@ -3,6 +3,7 @@
 Import ``settings`` from here; no other module reads ``os.environ``.
 """
 
+import re
 import shutil
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -33,6 +34,11 @@ DEFAULT_BACKUP_DIR = Path.home() / "itgraph-backups"
 def _codes(value: str) -> frozenset[str]:
     """A setting's codes, comma-separated, without the blanks around them."""
     return frozenset(code.strip() for code in value.split(",") if code.strip())
+
+
+# What Telegram accepts as a webhook's secret token: 1 to 256 characters
+# of letters, digits, `_` and `-`, and nothing else.
+_WEBHOOK_SECRET = re.compile(r"[A-Za-z0-9_-]{1,256}")
 
 
 class ProxyType(StrEnum):
@@ -666,6 +672,17 @@ class Settings(BaseSettings):
     # depends on Telegram.
     telegram_bot_api_url: HttpUrl | None = None
 
+    # How the bot is handed updates. Set, Telegram pushes each one to the
+    # bot's `POST /webhook`, naming the request with this token in a
+    # header — and a request without it is refused. Unset or blank, the
+    # bot asks for updates by long polling: what an environment does that
+    # gives the bot no public address. The token is a `SecretStr` on the
+    # bot token's footing, since whoever holds it can forge an update.
+    # `setWebhook` takes it from one alphabet alone, so one outside it is
+    # refused when settings load rather than by Telegram, on the run that
+    # first registers the webhook.
+    telegram_webhook_secret: SecretStr | None = None
+
     # --- YouTube ------------------------------------------------------
     #
     # Everything YouTube is read with one API key against one daily
@@ -1187,6 +1204,7 @@ class Settings(BaseSettings):
     @field_validator(
         "telegram_api_id",
         "telegram_api_hash",
+        "telegram_webhook_secret",
         "youtube_api_key",
         "youtube_summaries_api_key",
         "postgres_container",
@@ -1391,6 +1409,27 @@ class Settings(BaseSettings):
                 "meaning no alerts"
             )
         return self
+
+    @field_validator("telegram_webhook_secret", mode="after")
+    @classmethod
+    def _the_webhook_secret_is_in_telegram_s_alphabet(
+        cls, value: SecretStr | None
+    ) -> SecretStr | None:
+        """Refuse a token `setWebhook` would refuse.
+
+        The alphabet is Telegram's own for it. Said here, where the
+        message names the setting and not the token, rather than on the
+        run that first registers the webhook.
+        """
+        if value is not None and not _WEBHOOK_SECRET.fullmatch(
+            value.get_secret_value()
+        ):
+            raise ValueError(
+                "telegram_webhook_secret must be 1 to 256 characters of "
+                "letters, digits, `_` and `-`, and nothing else: what "
+                "Telegram accepts as a webhook's secret token"
+            )
+        return value
 
     @model_validator(mode="after")
     def _scoring_window_reaches_the_last_band(self) -> Self:
