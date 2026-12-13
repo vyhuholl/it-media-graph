@@ -397,7 +397,7 @@ Offline/DB-only display of top stored comments: `ceil(COMMENTS_SHARE * C)` clamp
 
 ```bash
 uv run itgraph embed                              # nightly backfill/incremental vectorization (DB-only)
-uv run itgraph search "why do pods get evicted" [--source tg|yt|all] [--top 5]
+uv run itgraph search "why do pods get evicted" [--source tg|yt|all] [--top 5] [--days N | [--start DAY] [--end DAY]]
 ```
 
-Embeds Telegram posts, YouTube titles+descriptions, video summaries, and chunked English/Russian subtitle tracks (~150s speech per chunk in `yt_subtitle_chunk_embeddings`) using `intfloat/multilingual-e5-small` bundled in the image. `search` ranks all vectors in memory by cosine similarity (same-language matches score slightly higher across platforms; pass `--source` to isolate one).
+Embeds Telegram posts, YouTube titles+descriptions, video summaries, and chunked English/Russian subtitle tracks (~150s speech per chunk in `yt_subtitle_chunk_embeddings`) using `intfloat/multilingual-e5-small` bundled in the image. `search` ranks all vectors in memory by cosine similarity (same-language matches score slightly higher across platforms; pass `--source` to isolate one); `--days` (`-d`, today and `N` days before it) or `--start` / `--end` (inclusive dates or ISO 8601 moments) narrow what is ranked to the texts published within them, by UTC date.

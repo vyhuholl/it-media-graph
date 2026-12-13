@@ -1,10 +1,12 @@
 """The two commands over the throwaway database, with the model faked.
 
-The commands own only their wiring — load the model from its settings
-path, one ``Database``, one call, print — so that is all these tests
-check: the loop runs against the real schema, the summary is the
-command's line, and a database with nothing embedded is answered with a
-sentence rather than an error.
+``embed`` owns only its wiring — load the model from its settings path,
+one ``Database``, one call, print — while ``search`` also owns the
+reading of days (``--days``, ``--start``, ``--end``, and the hidden
+``--now`` into UTC instants, refusing impossible ranges before touching
+the model or database, and naming empty days). Everything else in the
+tests checks the wiring against the real schema and that a database with
+nothing embedded is answered with a sentence rather than an error.
 
 Sync tests on purpose: the command runs its own ``asyncio.run``, and a
 loop still running in a fixture would refuse the start. Seeding uses
@@ -12,12 +14,15 @@ loop still running in a fixture would refuse the start. Seeding uses
 """
 
 import asyncio
+import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from embedfakes import FakeEmbeddingModel, vector
 from typer.testing import CliRunner
+from ytfakes import channel_id
 
 from itgraph.cli import app
 from itgraph.db import session as db_session
@@ -34,6 +39,7 @@ from itgraph.db.models import (
     YtSubtitleEmbedding,
     YtSubtitleKind,
     YtSubtitleLang,
+    YtVideoEmbedding,
     YtVideoSummary,
 )
 from itgraph.embed import model as embed_model
@@ -137,7 +143,11 @@ def test_search_with_nothing_embedded_says_so_cleanly(
     result = runner.invoke(app, ["search", "anything"])
 
     assert result.exit_code == 0
-    assert "nothing to search yet" in result.output
+    assert (
+        result.output.strip()
+        == "nothing to search yet: no text has been embedded by the configured "
+        "model"
+    )
 
 
 def _seed_fragment(url: str) -> None:
@@ -338,7 +348,639 @@ def test_the_help_says_a_video_is_found_by_its_title_its_summary_or_its_chunks()
     assert search_help.exit_code == 0
     assert "by their summary" in said
     assert "the best of its three vectors" in said
+    assert "-d" in said
+    assert "--days" in said
+    assert "--start" in said
+    assert "--end" in said
+    assert "--now" not in said
     assert embed_help.exit_code == 0
     assert "A video's summary is embedded as one text" in " ".join(
         embed_help.output.split()
     )
+
+
+def _post_link(msg_id: int) -> str:
+    return f"https://t.me/fake_named/{msg_id}"
+
+
+def _video_link(number: int) -> str:
+    return f"https://www.youtube.com/watch?v=fakevideo{number:02d}"
+
+
+def _seed_dated(
+    url: str,
+    *,
+    posts: Sequence[tuple[int, str]] = (),
+    videos: Sequence[tuple[int, str]] = (),
+) -> None:
+    """Seed embedded posts and videos with the given publication instants."""
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                if posts:
+                    session.add(
+                        Channel(
+                            tg_id=3,
+                            username="fake_named",
+                            status=ChannelStatus.SEED,
+                            discovered_via=DiscoverySource.MANUAL,
+                        )
+                    )
+                    await session.flush()
+                    for msg_id, published_at in posts:
+                        session.add(
+                            RawMessage(
+                                channel_id=3,
+                                msg_id=msg_id,
+                                payload={
+                                    "id": msg_id,
+                                    "message": f"post {msg_id}",
+                                    "date": published_at,
+                                },
+                            )
+                        )
+                    await session.flush()
+                    for msg_id, _ in posts:
+                        session.add(
+                            TgPostEmbedding(
+                                channel_id=3,
+                                msg_id=msg_id,
+                                model_key="multilingual-e5-small-o4",
+                                vec=vector(1.0),
+                            )
+                        )
+                for number, published_at in videos:
+                    video_id = f"fakevideo{number:02d}"
+                    session.add(
+                        YtRawVideo(
+                            video_id=video_id,
+                            payload={
+                                "snippet": {
+                                    "title": f"Fake Video {number}",
+                                    "channelId": channel_id(1),
+                                    "publishedAt": published_at,
+                                }
+                            },
+                            fetched_at=NOW,
+                            discovered_at=NOW,
+                            discovered_via=YtDiscoveryPath.FIRST,
+                            due_at=None,
+                        )
+                    )
+                await session.flush()
+                for number, _ in videos:
+                    session.add(
+                        YtVideoEmbedding(
+                            video_id=f"fakevideo{number:02d}",
+                            model_key="multilingual-e5-small-o4",
+                            content_hash=f"{number:064d}",
+                            vec=vector(1.0),
+                        )
+                    )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _seed_video_all_vectors(
+    url: str,
+    *,
+    inside_number: int,
+    inside_published: str,
+    outside_number: int,
+    outside_published: str,
+) -> None:
+    """Seed one video inside the range (leaning) and one outside it whose
+    title and description, summary, and chunk are each aligned with the query.
+    """
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                for number, published_at in (
+                    (inside_number, inside_published),
+                    (outside_number, outside_published),
+                ):
+                    session.add(
+                        YtRawVideo(
+                            video_id=f"fakevideo{number:02d}",
+                            payload={
+                                "snippet": {
+                                    "title": f"Fake Video {number}",
+                                    "channelId": channel_id(1),
+                                    "publishedAt": published_at,
+                                }
+                            },
+                            fetched_at=NOW,
+                            discovered_at=NOW,
+                            discovered_via=YtDiscoveryPath.FIRST,
+                            due_at=None,
+                        )
+                    )
+                await session.flush()
+                outside_id = f"fakevideo{outside_number:02d}"
+                session.add_all(
+                    [
+                        YtVideoEmbedding(
+                            video_id=f"fakevideo{inside_number:02d}",
+                            model_key="multilingual-e5-small-o4",
+                            content_hash="1" * 64,
+                            vec=vector(0.6, 0.8),
+                        ),
+                        YtVideoEmbedding(
+                            video_id=outside_id,
+                            model_key="multilingual-e5-small-o4",
+                            content_hash="2" * 64,
+                            vec=vector(1.0),
+                        ),
+                        YtRawSubtitle(
+                            video_id=outside_id,
+                            lang=YtSubtitleLang.EN,
+                            language="en",
+                            kind=YtSubtitleKind.ASR,
+                            lines=[
+                                {
+                                    "start": 754_000,
+                                    "duration": 900,
+                                    "text": "outside matching chunk",
+                                }
+                            ],
+                            fetched_at=NOW,
+                        ),
+                    ]
+                )
+                await session.flush()
+                session.add_all(
+                    [
+                        YtSubtitleEmbedding(
+                            video_id=outside_id,
+                            lang=YtSubtitleLang.EN,
+                            track_read_at=NOW,
+                            model_key="multilingual-e5-small-o4",
+                        ),
+                        YtVideoSummary(
+                            video_id=outside_id,
+                            lang=YtSubtitleLang.EN,
+                            track_read_at=NOW,
+                            summarizer_key="fake-summarizer",
+                            text="An invented summary outside the days.",
+                            input_tokens=1,
+                            output_tokens=1,
+                            summarized_at=NOW,
+                            vec=vector(1.0),
+                            model_key="multilingual-e5-small-o4",
+                        ),
+                    ]
+                )
+                await session.flush()
+                session.add(
+                    YtSubtitleChunkEmbedding(
+                        video_id=outside_id,
+                        chunk_no=1,
+                        first_line=0,
+                        last_line=0,
+                        vec=vector(1.0),
+                    )
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _refuse_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("refused range reached the model or database")
+
+    monkeypatch.setattr(
+        embed_model.EmbeddingModel, "load", staticmethod(refuse)
+    )
+    monkeypatch.setattr(db_session, "Database", refuse)
+
+
+def _error_text(output: str) -> str:
+    """Plain text of a Typer error box, unwrapped across its Rich borders."""
+    return " ".join(output.replace("│", " ").split())
+
+
+@pytest.mark.parametrize("flag", ["--days", "-d"])
+def test_search_the_last_few_days(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str, flag: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-21T08:00:00+00:00"),
+            (102, "2026-11-20T08:00:00+00:00"),
+            (103, "2026-11-19T08:00:00+00:00"),
+        ],
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "search",
+            "anything",
+            flag,
+            "1",
+            "--now",
+            "2026-11-21T12:00:00+00:00",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(101) in result.output
+    assert _post_link(102) in result.output
+    assert _post_link(103) not in result.output
+
+
+def test_search_today_alone(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-21T08:00:00+00:00"),
+            (102, "2026-11-20T08:00:00+00:00"),
+        ],
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "search",
+            "anything",
+            "--days",
+            "0",
+            "--now",
+            "2026-11-21T12:00:00+00:00",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(101) in result.output
+    assert _post_link(102) not in result.output
+
+
+def test_search_a_first_day(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-12T23:59:59+00:00"),
+            (102, "2026-11-13T09:00:00+00:00"),
+        ],
+        videos=[(1, "2026-11-15T10:00:00Z")],
+    )
+
+    result = runner.invoke(
+        app, ["search", "anything", "--start", "2026-11-13"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(102) in result.output
+    assert _video_link(1) in result.output
+    assert _post_link(101) not in result.output
+
+
+def test_search_a_last_day(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-10T12:00:00+00:00"),
+            (102, "2026-11-14T00:00:00+00:00"),
+        ],
+        videos=[(1, "2026-11-13T23:59:59Z")],
+    )
+
+    result = runner.invoke(app, ["search", "anything", "--end", "2026-11-13"])
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(101) in result.output
+    assert _video_link(1) in result.output
+    assert _post_link(102) not in result.output
+
+
+def test_search_a_first_and_a_last_day(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-12T23:00:00+00:00"),
+            (102, "2026-11-13T09:00:00+00:00"),
+            (103, "2026-11-15T01:00:00+00:00"),
+        ],
+        videos=[(1, "2026-11-14T18:00:00Z")],
+    )
+
+    result = runner.invoke(
+        app,
+        ["search", "anything", "--start", "2026-11-13", "--end", "2026-11-14"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(102) in result.output
+    assert _video_link(1) in result.output
+    assert _post_link(101) not in result.output
+    assert _post_link(103) not in result.output
+
+
+def test_search_a_video_outside_the_days(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_video_all_vectors(
+        cli_database,
+        inside_number=1,
+        inside_published="2026-11-13T12:00:00Z",
+        outside_number=2,
+        outside_published="2026-11-10T12:00:00Z",
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "search",
+            "anything",
+            "--source",
+            "yt",
+            "--top",
+            "1",
+            "--start",
+            "2026-11-13",
+            "--end",
+            "2026-11-13",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _video_link(1) in result.output
+    assert "fakevideo02" not in result.output
+
+
+def test_search_today_by_the_utc_date(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-20T23:30:00+00:00"),
+            (102, "2026-11-21T00:30:00+00:00"),
+        ],
+    )
+
+    # 2026-11-20T22:00:00-03:00 is 01:00 UTC on 2026-11-21: today is
+    # 2026-11-21 in UTC while still 2026-11-20 in the caller's zone.
+    result = runner.invoke(
+        app,
+        [
+            "search",
+            "anything",
+            "--days",
+            "0",
+            "--now",
+            "2026-11-20T22:00:00-03:00",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(102) in result.output
+    assert _post_link(101) not in result.output
+
+
+def test_search_a_day_s_edges(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-12T23:59:59+00:00"),
+            (102, "2026-11-13T00:00:00+00:00"),
+            (103, "2026-11-13T23:59:59+00:00"),
+            (104, "2026-11-14T00:00:00+00:00"),
+        ],
+    )
+
+    result = runner.invoke(
+        app,
+        ["search", "anything", "--start", "2026-11-13", "--end", "2026-11-13"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(102) in result.output
+    assert _post_link(103) in result.output
+    assert _post_link(101) not in result.output
+    assert _post_link(104) not in result.output
+
+
+def test_search_a_moment_near_midnight_in_another_zone(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            (101, "2026-11-12T12:00:00+00:00"),
+            (102, "2026-11-13T00:30:00+00:00"),
+        ],
+    )
+
+    result = runner.invoke(
+        app, ["search", "anything", "--end", "2026-11-13T01:00:00+03:00"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(101) in result.output
+    assert _post_link(102) not in result.output
+
+
+def test_search_a_moment_naming_no_zone(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(
+        cli_database,
+        posts=[
+            # 01:30 in +03:00, still 2026-11-12 in UTC.
+            (101, "2026-11-12T22:30:00+00:00"),
+            # Before 01:00 UTC on 2026-11-13, so only ranked when rounded
+            # to the start of the UTC day.
+            (102, "2026-11-13T00:30:00+00:00"),
+        ],
+    )
+
+    with monkeypatch.context() as context:
+        context.setenv("TZ", "Europe/Moscow")
+        if hasattr(time, "tzset"):
+            time.tzset()
+        result = runner.invoke(
+            app, ["search", "anything", "--start", "2026-11-13T01:00:00"]
+        )
+    if hasattr(time, "tzset"):
+        time.tzset()
+
+    assert result.exit_code == 0, result.output
+    assert _post_link(102) in result.output
+    assert _post_link(101) not in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "post_date", "expected"),
+    [
+        (
+            ["--start", "2026-11-13", "--end", "2026-11-13"],
+            "2026-11-20T09:00:00+00:00",
+            "nothing embedded on 2026-11-13",
+        ),
+        (
+            ["--days", "0", "--now", "2026-11-13T12:00:00+00:00"],
+            "2026-11-20T09:00:00+00:00",
+            "nothing embedded on 2026-11-13",
+        ),
+        (
+            ["--start", "2026-11-07", "--end", "2026-11-13"],
+            "2026-11-20T09:00:00+00:00",
+            "nothing embedded between 2026-11-07 and 2026-11-13",
+        ),
+        (
+            ["--days", "6", "--now", "2026-11-13T12:00:00+00:00"],
+            "2026-11-20T09:00:00+00:00",
+            "nothing embedded between 2026-11-07 and 2026-11-13",
+        ),
+        (
+            ["--start", "2026-11-01"],
+            "2026-10-31T09:00:00+00:00",
+            "nothing embedded from 2026-11-01",
+        ),
+        (
+            ["--end", "2026-11-01"],
+            "2026-11-20T09:00:00+00:00",
+            "nothing embedded up to 2026-11-01",
+        ),
+    ],
+)
+def test_search_nothing_published_in_the_days(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_database: str,
+    args: list[str],
+    post_date: str,
+    expected: str,
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_dated(cli_database, posts=[(101, post_date)])
+
+    result = runner.invoke(app, ["search", "anything", *args])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == expected
+
+
+def test_search_a_first_day_later_than_today_is_an_empty_range(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed(cli_database, with_embedding=True)
+
+    result = runner.invoke(
+        app, ["search", "anything", "--start", "2099-01-01"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "nothing embedded from 2099-01-01"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--days", "1", "--start", "2026-11-01"],
+        ["--days", "1", "--end", "2026-11-01"],
+        # Checked before `--start`'s value is parsed.
+        ["--days", "1", "--start", "13.11.2026"],
+    ],
+)
+def test_search_refuses_both_forms(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(app, ["search", "anything", *args])
+
+    assert result.exit_code == 2
+    assert (
+        "--days goes without --start and --end: it already names the "
+        "first and the last day"
+    ) in _error_text(result.output)
+
+
+@pytest.mark.parametrize("flag", ["--days", "-d"])
+def test_search_refuses_a_negative_count(
+    monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(app, ["search", "anything", flag, "-1"])
+
+    assert result.exit_code == 2
+    assert (
+        "Invalid value for '-d' / '--days': -1 is not in the range x>=0."
+    ) in _error_text(result.output)
+
+
+def test_search_refuses_a_last_day_before_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        ["search", "anything", "--start", "2026-11-05", "--end", "2026-11-01"],
+    )
+
+    assert result.exit_code == 2
+    assert "--end 2026-11-01 is before --start 2026-11-05" in _error_text(
+        result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "option", "value"),
+    [
+        (["--start", "13.11.2026"], "--start", "13.11.2026"),
+        (["--end", "13.11.2026"], "--end", "13.11.2026"),
+        # Checked before `--end` is compared with `--start`.
+        (
+            ["--start", "2026-11-05", "--end", "13.11.2026"],
+            "--end",
+            "13.11.2026",
+        ),
+    ],
+)
+def test_search_refuses_neither_a_date_nor_a_moment(
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    option: str,
+    value: str,
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(app, ["search", "anything", *args])
+
+    assert result.exit_code == 2
+    assert (
+        f"{option} is not a date or a moment, ISO 8601: {value}"
+    ) in _error_text(result.output)

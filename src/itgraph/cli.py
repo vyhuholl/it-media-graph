@@ -5273,6 +5273,47 @@ def embed() -> None:
     _run(run())
 
 
+def _day(value: str | None, option: str) -> date | None:
+    """`--start` or `--end` as a day, or ``None`` where it is not given.
+
+    A date or a moment, ISO 8601, read as `_moment` reads one and taken
+    as the UTC day it falls in. A moment naming no zone of its own is
+    UTC's: the day is UTC's, and one read in the process's zone would be
+    another day for the same command run from another machine.
+    """
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise typer.BadParameter(
+            f"{option} is not a date or a moment, ISO 8601: {value}"
+        ) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).date()
+
+
+def _opened(day: date | None) -> datetime | None:
+    """A day's first moment, UTC; ``None`` where that end is open."""
+    return (
+        None
+        if day is None
+        else datetime(day.year, day.month, day.day, tzinfo=UTC)
+    )
+
+
+def _nothing_embedded(first: date | None, last: date | None) -> str:
+    """The line for days that hold nothing embedded: which days."""
+    if first is None:
+        return f"nothing embedded up to {last}"
+    if last is None:
+        return f"nothing embedded from {first}"
+    if first == last:
+        return f"nothing embedded on {first}"
+    return f"nothing embedded between {first} and {last}"
+
+
 @app.command()
 def search(
     query: Annotated[
@@ -5285,6 +5326,34 @@ def search(
         Source,
         typer.Option(help="Where to look: Telegram, YouTube, or both."),
     ] = Source.ALL,
+    days: Annotated[
+        int | None,
+        typer.Option(
+            "-d",
+            "--days",
+            min=0,
+            help=(
+                "Search within today and this many days before it, by UTC "
+                "date: 0 is today alone."
+            ),
+        ),
+    ] = None,
+    start: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "The first day to search within, by UTC date: a date or a "
+                "moment, ISO 8601, taken as the day it falls in."
+            ),
+        ),
+    ] = None,
+    end: Annotated[
+        str | None,
+        typer.Option(
+            help="The last day to search within, inclusive: as --start."
+        ),
+    ] = None,
+    now: NowOption = None,
 ) -> None:
     """Find posts and videos by what they are about, not by their words.
 
@@ -5298,7 +5367,33 @@ def search(
     the chunk's time in the video and its link opens the video there. Says so and exits cleanly
     when nothing has been embedded yet. Reaches nothing beyond the
     database; run it through the console.
+
+    Given days, only the texts published within them are ranked: today
+    and the days before it with `--days`, or a first day and a last day
+    with `--start` and `--end`, either of them optional. A day is UTC's —
+    the date a line prints — and is given as a date or as a moment, taken
+    as the day it falls in. Days that hold nothing embedded are named,
+    and the command exits cleanly.
     """
+    if days is not None and (start is not None or end is not None):
+        raise typer.BadParameter(
+            "--days goes without --start and --end: it already names the "
+            "first and the last day"
+        )
+    first: date | None
+    last: date | None
+    if days is not None:
+        today = (_moment(now) or datetime.now(UTC)).astimezone(UTC).date()
+        first, last = today - timedelta(days=days), today
+    else:
+        first, last = _day(start, "--start"), _day(end, "--end")
+        if first is not None and last is not None and last < first:
+            raise typer.BadParameter(f"--end {last} is before --start {first}")
+    # The days as instants: a day opens at midnight UTC and ends at the
+    # next day's.
+    since = _opened(first)
+    until = _opened(None if last is None else last + timedelta(days=1))
+
     from itgraph.config import settings
     from itgraph.db.session import Database
     from itgraph.embed.model import EmbeddingModel
@@ -5309,13 +5404,21 @@ def search(
         database = Database()
         try:
             hits = await run_search(
-                database, model, query, top=top, source=source
+                database,
+                model,
+                query,
+                top=top,
+                source=source,
+                since=since,
+                until=until,
             )
         finally:
             await database.dispose()
         if not hits:
             typer.echo(
-                "nothing to search yet: no text has been embedded by the "
+                _nothing_embedded(first, last)
+                if since is not None or until is not None
+                else "nothing to search yet: no text has been embedded by the "
                 "configured model"
             )
             return

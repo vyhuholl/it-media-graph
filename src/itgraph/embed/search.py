@@ -12,6 +12,14 @@ by primary key, each filling its place and dropped, and what a result
 line prints is read after the ranking, for the rows that rank: the
 fields of every row at once were what grew with the corpus.
 
+Searched within a range of instants, every vector is still scored: the
+vectors are the cheap part to read and the dates the dear one. The keys
+of the texts published within the range are then read once from each
+source's raw table, and the scored rows outside them are dropped before
+the best are chosen — a video's day being that of its publication, by
+whichever of its vectors it is found. The keys are what the memory
+holds beside the matrix.
+
 A video is one candidate — by the best of its title and description,
 its summary and its chunks — so that one long video cannot fill a list
 with its moments. A hit by a chunk carries the chunk's time in the video
@@ -23,6 +31,8 @@ either does alone.
 import enum
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from itertools import compress
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -165,6 +175,27 @@ _SUMMARIES = _Kind(
 
 
 @dataclass(frozen=True)
+class _Raw:
+    """A source's raw table as a range of days reads it: the keys its
+    texts are known by, and the moment each was published — kept there,
+    and copied beside no vector."""
+
+    keys: str
+    moment: str
+
+
+_RAW_POSTS = _Raw(
+    keys="SELECT channel_id, msg_id FROM tg_raw_messages",
+    moment="(payload ->> 'date')::timestamptz",
+)
+
+_RAW_VIDEOS = _Raw(
+    keys="SELECT video_id FROM yt_raw_videos",
+    moment="(payload #>> '{snippet,publishedAt}')::timestamptz",
+)
+
+
+@dataclass(frozen=True)
 class _Scored:
     """One kind's rows as scored, in the order they were read: by key."""
 
@@ -279,6 +310,52 @@ async def _scored(
     vectors = vectors[: len(keys)]
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     return _Scored(vectors @ query, keys)
+
+
+async def _published_keys(
+    session: AsyncSession,
+    raw: _Raw,
+    since: datetime | None,
+    until: datetime | None,
+) -> set[tuple[int | str, ...]] | None:
+    """The keys of a source's texts published within the instants, or
+    ``None`` where the range is open: nothing is asked and nothing is
+    dropped.
+
+    At ``since`` or after it, and before ``until``; a half of the
+    statement is left out where that end of the range is open. The
+    statement casts every row's moment, so one that does not parse is
+    the database's error, not a text silently outside every range.
+    """
+    if since is None and until is None:
+        return None
+    bounds = []
+    if since is not None:
+        bounds.append(f"{raw.moment} >= :since")
+    if until is not None:
+        bounds.append(f"{raw.moment} < :until")
+    rows = await session.execute(
+        text(f"{raw.keys} WHERE {' AND '.join(bounds)}"),
+        {"since": since, "until": until},
+    )
+    return {tuple(row) for row in rows}
+
+
+def _narrowed(
+    scored: _Scored, published: set[tuple[int | str, ...]], columns: int
+) -> _Scored:
+    """A kind's scored rows kept to the keys among ``published``, each
+    matched by the first ``columns`` of its key.
+
+    A chunk's key is its video with the chunk's number, and a video is
+    published once: YouTube's three kinds are matched by one column.
+    """
+    within = np.fromiter(
+        (key[:columns] in published for key in scored.keys),
+        dtype=bool,
+        count=len(scored.keys),
+    )
+    return _Scored(scored.scores[within], list(compress(scored.keys, within)))
 
 
 def _best(scored: _Scored, platform: str, top: int) -> list[_Candidate]:
@@ -485,12 +562,18 @@ async def search(
     top: int = 20,
     source: Source = Source.ALL,
     model_key: str = MODEL_KEY,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[Hit]:
     """The sources' texts ranked against ``query``, best first.
 
+    Within a range where one is given — the texts published at ``since``
+    or after it and before ``until``, aware instants — and every text
+    where none is.
+
     Empty when there is nothing to search — no vector made by the
-    configured model in the sources asked for — which is a clean state,
-    not an error.
+    configured model in the sources asked for, or none published within
+    the range — which is a clean state, not an error.
     """
     vector = _decode(model.embed_query(query))
     async with database.session() as session:
@@ -498,22 +581,31 @@ async def search(
         youtube: list[_Candidate] = []
         if source.telegram:
             scored = await _scored(session, _POSTS, vector, model_key)
+            published = await _published_keys(
+                session, _RAW_POSTS, since, until
+            )
+            if published is not None:
+                scored = _narrowed(scored, published, columns=2)
             telegram = _best(scored, TELEGRAM, top)
         if source.youtube:
-            titles = _best(
-                await _scored(session, _VIDEOS, vector, model_key),
-                YOUTUBE,
-                top,
+            titles = await _scored(session, _VIDEOS, vector, model_key)
+            summaries = await _scored(session, _SUMMARIES, vector, model_key)
+            chunks = await _scored(session, _CHUNKS, vector, model_key)
+            # One set of videos for the three kinds: a video's day is
+            # that of its publication, by whichever of its vectors it is
+            # found.
+            published = await _published_keys(
+                session, _RAW_VIDEOS, since, until
             )
-            summaries = _best(
-                await _scored(session, _SUMMARIES, vector, model_key),
-                YOUTUBE,
-                top,
+            if published is not None:
+                titles = _narrowed(titles, published, columns=1)
+                summaries = _narrowed(summaries, published, columns=1)
+                chunks = _narrowed(chunks, published, columns=1)
+            youtube = _youtube(
+                _best(titles, YOUTUBE, top),
+                _best(summaries, YOUTUBE, top),
+                _best_chunks(chunks, top),
             )
-            chunks = _best_chunks(
-                await _scored(session, _CHUNKS, vector, model_key), top
-            )
-            youtube = _youtube(titles, summaries, chunks)
         # Both lists are best first; the stable sort keeps Telegram ahead
         # of YouTube at a tie.
         candidates = sorted(
