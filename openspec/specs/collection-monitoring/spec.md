@@ -7,7 +7,7 @@ What the project tells the shared monitoring: which series it serves, where they
 
 ### Requirement: The Series Are Served By A Process Of Their Own
 
-The system SHALL serve its series from one read-only process at `GET /metrics` on port 9090, in Prometheus's text format. That port SHALL serve no other path or method. A scrape SHALL change nothing and make no request to Telegram, YouTube or B2. Neither the collector nor the bot SHALL open a listening port.
+The system SHALL serve its series from one read-only process at `GET /metrics` on port 9090, in Prometheus's text format. That port SHALL serve no other path or method. A scrape SHALL change nothing and make no request to Telegram, YouTube or B2. The collector SHALL open no listening port; the bot SHALL listen only on port 8080 (for `GET /healthz` and, when configured, `POST /webhook`), SHALL NOT serve Prometheus metrics, and SHALL NOT listen on port 9090.
 
 #### Scenario: A scrape
 
@@ -31,7 +31,8 @@ The system SHALL serve its series from one read-only process at `GET /metrics` o
 #### Scenario: Nothing else listens
 
 - **WHEN** the collector and the bot are running
-- **THEN** neither has a listening socket
+- **THEN** the collector has no listening socket
+- **AND** the bot does not open port 9090 or serve `/metrics`, listening on port 8080 alone for `/healthz` and optional `/webhook`
 
 ### Requirement: The Series Come From What Is Already Recorded
 
