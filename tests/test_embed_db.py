@@ -23,9 +23,15 @@ rather than given a vector of the text it replaced.
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from embedfakes import FakeEmbeddingModel, FlakyModel, vector
 
-from itgraph.db.embed import _write_summaries, due_summaries, run_embed
+from itgraph.db.embed import (
+    _write_summaries,
+    due_summaries,
+    embed_video,
+    run_embed,
+)
 from itgraph.db.models import (
     Channel,
     ChannelStatus,
@@ -44,6 +50,7 @@ from itgraph.db.models import (
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import store_track
+from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.embed.model import MODEL_KEY
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
@@ -750,3 +757,96 @@ async def test_the_line_counts_the_summaries(database: Database) -> None:
         "embedded 0 Telegram and 1 YouTube texts, 1 summaries, and chunked "
         "1 subtitle tracks into 0 chunks (multilingual-e5-small-o4)"
     )
+
+
+# --- one video by fetch ---------------------------------------------------
+
+
+async def _seed_complete_video(
+    database: Database,
+    number: int,
+    *,
+    title: str = "A Title",
+    summary_text: str = "An invented summary.",
+    lines: Sequence[str] = ("one two", "three four"),
+) -> str:
+    """A video with a text, a searchable track and a stored summary."""
+    video = f"fakevideo{number:02d}"
+    async with database.session() as session:
+        session.add(
+            _video(
+                number,
+                _video_payload(title=title, description="A description."),
+            )
+        )
+        await session.flush()
+        session.add(
+            YtRawSubtitle(
+                video_id=video,
+                lang=ENGLISH,
+                language="en",
+                kind=YtSubtitleKind.ASR,
+                lines=_lines(lines),
+                fetched_at=NOW,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtVideoSummary(
+                video_id=video,
+                lang=ENGLISH,
+                track_read_at=NOW,
+                summarizer_key="fake-summarizer",
+                text=summary_text,
+                input_tokens=1,
+                output_tokens=1,
+                summarized_at=NOW,
+            )
+        )
+    return video
+
+
+async def test_embed_video_embeds_only_the_video_named(
+    database: Database,
+) -> None:
+    target = await _seed_complete_video(database, 1)
+    await _seed_complete_video(database, 2, title="Another Title")
+    model = FakeEmbeddingModel()
+
+    summary = await embed_video(database, model, video_id=target)
+
+    assert (summary.posts, summary.videos) == (0, 1)
+    assert (summary.summaries, summary.tracks, summary.chunks) == (1, 1, 1)
+    assert model.passages_seen == [
+        "A Title\n\nA description.",
+        "An invented summary.",
+        "one two three four",
+    ]
+    _, videos = await _embeddings(database)
+    assert [video_id for video_id, _, _ in videos] == [target]
+    assert [row[0] for row in await _subtitle_rows(database)] == [target]
+    assert [row[0] for row in await _chunks(database)] == [target]
+
+
+async def test_embed_video_leaves_an_embedded_video_alone(
+    database: Database,
+) -> None:
+    target = await _seed_complete_video(database, 1)
+    await embed_video(database, FakeEmbeddingModel(), video_id=target)
+
+    again = FakeEmbeddingModel()
+    summary = await embed_video(database, again, video_id=target)
+
+    assert again.passages_seen == []
+    assert (summary.videos, summary.summaries, summary.tracks) == (0, 0, 0)
+
+
+async def test_embed_video_refuses_a_video_not_stored(
+    database: Database,
+) -> None:
+    model = FakeEmbeddingModel()
+
+    with pytest.raises(YtVideoLookupError):
+        await embed_video(database, model, video_id="fakevideo99")
+
+    assert model.passages_seen == []

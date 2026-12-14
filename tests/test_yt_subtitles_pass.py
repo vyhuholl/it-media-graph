@@ -37,17 +37,24 @@ from itgraph.db.models import (
     YtSubtitleLang,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
+    YtUrgentVideo,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import (
     asked_in_last_day,
     due_videos,
+    enqueue_urgent,
     record_run,
     resume,
 )
+from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.yt import subtitles
 from itgraph.yt.subtitles import BOT_CHECK, NoRoute
-from itgraph.yt.subtitles_pass import SubtitlesSummary, run_subtitles
+from itgraph.yt.subtitles_pass import (
+    SubtitlesSummary,
+    fetch_video_subtitles,
+    run_subtitles,
+)
 
 EN = YtSubtitleLang.EN
 RU = YtSubtitleLang.RU
@@ -1250,5 +1257,363 @@ async def test_with_no_route_nothing_is_asked_and_nothing_recorded(
 
     with pytest.raises(NoRoute):
         await _run(database, pace)
+
+    assert await runs(database) == []
+
+
+# --- the urgent queue --------------------------------------------------------
+
+
+async def _queue(database: Database, *videos: str, at: datetime = NOW) -> None:
+    async with database.session() as session:
+        for video in videos:
+            await enqueue_urgent(session, video_id=video, at=at)
+
+
+async def queued(database: Database) -> list[str]:
+    """The videos in the urgent queue."""
+    async with database.session() as session:
+        rows = await session.scalars(select(YtUrgentVideo))
+    return [row.video_id for row in rows]
+
+
+async def _halt(database: Database) -> None:
+    """A run that ended on a bot check and that nobody has resumed."""
+    async with database.session() as session:
+        await record_run(
+            session,
+            started_at=NOW - HOUR,
+            finished_at=NOW - HOUR,
+            outcome=YtSubtitleRunOutcome.HALTED,
+            videos_due=0,
+            videos_read=0,
+            found=0,
+            none=0,
+            unreadable=0,
+            requests=2,
+            bytes=0,
+            error=BOT_CHECK,
+        )
+
+
+async def test_the_pass_reads_the_queue_first_and_keeps_a_read_video_queued(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    """Six hours old and not due by the schedule, a queued video is read
+    before those that are. One YouTube gives no track leaves the queue;
+    one it gives a track stays in it, for the summaries pass."""
+    due = await _videos(database, 1, 2, 3)
+    young = await seed_video(database, 4, published=NOW - 6 * HOUR, minutes=1)
+    engine.answers[young] = generated(young)
+    await _queue(database, young)
+    await _queue(database, due[1], at=NOW - HOUR)
+
+    summary = await _run(database, pace)
+
+    assert (summary.outcome, summary.due, summary.read, summary.found) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        4,
+        4,
+        1,
+    )
+    # The queue's, oldest queued first; then the schedule's, longest first.
+    assert engine.asked == [due[1], young, due[0], due[2]]
+    assert await queued(database) == [young]
+    row = await reading(database, young)
+    assert row is not None
+    assert (row.urgent_read_at, row.urgent_outcome, row.first_read_at) == (
+        NOW,
+        YtSubtitleReading.FOUND,
+        None,
+    )
+
+
+async def test_with_the_day_spent_a_queued_video_waits_queued(
+    database: Database,
+    engine: FakeEngine,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued video is held by the ceiling as any other, and stays
+    queued for the run that has room."""
+    video = (await _videos(database, 1, published=NOW - 6 * HOUR))[0]
+    await _queue(database, video)
+    monkeypatch.setattr(settings, "youtube_subtitles_daily_videos", 0)
+
+    held = await _run(database, pace)
+
+    assert (held.due, held.read, held.note, engine.asked) == (
+        1,
+        0,
+        "the day's ceiling is spent",
+        [],
+    )
+    assert await queued(database) == [video]
+
+    monkeypatch.setattr(settings, "youtube_subtitles_daily_videos", 1_000)
+    read = await _run(database, pace)
+
+    assert (read.read, read.none, engine.asked) == (1, 1, [video])
+    assert await queued(database) == []
+
+
+async def test_while_halted_a_queued_video_stays_queued(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1, published=NOW - 6 * HOUR))[0]
+    await _queue(database, video)
+    await _halt(database)
+
+    halted = await _run(database, pace)
+
+    assert (halted.outcome, engine.asked) == (YtSubtitleRunOutcome.HALTED, [])
+    assert await queued(database) == [video]
+
+
+async def test_a_failure_on_a_queued_video_leaves_it_queued(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1, published=NOW - 6 * HOUR))[0]
+    await _queue(database, video)
+    engine.answers[video] = route_down()
+
+    failed = await _run(database, pace)
+
+    assert failed.outcome is YtSubtitleRunOutcome.FAILED
+    assert await queued(database) == [video]
+
+
+# --- a reading by hand -------------------------------------------------------
+
+
+async def _fetch(
+    database: Database, pace: Pace, video: str
+) -> SubtitlesSummary:
+    return await fetch_video_subtitles(
+        database, video, clock=pace.clock, sleep=pace.sleep
+    )
+
+
+async def test_a_video_is_fetched_by_hand_however_young_under_ceilings_at_zero(
+    database: Database,
+    engine: FakeEngine,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "youtube_subtitles_daily_videos", 0)
+    monkeypatch.setattr(settings, "youtube_subtitles_run_videos", 0)
+    video = (await _videos(database, 1, published=NOW - 6 * HOUR))[0]
+    engine.answers[video] = generated(video)
+
+    summary = await _fetch(database, pace, video)
+
+    assert (summary.outcome, summary.due, summary.read, summary.found) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        1,
+        1,
+    )
+    assert engine.asked == [video]
+    # The gap before the track, as in any reading.
+    assert pace.slept == [3.0]
+    assert (summary.requests, summary.bytes) == (3, len(BODY))
+    assert (await track(database, video)) is not None
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.urgent_read_at, row.urgent_outcome, row.first_read_at) == (
+        NOW,
+        YtSubtitleReading.FOUND,
+        None,
+    )
+    recorded = await runs(database)
+    assert len(recorded) == 1
+    assert (
+        recorded[0].outcome,
+        recorded[0].videos_due,
+        recorded[0].videos_read,
+        recorded[0].found,
+        recorded[0].requests,
+        recorded[0].bytes,
+    ) == (
+        YtSubtitleRunOutcome.COMPLETE,
+        1,
+        1,
+        1,
+        3,
+        len(BODY),
+    )
+    # The scheduled first reading is still the video's at its age.
+    assert await _due(database) == []
+    async with database.session() as session:
+        _, later = await due_videos(session, now=NOW + 43 * HOUR, limit=100)
+    assert [due.video_id for due in later] == [video]
+
+
+async def test_a_fetched_video_past_its_first_age_is_owed_no_scheduled_reading(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = generated(video)
+
+    assert (await _fetch(database, pace, video)).found == 1
+
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.first_read_at, row.urgent_read_at) == (NOW, NOW)
+    assert await _due(database) == []
+
+
+async def test_a_video_nobody_stored_is_not_fetched(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    with pytest.raises(YtVideoLookupError, match=f"no video {video_id(9)}"):
+        await _fetch(database, pace, video_id(9))
+
+    assert engine.asked == []
+    assert await runs(database) == []
+
+
+async def test_a_broadcast_that_has_not_ended_is_not_fetched(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    live = await seed_video(
+        database,
+        1,
+        published=NOW - 5 * DAY,
+        broadcast={
+            "actualStartTime": (NOW - 3 * HOUR).strftime("%Y-%m-%dT%H:%M:%SZ")
+        },
+    )
+
+    with pytest.raises(YtVideoLookupError, match="broadcast has not ended"):
+        await _fetch(database, pace, live)
+
+    assert engine.asked == []
+    assert await runs(database) == []
+
+
+async def test_while_halted_a_fetch_asks_for_nothing_and_says_so(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    await _halt(database)
+
+    summary = await _fetch(database, pace, video)
+
+    assert (summary.outcome, summary.read, engine.asked) == (
+        YtSubtitleRunOutcome.HALTED,
+        0,
+        [],
+    )
+    assert summary.error is not None and summary.error.startswith(
+        "halted since"
+    )
+    assert [run.outcome for run in await runs(database)] == [
+        YtSubtitleRunOutcome.HALTED,
+        YtSubtitleRunOutcome.HALTED,
+    ]
+
+
+async def test_with_the_month_s_budget_spent_a_fetch_asks_for_nothing(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = generated(video)
+    async with database.session() as session:
+        await record_run(
+            session,
+            started_at=NOW - DAY,
+            finished_at=NOW - DAY,
+            outcome=YtSubtitleRunOutcome.COMPLETE,
+            videos_due=0,
+            videos_read=0,
+            found=0,
+            none=0,
+            unreadable=0,
+            requests=4,
+            bytes=250 * 1024**3,
+            error=None,
+        )
+
+    summary = await _fetch(database, pace, video)
+
+    assert (summary.read, summary.note, engine.asked) == (
+        0,
+        "the month's budget is spent",
+        [],
+    )
+    recorded = await runs(database)
+    assert (len(recorded), recorded[-1].videos_read) == (2, 0)
+
+
+async def test_a_bot_check_met_by_a_fetch_halts_every_later_run(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = bot_check(video)
+
+    summary = await _fetch(database, pace, video)
+
+    assert (summary.outcome, summary.error) == (
+        YtSubtitleRunOutcome.HALTED,
+        f"{video}: {BOT_CHECK}",
+    )
+    assert await reading(database, video) is None
+
+    # The next scheduled run asks for nothing until a person resumes it.
+    engine.asked.clear()
+    later = await _run(database, pace)
+    assert (later.outcome, engine.asked) == (YtSubtitleRunOutcome.HALTED, [])
+
+
+async def test_a_fetch_leaves_the_queue_only_where_no_track_was_found(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    videos = await _videos(database, 1, 2, 3, published=NOW - 6 * HOUR)
+    await _queue(database, *videos)
+    engine.answers[videos[0]] = generated(videos[0])
+    engine.answers[videos[2]] = refusal(videos[2], "Private video")
+
+    found = await _fetch(database, pace, videos[0])
+    none = await _fetch(database, pace, videos[1])
+    refused = await _fetch(database, pace, videos[2])
+
+    assert (found.found, none.none, refused.unreadable) == (1, 1, 1)
+    assert await queued(database) == [videos[0]]
+    row = await reading(database, videos[2])
+    assert row is not None
+    assert (row.urgent_outcome, row.reason) == (
+        YtSubtitleReading.UNREADABLE,
+        "Private video",
+    )
+
+
+async def test_a_failure_by_the_route_fails_the_fetch_naming_the_video(
+    database: Database, engine: FakeEngine, pace: Pace
+) -> None:
+    video = (await _videos(database, 1))[0]
+    engine.answers[video] = route_down()
+
+    summary = await _fetch(database, pace, video)
+
+    assert (summary.outcome, summary.error) == (
+        YtSubtitleRunOutcome.FAILED,
+        f"{video}: unable to download webpage",
+    )
+    row = await reading(database, video)
+    assert row is not None and (row.failures, row.urgent_read_at) == (1, None)
+
+
+async def test_with_no_route_a_fetch_refuses_before_any_request_and_any_run(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    pace: Pace,
+    pace_settings: None,
+) -> None:
+    video = (await _videos(database, 1))[0]
+    monkeypatch.setattr(settings, "proxy_host", None)
+
+    with pytest.raises(NoRoute):
+        await _fetch(database, pace, video)
 
     assert await runs(database) == []

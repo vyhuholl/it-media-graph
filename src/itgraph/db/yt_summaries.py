@@ -11,9 +11,15 @@ where one is stored, otherwise its Russian one — has no summary row of
 its language, its reading's time and the configured model, and no
 refusal under the same three. A record of another track or model counts
 as no record. While the backfill is off, only a video the poll loop
-still tracks is due. The order: inside the horizon before past it, never
-failed on the route before failed, longest first, and among one length
-the newest.
+still tracks is due — unless it is in the urgent queue, which is due
+whatever its age. The order: the queue's first, oldest queued first;
+then inside the horizon before past it, never failed on the route before
+failed, longest first, and among one length the newest.
+
+The urgent queue is ``YtUrgentVideo``, shared with the subtitles pass: a
+video put there to be summarized before its age — one just alerted about
+— leaves it as its summary or its refusal is written, and a run clears
+what an earlier one left behind.
 
 Nothing here asks a provider. The client lives in ``yt/summaries.py``
 and the pass that drives it in ``yt/summaries_pass.py``.
@@ -24,7 +30,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import (
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,20 +51,25 @@ from itgraph.db.models import (
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleLang,
+    YtSubtitleRead,
     YtSummaryRead,
     YtSummaryRun,
     YtSummaryRunOutcome,
+    YtUrgentVideo,
     YtVideoSummary,
 )
 from itgraph.db.yt_subtitles import REFERENCE, SECONDS, inside_horizon
+from itgraph.db.yt_videos import YtVideoLookupError
 
 __all__ = [
     "DueVideo",
     "Stored",
     "Track",
     "asked_in_last_day",
+    "dequeue_settled",
     "due_videos",
     "load_track",
+    "one_video",
     "open_halt",
     "record_attempt",
     "record_failure",
@@ -56,6 +77,7 @@ __all__ = [
     "record_run",
     "resume",
     "retry",
+    "settled",
     "store_summary",
     "stored",
     "tokens_in_last_month",
@@ -77,19 +99,28 @@ def summarizer() -> str:
 
 # A video's searchable track: its English one where one is stored, and
 # otherwise its Russian one — English sorted first, one row kept a video.
-_SEARCHABLE = (
-    select(
-        YtRawSubtitle.video_id.label("video_id"),
-        YtRawSubtitle.lang.label("lang"),
-        YtRawSubtitle.fetched_at.label("track_read_at"),
+# Given conditions, they narrow it: one video's track, for a summary by
+# hand.
+def _searchable(*conditions: Any) -> Any:
+    statement = (
+        select(
+            YtRawSubtitle.video_id.label("video_id"),
+            YtRawSubtitle.lang.label("lang"),
+            YtRawSubtitle.fetched_at.label("track_read_at"),
+        )
+        .distinct(YtRawSubtitle.video_id)
+        .order_by(
+            YtRawSubtitle.video_id,
+            (YtRawSubtitle.lang == YtSubtitleLang.EN).desc(),
+        )
     )
-    .distinct(YtRawSubtitle.video_id)
-    .order_by(
-        YtRawSubtitle.video_id,
-        (YtRawSubtitle.lang == YtSubtitleLang.EN).desc(),
-    )
-    .subquery("searchable")
-)
+    return statement.where(*conditions) if conditions else statement
+
+
+_SEARCHABLE = _searchable().subquery("searchable")
+
+# Whether a video is in the urgent queue: the outer join found it a row.
+_QUEUED = YtUrgentVideo.video_id.is_not(None)
 
 # Whether a video has ever failed on the route, under its track and model.
 _FAILED = func.coalesce(YtSummaryRead.failures, 0) > 0
@@ -110,6 +141,10 @@ def _about(model: type[YtVideoSummary | YtSummaryRead]) -> Any:
 
 
 def _due(now: datetime) -> Any:
+    """What is due: a seed's video whose searchable track has neither a
+    summary nor a refusal under the configured model — the urgent queue's
+    whatever their age, and the rest while the backfill is off only while
+    the poll loop still tracks them."""
     track = _SEARCHABLE.c
     conditions: list[Any] = [
         YtChannel.status == ChannelStatus.SEED,
@@ -121,18 +156,20 @@ def _due(now: datetime) -> Any:
         ),
     ]
     if not settings.youtube_summaries_backfill_enabled:
-        conditions.append(inside_horizon(now))
+        conditions.append(or_(_QUEUED, inside_horizon(now)))
     return (
         select(
             track.video_id,
             track.lang,
             track.track_read_at,
             func.coalesce(YtSummaryRead.failures, 0).label("failures"),
+            _QUEUED.label("urgent"),
         )
         .join(YtRawVideo, YtRawVideo.video_id == track.video_id)
         .join(YtChannel, YtChannel.channel_id == YtRawVideo.channel_id)
         .outerjoin(YtVideoSummary, _about(YtVideoSummary))
         .outerjoin(YtSummaryRead, _about(YtSummaryRead))
+        .outerjoin(YtUrgentVideo, YtUrgentVideo.video_id == track.video_id)
         .where(*conditions)
     )
 
@@ -142,13 +179,15 @@ class DueVideo:
     """One video whose track is to be summarized, and the track.
 
     ``failures`` is how many times the route has failed on the video
-    under this track and model.
+    under this track and model. ``urgent`` says the video is in the
+    urgent queue: to be summarized before its age.
     """
 
     video_id: str
     lang: YtSubtitleLang
     track_read_at: datetime
     failures: int = 0
+    urgent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,10 +217,11 @@ async def due_videos(
 ) -> tuple[int, Sequence[DueVideo]]:
     """How many videos are due, and the first ``limit`` of them.
 
-    With the backfill on, those the poll loop still tracks come before
-    any past its horizon, whatever their lengths. In each group, those
-    that have never failed come before any that has, the longest first,
-    and among one length the newest.
+    Those of the urgent queue come first, oldest queued first. With the
+    backfill on, those the poll loop still tracks come before any past its
+    horizon, whatever their lengths. In each group, those that have never
+    failed come before any that has, the longest first, and among one
+    length the newest.
     """
     statement = _due(now)
     total = (
@@ -190,7 +230,10 @@ async def due_videos(
         )
         or 0
     )
-    order: list[Any] = []
+    order: list[Any] = [
+        case((_QUEUED, 0), else_=1).asc(),
+        case((_QUEUED, YtUrgentVideo.queued_at)).asc().nulls_last(),
+    ]
     if settings.youtube_summaries_backfill_enabled:
         order.append(case((inside_horizon(now), 0), else_=1).asc())
     order += [
@@ -209,9 +252,107 @@ async def due_videos(
             lang=row.lang,
             track_read_at=row.track_read_at,
             failures=row.failures,
+            urgent=row.urgent,
         )
         for row in rows
     ]
+
+
+async def one_video(session: AsyncSession, *, video_id: str) -> DueVideo:
+    """One stored video's searchable track, as the due list hands it to
+    the pass — whatever the video's age and whether it is summarized: for
+    a summary by hand.
+
+    Raises ``YtVideoLookupError`` where no such video is stored, and
+    where it has no track to summarize.
+    """
+    if await session.get(YtRawVideo, video_id) is None:
+        raise YtVideoLookupError(f"no video {video_id} is stored")
+    row = (
+        await session.execute(_searchable(YtRawSubtitle.video_id == video_id))
+    ).first()
+    if row is None:
+        raise YtVideoLookupError(f"{video_id}: no searchable track is stored")
+    return DueVideo(
+        video_id=row.video_id, lang=row.lang, track_read_at=row.track_read_at
+    )
+
+
+async def settled(session: AsyncSession, video: DueVideo) -> str | None:
+    """Why a video needs no summary, where it needs none: it has one under
+    its current track and the configured model, or was refused under
+    them. ``None`` where it is to be asked."""
+    found = await stored(session, video_id=video.video_id)
+    assert found is not None, "one_video stored it"
+
+    def about(row: YtVideoSummary | YtSummaryRead) -> bool:
+        return (row.lang, row.track_read_at, row.summarizer_key) == (
+            video.lang,
+            video.track_read_at,
+            summarizer(),
+        )
+
+    if found.summary is not None and about(found.summary):
+        return "already summarized under its current track and model"
+    if (
+        found.read is not None
+        and found.read.refused_at is not None
+        and about(found.read)
+    ):
+        return "refused already under its current track and model"
+    return None
+
+
+async def dequeue_settled(session: AsyncSession) -> int:
+    """Take out of the urgent queue every video with nothing left for the
+    passes to do for it out of turn: its summary or its refusal is
+    recorded under its current track and the configured model, or the
+    subtitles pass read it and YouTube gave no track. Returns how many
+    left.
+
+    A summary and a refusal take their own video out as they are
+    written; this clears what a run that died before that left, and what
+    was queued for a video already done.
+    """
+    track = _SEARCHABLE.c
+    queued = YtUrgentVideo.video_id
+
+    def recorded(
+        model: type[YtVideoSummary | YtSummaryRead], *conditions: Any
+    ) -> Any:
+        return exists(
+            select(literal(1))
+            .select_from(
+                _SEARCHABLE.join(model, and_(_about(model), *conditions))
+            )
+            .where(track.video_id == queued)
+        )
+
+    read_trackless = and_(
+        ~exists(
+            select(YtRawSubtitle.video_id).where(
+                YtRawSubtitle.video_id == queued
+            )
+        ),
+        exists(
+            select(YtSubtitleRead.video_id).where(
+                YtSubtitleRead.video_id == queued,
+                YtSubtitleRead.urgent_read_at.is_not(None),
+            )
+        ),
+    )
+    gone = await session.scalars(
+        delete(YtUrgentVideo)
+        .where(
+            or_(
+                read_trackless,
+                recorded(YtVideoSummary),
+                recorded(YtSummaryRead, YtSummaryRead.refused_at.is_not(None)),
+            )
+        )
+        .returning(YtUrgentVideo.video_id)
+    )
+    return len(gone.all())
 
 
 async def load_track(session: AsyncSession, video: DueVideo) -> Track | None:

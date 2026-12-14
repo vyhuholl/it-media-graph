@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from itgraph.db.models import (
     TgPostEmbedding,
     YtRawSubtitle,
+    YtRawVideo,
     YtSubtitleChunkEmbedding,
     YtSubtitleEmbedding,
     YtSubtitleLang,
@@ -48,6 +49,7 @@ from itgraph.db.models import (
     YtVideoSummary,
 )
 from itgraph.db.session import Database
+from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.embed.chunks import Chunk, chunk
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
 
@@ -141,6 +143,44 @@ _DUE_SUMMARIES = text(
      WHERE s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL
      ORDER BY s.video_id
      LIMIT :batch
+"""
+)
+
+# The same three selections narrowed to one video, for `embed --fetch`:
+# the video's own rows are read and no other row of the corpus is.
+_DUE_VIDEO_ONE = text(
+    f"""
+    SELECT v.video_id AS video_id, {_YT_TEXT} AS body,
+           {_YT_HASH} AS content_hash
+      FROM yt_raw_videos v
+      LEFT JOIN yt_video_embeddings e ON e.video_id = v.video_id
+     WHERE v.video_id = :video_id
+       AND COALESCE(v.payload #>> '{{snippet,title}}', '') <> ''
+       AND (e.video_id IS NULL OR e.model_key != :model_key
+            OR e.content_hash != {_YT_HASH})
+"""
+)
+
+_DUE_SUMMARY_ONE = text(
+    """
+    SELECT s.video_id AS video_id, s.text AS text,
+           s.summarized_at AS summarized_at
+      FROM yt_video_summaries s
+     WHERE s.video_id = :video_id
+       AND (s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL)
+"""
+)
+
+_DUE_TRACK_ONE = text(
+    f"""
+    SELECT searchable.video_id AS video_id, searchable.lang AS lang
+      FROM ({_SEARCHABLE}) AS searchable
+      LEFT JOIN yt_subtitle_embeddings e ON e.video_id = searchable.video_id
+     WHERE searchable.video_id = :video_id
+       AND (e.video_id IS NULL
+        OR e.lang IS DISTINCT FROM searchable.lang
+        OR e.track_read_at IS DISTINCT FROM searchable.track_read_at
+        OR e.model_key != :model_key)
 """
 )
 
@@ -474,3 +514,104 @@ async def run_embed(
                     tracks=tracks_done,
                     chunks=chunks,
                 )
+
+
+async def embed_video(
+    database: Database,
+    model: EmbeddingModel,
+    *,
+    video_id: str,
+    model_key: str = MODEL_KEY,
+    batch: int = BATCH,
+) -> EmbedSummary:
+    """One stored video's missing or stale vectors, and nothing else.
+
+    What ``embed --fetch`` runs, and what an in-process caller such as the
+    topic radar invokes: each of the video's own selections is narrowed to
+    it, so no other row of the corpus is read. The video's text, its
+    summary and its searchable track are written in one transaction, as
+    the loop writes one video's track whole.
+
+    ``YtVideoLookupError`` is raised where the video is not stored,
+    before the model is asked for anything.
+    """
+    async with database.session() as session:
+        if await session.get(YtRawVideo, video_id) is None:
+            raise YtVideoLookupError(f"no video {video_id} is stored")
+
+    videos = summaries = tracks = chunks = 0
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                _DUE_VIDEO_ONE,
+                {"video_id": video_id, "model_key": model_key},
+            )
+        ).first()
+        if row is not None:
+            due_video = DueVideo(
+                video_id=row.video_id,
+                body=row.body,
+                content_hash=row.content_hash,
+            )
+            await _upsert_videos(
+                session,
+                [due_video],
+                model.embed_passages([due_video.body]),
+                model_key,
+            )
+            videos = 1
+
+        row = (
+            await session.execute(
+                _DUE_SUMMARY_ONE,
+                {"video_id": video_id, "model_key": model_key},
+            )
+        ).first()
+        if row is not None:
+            due_summary = DueSummary(
+                video_id=row.video_id,
+                text=row.text,
+                summarized_at=row.summarized_at,
+            )
+            await _write_summaries(
+                session,
+                [due_summary],
+                model.embed_passages([due_summary.text]),
+                model_key,
+            )
+            summaries = 1
+
+        row = (
+            await session.execute(
+                _DUE_TRACK_ONE,
+                {"video_id": video_id, "model_key": model_key},
+            )
+        ).first()
+        if row is not None:
+            due_track = DueTrack(
+                video_id=row.video_id, lang=YtSubtitleLang(row.lang)
+            )
+            # The row as it is now: a track replaced since the selection
+            # is chunked as its new self, at its new time.
+            stored = await session.get(
+                YtRawSubtitle, (due_track.video_id, due_track.lang)
+            )
+            if stored is not None:
+                pieces = _embed_chunks(model, stored.lines, batch)
+                await _write_tracks(
+                    session,
+                    [(due_track, stored.fetched_at, pieces)],
+                    model_key,
+                )
+                tracks = 1
+                chunks = len(pieces)
+
+        await session.commit()
+
+    return EmbedSummary(
+        posts=0,
+        videos=videos,
+        summaries=summaries,
+        tracks=tracks,
+        chunks=chunks,
+    )

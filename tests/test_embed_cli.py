@@ -984,3 +984,112 @@ def test_search_refuses_neither_a_date_nor_a_moment(
     assert (
         f"{option} is not a date or a moment, ISO 8601: {value}"
     ) in _error_text(result.output)
+
+
+# --- embed --fetch --------------------------------------------------------
+
+
+def _seed_videos(url: str, numbers: Sequence[int]) -> None:
+    """Stored videos with a title and no embedding at all."""
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                for number in numbers:
+                    session.add(
+                        YtRawVideo(
+                            video_id=f"fakevideo{number:02d}",
+                            payload={
+                                "snippet": {
+                                    "title": f"Fake Video {number}",
+                                    "channelId": channel_id(1),
+                                    "publishedAt": "2026-11-21T08:00:00Z",
+                                }
+                            },
+                            fetched_at=NOW,
+                            discovered_at=NOW,
+                            discovered_via=YtDiscoveryPath.FIRST,
+                            due_at=None,
+                        )
+                    )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _embedded_videos(url: str) -> list[str]:
+    async def run() -> list[str]:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                rows = (
+                    await session.execute(
+                        YtVideoEmbedding.__table__.select().order_by(
+                            YtVideoEmbedding.video_id
+                        )
+                    )
+                ).all()
+                return [row.video_id for row in rows]
+        finally:
+            await database.dispose()
+
+    return asyncio.run(run())
+
+
+def test_embed_fetch_embeds_one_video_and_leaves_the_others(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    model = FakeEmbeddingModel()
+    use_model(monkeypatch, model)
+    _seed_videos(cli_database, [1, 2])
+
+    result = runner.invoke(app, ["embed", "--fetch", "fakevideo01"])
+
+    assert result.exit_code == 0, result.output
+    assert model.passages_seen == ["Fake Video 1"]
+    assert _embedded_videos(cli_database) == ["fakevideo01"]
+    assert "embedded 0 Telegram and 1 YouTube texts" in result.output
+
+
+def test_embed_fetch_of_an_up_to_date_video_reports_nothing(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel())
+    _seed_videos(cli_database, [1])
+    runner.invoke(app, ["embed", "--fetch", "fakevideo01"])
+
+    again = FakeEmbeddingModel()
+    use_model(monkeypatch, again)
+    result = runner.invoke(app, ["embed", "--fetch", "fakevideo01"])
+
+    assert result.exit_code == 0, result.output
+    assert again.passages_seen == []
+    assert "0 subtitle tracks into 0 chunks" in result.output
+
+
+def test_embed_fetch_refuses_an_unknown_video(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    model = FakeEmbeddingModel()
+    use_model(monkeypatch, model)
+
+    result = runner.invoke(app, ["embed", "--fetch", "fakevideo99"])
+
+    assert result.exit_code == 1
+    assert "no video fakevideo99 is stored" in result.output
+    assert model.passages_seen == []
+
+
+def test_embed_fetch_names_a_youtube_video(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(
+        app, ["embed", "--fetch", "https://t.me/fake_named/10"]
+    )
+
+    assert result.exit_code == 2
+    assert "--fetch names a video" in _error_text(result.output)

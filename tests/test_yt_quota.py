@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from itgraph.db.models import YtCommand, YtQuotaPool
+from itgraph.db.yt_quota import POOL_OF
 from itgraph.yt_quota import general_cap, next_reset, quota_day
 
 
@@ -54,6 +56,12 @@ def test_a_moment_in_another_zone_is_the_same_moment() -> None:
     """A local clock is converted, not reinterpreted."""
     moscow = datetime.fromisoformat("2026-07-15T09:59:00+03:00")
     assert quota_day(moscow) == date(2026, 7, 14)
+
+
+def test_the_comments_command_spends_the_general_pool() -> None:
+    """`yt comments --fetch` is a command of the general pool, never the
+    poll loop's reserve."""
+    assert POOL_OF[YtCommand.COMMENTS] is YtQuotaPool.GENERAL
 
 
 @pytest.mark.parametrize(

@@ -653,6 +653,10 @@ class YtCommand(enum.StrEnum):
     # The unattended affiliation detection's: the payloads of the
     # channels the pairs it raised name, for the same reason.
     OFFER_FAMILIES = "offer-families"
+    # The comments of one video, read out of turn by `yt comments
+    # --fetch`: a `commentThreads.list` call, from the general pool like
+    # the refresh's own readings of comments.
+    COMMENTS = "comments"
 
 
 class YtSearchType(enum.StrEnum):
@@ -2836,6 +2840,13 @@ class YtCommentRead(Base):
     count the worked-out top is a share of, which is a comment reading's
     to hold and is copied nowhere else. A reading taken at or after the
     second age fills both.
+
+    The ``urgent_*`` columns hold a reading taken out of turn, before
+    any age is due — by ``yt comments --fetch``, for a video just alerted
+    about. It spends no age: the scheduled readings still run, and one
+    taken past an age fills that age too, so the same threads are not
+    asked for twice. The newest of the three is what
+    ``yt_raw_comment_threads`` holds.
     """
 
     __tablename__ = "yt_comment_reads"
@@ -2854,6 +2865,11 @@ class YtCommentRead(Base):
     )
     second_stored: Mapped[int | None] = mapped_column(Integer)
     second_total: Mapped[int | None] = mapped_column(Integer)
+    urgent_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    urgent_stored: Mapped[int | None] = mapped_column(Integer)
+    urgent_total: Mapped[int | None] = mapped_column(Integer)
 
     def __repr__(self) -> str:
         return f"YtCommentRead(video_id={self.video_id!r})"
@@ -2908,6 +2924,12 @@ class YtSubtitleRead(Base):
     YouTube was asked for the video, whatever came of it: what the daily
     ceiling counts. ``reason`` is YouTube's for a video it will not
     serve, or the operator's for one skipped by hand.
+
+    The ``urgent_*`` columns hold a reading taken out of turn, before
+    the first age — by ``yt subtitles --fetch``, or from the urgent
+    queue. It spends no age unless it finds the video unplayable, which
+    is final as a first reading's refusal is; one taken past an age
+    fills that age too, so the same track is not asked for twice.
     """
 
     __tablename__ = "yt_subtitle_reads"
@@ -2929,6 +2951,12 @@ class YtSubtitleRead(Base):
         DateTime(timezone=True)
     )
     second_outcome: Mapped[YtSubtitleReading | None] = mapped_column(
+        _pg_enum(YtSubtitleReading, "yt_subtitle_reading")
+    )
+    urgent_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    urgent_outcome: Mapped[YtSubtitleReading | None] = mapped_column(
         _pg_enum(YtSubtitleReading, "yt_subtitle_reading")
     )
     failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
@@ -2978,6 +3006,37 @@ class YtSubtitleRun(Base):
 
     def __repr__(self) -> str:
         return f"YtSubtitleRun(started_at={self.started_at})"
+
+
+class YtUrgentVideo(Base):
+    """A video queued to be enriched out of turn, and when it was queued.
+
+    The urgent queue: one row a video, holding nothing but its id and the
+    moment it was queued, which is the order the passes take them in. A
+    row is put there by whoever wants a video's subtitles and summary
+    before its age — a video just alerted about — and is taken out by the
+    passes themselves once each has done its part, or by a fetch by hand.
+    Nothing of the video is kept here: the id alone, and a video YouTube
+    stops returning takes its row with it.
+
+    The index is the queue's order, oldest first.
+    """
+
+    __tablename__ = "yt_urgent_videos"
+    __table_args__ = (
+        Index("ix_yt_urgent_videos_queued_at", "queued_at", "video_id"),
+    )
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    def __repr__(self) -> str:
+        return f"YtUrgentVideo(video_id={self.video_id!r})"
 
 
 class YtRawLookup(Base):

@@ -7,6 +7,7 @@ tests, as the other CLI tests are — the command runs its own event loop.
 """
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,6 +27,7 @@ from ytfakes import video_id
 
 from itgraph.cli import SKIPPED_BY_OPERATOR, _when, app
 from itgraph.config import ProxyType, settings
+from itgraph.db import session as db_session
 from itgraph.db.models import (
     YtQuotaDay,
     YtSubtitleKind,
@@ -48,6 +50,7 @@ BODY = (FIXTURES / "subtitles_track.xml").read_bytes()
 # horizon, whenever the suite runs — pinned to a date, the videos left the
 # horizon and nothing was due any more.
 NOW = datetime.now(UTC).replace(second=0, microsecond=0)
+HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 PUBLISHED = NOW - 10 * DAY
 
@@ -56,7 +59,13 @@ PUBLISHED = NOW - 10 * DAY
 def engine(monkeypatch: pytest.MonkeyPatch, cli_database: str) -> FakeEngine:
     """The pass's seam, behind a fake; and a route, so the command runs."""
     fake = FakeEngine()
-    monkeypatch.setattr(subtitles, "build_engine", lambda logger, spent: fake)
+
+    def build(logger: Any, spent: subtitles.Spent) -> FakeEngine:
+        # The real engine's requests are the run's; the fake's are too.
+        fake.spent = spent
+        return fake
+
+    monkeypatch.setattr(subtitles, "build_engine", build)
     monkeypatch.setattr(
         subtitles,
         "track_client",
@@ -287,6 +296,43 @@ def test_a_video_nobody_stored_says_so(
     assert "no such video is stored" in result.output
 
 
+def test_a_video_read_urgently_before_its_age_is_said_to_have_no_track(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    """A young video whose only reading was an urgent one: the read-back
+    says what it found, and when, and asks YouTube for nothing."""
+    _seeded(cli_database, 1)
+    young = video_id(2)
+    read_at = NOW - HOUR
+
+    async def read_out_of_turn() -> None:
+        database = Database(cli_database)
+        try:
+            await seed_video(database, 2, published=NOW - 6 * HOUR)
+            async with database.session() as session:
+                await record_reading(
+                    session,
+                    video=replace(
+                        due_video(young, NOW - 6 * HOUR), urgent=True
+                    ),
+                    outcome=YtSubtitleReading.NONE,
+                    at=read_at,
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(read_out_of_turn())
+
+    result = runner.invoke(app, ["yt", "subtitles", young])
+
+    assert result.exit_code == 0
+    assert result.output.strip() == (
+        "this video has no subtitle track on YouTube "
+        f"(read {_when(NOW - HOUR)})"
+    )
+    assert engine.asked == []
+
+
 # --- the flags ---------------------------------------------------------------
 
 
@@ -438,3 +484,168 @@ def test_with_no_route_the_command_refuses_before_any_request(
     assert "PROXY_HOST" in result.output
     assert _count(cli_database, YtSubtitleRun) == 0
     assert _count(cli_database, YtQuotaDay) == 0
+
+
+# --- a reading by hand -------------------------------------------------------
+
+
+def _link(number: int) -> str:
+    return f"https://www.youtube.com/watch?v={video_id(number)}"
+
+
+def test_fetch_reads_one_video_by_hand_under_the_daily_ceiling_at_zero(
+    cli_database: str,
+    engine: FakeEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seeded(cli_database, 1, 2)
+    for number in (1, 2):
+        engine.answers[video_id(number)] = generated(video_id(number))
+    monkeypatch.setattr(settings, "youtube_subtitles_daily_videos", 0)
+
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", _link(2)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == (
+        "due 1, read 1, found 1, none 0, unreadable 0, "
+        f"requests 3, bytes {len(BODY)}, complete"
+    )
+    # The video named, and not the other.
+    assert engine.asked == [video_id(2)]
+    assert _count(cli_database, YtSubtitleRun) == 1
+    row = _row(cli_database, video_id(2))
+    assert row is not None
+    # Ten days old: the reading stands for the scheduled first one too.
+    assert (row.urgent_outcome, row.first_outcome) == (
+        YtSubtitleReading.FOUND,
+        YtSubtitleReading.FOUND,
+    )
+
+
+def test_fetch_refuses_what_it_cannot_go_with_before_the_database(
+    cli_database: str,
+    engine: FakeEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seeded(cli_database, 1, 2)
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("a refused fetch reached the database")
+
+    monkeypatch.setattr(db_session, "Database", refuse)
+    together = {
+        "a limit": ["--fetch", _link(1), "--limit", "3"],
+        "a resume": ["--fetch", _link(1), "--resume"],
+        "a skip": ["--fetch", _link(1), "--skip"],
+        "a video to print": ["--fetch", _link(1), video_id(2)],
+        "a post": ["--fetch", "https://t.me/fake_channel_3/10"],
+    }
+
+    for refused_together, options in together.items():
+        result = runner.invoke(app, ["yt", "subtitles", *options])
+
+        assert result.exit_code != 0, refused_together
+        assert "goes alone" in result.output or "names a video" in (
+            result.output
+        ), refused_together
+    assert engine.asked == []
+
+
+def test_fetch_of_a_video_nobody_stored_fails_before_any_request(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    _seeded(cli_database, 1)
+
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", video_id(9)])
+
+    assert result.exit_code == 1
+    assert f"no video {video_id(9)} is stored" in result.output
+    assert engine.asked == []
+    assert _count(cli_database, YtSubtitleRun) == 0
+
+
+def test_fetch_of_a_broadcast_that_has_not_ended_fails_before_any_request(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    _seeded(cli_database, 1)
+
+    async def live() -> None:
+        database = Database(cli_database)
+        try:
+            await seed_video(
+                database,
+                2,
+                published=PUBLISHED,
+                broadcast={
+                    "actualStartTime": (NOW - 3 * HOUR).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    )
+                },
+            )
+        finally:
+            await database.dispose()
+
+    asyncio.run(live())
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", video_id(2)])
+
+    assert result.exit_code == 1
+    assert "broadcast has not ended" in result.output
+    assert engine.asked == []
+    assert _count(cli_database, YtSubtitleRun) == 0
+
+
+def test_fetch_while_halted_fails_saying_so_and_asks_for_nothing(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    """The schedule must not fail, but a fetch by hand did not do what was
+    asked of it."""
+    _seeded(cli_database, 1)
+    _halted(cli_database)
+    engine.answers[video_id(1)] = generated(video_id(1))
+
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", _link(1)])
+
+    assert result.exit_code == 1
+    assert "halted" in result.output
+    assert engine.asked == []
+
+
+def test_a_bot_check_met_by_a_fetch_halts_and_the_next_run_waits(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    _seeded(cli_database, 1)
+    engine.answers[video_id(1)] = bot_check(video_id(1))
+
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", _link(1)])
+
+    assert result.exit_code == 1
+    assert "halted" in result.output and "--resume" in result.output
+
+    later = runner.invoke(app, ["yt", "subtitles"])
+    assert later.exit_code == 0
+    assert engine.asked == [video_id(1)]
+
+
+def test_a_failed_fetch_fails_saying_why(
+    cli_database: str, engine: FakeEngine
+) -> None:
+    _seeded(cli_database, 1)
+    engine.answers[video_id(1)] = route_down()
+
+    result = runner.invoke(app, ["yt", "subtitles", "--fetch", _link(1)])
+
+    assert result.exit_code == 1
+    assert "failed" in result.output
+    assert _count(cli_database, YtSubtitleRun) == 1
+
+
+def test_the_help_names_the_fetch() -> None:
+    result = runner.invoke(app, ["yt", "subtitles", "--help"])
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0
+    assert "--fetch" in said
+    assert (
+        "one stored video is read now, whatever its age, the day's ceiling"
+        in said
+    )

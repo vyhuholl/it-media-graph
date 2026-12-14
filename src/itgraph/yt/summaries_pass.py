@@ -32,12 +32,26 @@ halted having made no request, and ends well: the schedule raises
 nothing, and the monitoring says it. So does a run that starts inside
 the wait a 429 left.
 
+A video of the urgent queue — ``db/yt_summaries.py`` says which are due,
+and first — is asked for before its age like any other, and leaves the
+queue as its summary or its refusal is written. A failure, a 429 or a
+halt leaves it queued, and so does a spent ceiling: the next run with
+room takes it. Each run also clears what an earlier one left in the
+queue for a video already done.
+
+``summarize_video`` asks for one stored video, named by its id: the same
+out of turn, for ``--fetch``. It asks whatever the video's age, the
+ceilings, the budget and the run's minutes, and is held by the key, an
+open halt, a 429's wait, and by a summary or a refusal the video already
+has under its track and the model. Its run is recorded like any other,
+so its tokens are the budget's and a halt it meets holds every later one.
+
 Logs carry ids and counts, never the key and never a title.
 """
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -46,17 +60,21 @@ import httpx
 from itgraph.config import settings
 from itgraph.db.models import YtSummaryRunOutcome
 from itgraph.db.session import Database
+from itgraph.db.yt_subtitles import dequeue_urgent
 from itgraph.db.yt_summaries import (
     REFUSED_AT,
     DueVideo,
     asked_in_last_day,
+    dequeue_settled,
     due_videos,
     load_track,
+    one_video,
     open_halt,
     record_attempt,
     record_failure,
     record_refusal,
     record_run,
+    settled,
     store_summary,
     tokens_in_last_month,
     waiting_until,
@@ -74,7 +92,7 @@ from itgraph.yt.summaries import (
     SummariesError,
 )
 
-__all__ = ["RunSummary", "run_summaries"]
+__all__ = ["RunSummary", "run_summaries", "summarize_video"]
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +236,8 @@ async def _summarize(
             output_tokens=answer.output_tokens,
             at=clock(),
         )
+        # A summary is the last the queue wanted of the video.
+        await dequeue_urgent(session, video_id=video.video_id)
     logger.debug(
         "summaries of %s: %d words, %d tokens",
         video.video_id,
@@ -239,6 +259,8 @@ async def _refuse(
         await record_refusal(
             session, video=video, at=clock(), reason=reason, asked=asked
         )
+        # Nothing is left to ask for the video out of turn.
+        await dequeue_urgent(session, video_id=video.video_id)
 
 
 async def _one_run(
@@ -249,10 +271,17 @@ async def _one_run(
     limit: int | None,
     clock: Clock,
     sleep: Sleep,
+    fetch: str | None = None,
 ) -> None:
+    """One run: the videos due, or — with ``fetch`` — the one video named.
+
+    A reading by hand is bounded by its limit alone, or by nothing where
+    it is one video by name; what it asks for counts towards the ceilings
+    all the same.
+    """
     spent = summary.spent
     assert spent is not None
-    by_hand = limit is not None
+    by_hand = limit is not None or fetch is not None
     started = clock()
     async with database.session() as session:
         halt = await open_halt(session)
@@ -277,30 +306,42 @@ async def _one_run(
         )
         return
 
-    # A run by hand is bounded by its limit alone, and what it asks for
-    # counts towards the ceilings all the same. The schedule's run is
-    # bounded by its own size, its minutes and what the day has left.
-    left = await _day_left(database, now=started)
-    async with database.session() as session:
-        month_spent = await tokens_in_last_month(session, now=started)
-    allowed = (
-        limit
-        if limit is not None
-        else max(min(settings.youtube_summaries_run_videos, left), 0)
-    )
-    async with database.session() as session:
-        summary.due, due = await due_videos(
-            session, now=started, limit=allowed
-        )
-    if not by_hand and summary.due:
-        notes = []
-        if left <= 0:
-            notes.append("the day's ceiling is spent")
-        if month_spent >= _budget():
-            notes.append("the month's budget is spent")
-        if notes:
-            summary.note = "; ".join(notes)
+    due: Sequence[DueVideo]
+    month_spent = 0
+    if fetch is not None:
+        async with database.session() as session:
+            video = await one_video(session, video_id=fetch)
+            # What an earlier run left in the queue for a video already done.
+            await dequeue_settled(session)
+            already = await settled(session, video)
+        if already is not None:
+            summary.note = already
             return
+        # One video, and it is due.
+        summary.due = 1
+        due = [video]
+    else:
+        # A run by hand is bounded by its limit alone, and what it asks
+        # for counts towards the ceilings all the same. The schedule's
+        # run is bounded by its own size, its minutes and what the day
+        # has left.
+        left = await _day_left(database, now=started)
+        async with database.session() as session:
+            await dequeue_settled(session)
+            month_spent = await tokens_in_last_month(session, now=started)
+            summary.due, found = await due_videos(
+                session, now=started, limit=_allowed(limit, left)
+            )
+        due = found
+        if not by_hand and summary.due:
+            notes = []
+            if left <= 0:
+                notes.append("the day's ceiling is spent")
+            if month_spent >= _budget():
+                notes.append("the month's budget is spent")
+            if notes:
+                summary.note = "; ".join(notes)
+                return
     refused: list[DueVideo] = []
     overloaded: list[DueVideo] = []
     for video in due:
@@ -396,35 +437,33 @@ async def _one_run(
             overloaded.clear()
 
 
-async def run_summaries(
-    database: Database,
-    *,
-    limit: int | None = None,
-    clock: Clock = _now,
-    sleep: Sleep = asyncio.sleep,
-) -> RunSummary:
-    """One run, recorded. What the timer runs, and ``--limit`` by hand.
+def _allowed(limit: int | None, left: int) -> int:
+    """How many videos a run may ask for: one by hand by its limit alone,
+    and the schedule's by its own size and by what the day has left."""
+    if limit is not None:
+        return limit
+    return max(min(settings.youtube_summaries_run_videos, left), 0)
 
-    The key is read first: with none configured ``NoKey`` is raised and
-    nothing is recorded. Then the open halt and the wait — with either,
-    the run records itself as halted or rate-limited and asks for
-    nothing. Otherwise the videos due are asked for one at a time under
-    the run's bound, its minutes, the day's ceiling and the month's
-    budget — a run by hand by its limit alone — each checked again
-    before a video is asked for.
+
+async def _recorded(
+    database: Database,
+    summary: RunSummary,
+    asking: Awaitable[None],
+    client: httpx.AsyncClient,
+    *,
+    started: datetime,
+    clock: Clock,
+) -> RunSummary:
+    """Answer whatever the asking ended with, as a run's outcome, and
+    record the run.
+
+    A halt is recorded as halted and every other ending of the engine's
+    as failed, the error naming the video. ``NoKey`` and a video that is
+    not stored are raised past here, and nothing is recorded: the first
+    before a client exists, the second before a request could be made.
     """
-    client = summaries.client()
-    started = clock()
-    summary = RunSummary(spent=Spent())
     try:
-        await _one_run(
-            database,
-            summary,
-            client=client,
-            limit=limit,
-            clock=clock,
-            sleep=sleep,
-        )
+        await asking
     except Halt as error:
         summary.outcome = YtSummaryRunOutcome.HALTED
         summary.error = str(error)[:ERROR_CHARS]
@@ -454,3 +493,78 @@ async def run_summaries(
     if summary.error:
         logger.error("summaries run: %s", summary.error)
     return summary
+
+
+async def _run_pass(
+    database: Database,
+    *,
+    limit: int | None = None,
+    fetch: str | None = None,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> RunSummary:
+    client = summaries.client()
+    started = clock()
+    summary = RunSummary(spent=Spent())
+    return await _recorded(
+        database,
+        summary,
+        _one_run(
+            database,
+            summary,
+            client=client,
+            limit=limit,
+            clock=clock,
+            sleep=sleep,
+            fetch=fetch,
+        ),
+        client,
+        started=started,
+        clock=clock,
+    )
+
+
+async def run_summaries(
+    database: Database,
+    *,
+    limit: int | None = None,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> RunSummary:
+    """One run, recorded. What the timer runs, and ``--limit`` by hand.
+
+    The key is read first: with none configured ``NoKey`` is raised and
+    nothing is recorded. Then the open halt and the wait — with either,
+    the run records itself as halted or rate-limited and asks for
+    nothing. Otherwise the videos due — the urgent queue's first — are
+    asked for one at a time under the run's bound, its minutes, the day's
+    ceiling and the month's budget — a run by hand by its limit alone —
+    each checked again before a video is asked for.
+    """
+    return await _run_pass(database, limit=limit, clock=clock, sleep=sleep)
+
+
+async def summarize_video(
+    database: Database,
+    video_id: str,
+    *,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> RunSummary:
+    """One stored video's summary, asked for out of turn and recorded.
+
+    What ``yt summarize --fetch`` runs. The video is asked for whatever
+    its age, the ceilings, the budget and the run's minutes. The key, an
+    open halt and a 429's wait hold it as they hold every run, and so
+    does a summary or a refusal the video already has under its track and
+    the model: then nothing is asked and ``note`` says why. A video of
+    the urgent queue leaves it with its summary or its refusal.
+
+    The run is recorded like any other, so its tokens are the budget's
+    and a halt it meets holds every later run.
+
+    ``NoKey`` is raised and nothing recorded, as by a run. So is
+    ``YtVideoLookupError``: a video that is not stored, or has no track
+    to summarize, has nothing to be asked.
+    """
+    return await _run_pass(database, fetch=video_id, clock=clock, sleep=sleep)

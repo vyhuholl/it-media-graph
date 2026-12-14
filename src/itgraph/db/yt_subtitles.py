@@ -7,13 +7,23 @@ video, and its Russian one where the video is Russian — and a run a
 where it had one, and from its publication otherwise; a broadcast
 without an end is never due.
 
-Due videos are read in one order — a shelved video after everything
-else; with the backfill on, those the poll loop still tracks before any
-past its horizon; in each group those that have never failed before any
-that has, then longest first, then the newest — and one list serves the
-schedule and the backfill: the backfill's switch only widens the age. A
-video the pass has twice failed to say which track is the video's own is
-shelved: due again only at the second age from its last attempt.
+Due videos are read in one order — those of the urgent queue first,
+oldest first; then a shelved video after everything else; with the
+backfill on, those the poll loop still tracks before any past its
+horizon; in each group those that have never failed before any that has,
+then longest first, then the newest — and one list serves the schedule,
+the backfill and the queue: the backfill's switch only widens the age,
+and the queue only brings a video forward. A video the pass has twice
+failed to say which track is the video's own is shelved: due again only
+at the second age from its last attempt.
+
+The urgent queue is ``YtUrgentVideo``: a video put there by whoever
+wants it read before its age — one just alerted about — is read while it
+has no track, whatever its age, whether or not the backfill is on and
+however it has failed. Such a reading, like one by ``--fetch``, is kept
+in the urgent columns and spends no age: the scheduled reading still runs
+when its age comes, and catches a track upgraded late. Unless YouTube
+will not serve the video, which no later reading mend.
 
 Nothing here asks YouTube. The engine lives in ``yt/subtitles.py`` and
 the pass that drives it in ``yt/subtitles_pass.py``.
@@ -30,6 +40,8 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    delete,
+    exists,
     func,
     or_,
     select,
@@ -52,19 +64,26 @@ from itgraph.db.models import (
     YtSubtitleReading,
     YtSubtitleRun,
     YtSubtitleRunOutcome,
+    YtUrgentVideo,
 )
+from itgraph.db.yt_videos import YtVideoLookupError
 
 __all__ = [
     "REFERENCE",
     "SECONDS",
     "DueVideo",
+    "Reading",
     "StoredSubtitles",
     "asked_in_last_day",
     "better",
     "bytes_in_last_month",
+    "dequeue_urgent",
     "due_videos",
+    "enqueue_urgent",
     "inside_horizon",
     "load_subtitles",
+    "newest_reading",
+    "one_video",
     "open_halt",
     "record_failure",
     "record_reading",
@@ -128,6 +147,25 @@ SHELVED_AT = 2
 # tracks is the video's own as many times as this.
 _SHELVED = func.coalesce(YtSubtitleRead.verdict_failures, 0) >= SHELVED_AT
 
+# Whether a video is in the urgent queue: the outer join found it a row.
+_QUEUED = YtUrgentVideo.video_id.is_not(None)
+
+# Whether a video has a track stored, of either language.
+_TRACKED = exists(
+    select(YtRawSubtitle.video_id).where(
+        YtRawSubtitle.video_id == YtRawVideo.video_id
+    )
+)
+
+# Whether the queue is to read a video: it is queued, has no track yet,
+# and the queue has not read it. A video queued with a track stored is
+# left to its scheduled readings, and to the summaries pass.
+_URGENT = and_(_QUEUED, YtSubtitleRead.urgent_read_at.is_(None), ~_TRACKED)
+
+# A broadcast can be read once it has ended, and a video that had none
+# from its publication.
+_BROADCAST_ENDED = or_(_LIVE.is_(None), _ENDED.is_not(None))
+
 
 @dataclass(frozen=True, slots=True)
 class DueVideo:
@@ -137,6 +175,9 @@ class DueVideo:
     reading that is due: 1 the first, 2 the second. ``channel_id`` is the
     video's channel and ``channel_language`` the reviewer's judgement of
     the language it speaks: what decides a track where nothing else does.
+    ``urgent`` says the reading is out of turn — the video's from the
+    queue, or one asked for by ``--fetch`` — and is kept in the urgent
+    columns.
     """
 
     video_id: str
@@ -144,6 +185,7 @@ class DueVideo:
     stage: int
     channel_id: str
     channel_language: YtLang | None
+    urgent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,19 +216,54 @@ def inside_horizon(now: datetime) -> Any:
     )
 
 
+def _selected() -> Any:
+    """A stored video that can be read, as the due list reads it: its
+    moments, its readings and whether the queue holds it."""
+    return (
+        select(
+            YtRawVideo.video_id,
+            REFERENCE,
+            YtSubtitleRead.first_read_at.label("first_read_at"),
+            YtSubtitleRead.failures,
+            YtRawVideo.channel_id,
+            YtChannel.lang,
+            _URGENT.label("urgent"),
+        )
+        .outerjoin(YtChannel, YtChannel.channel_id == YtRawVideo.channel_id)
+        .outerjoin(
+            YtSubtitleRead, YtSubtitleRead.video_id == YtRawVideo.video_id
+        )
+        .outerjoin(
+            YtUrgentVideo, YtUrgentVideo.video_id == YtRawVideo.video_id
+        )
+        .where(REFERENCE.is_not(None), _BROADCAST_ENDED)
+    )
+
+
 def _due(now: datetime) -> Any:
+    """What is due: a video of the urgent queue that the queue has not
+    read, with no track stored; or one whose scheduled reading has come
+    round — past its first age and never read, or past its second and
+    read once — and that is not waiting out a shelving. The queue's
+    bypass the ages, the horizon and the shelving.
+
+    A video YouTube would not serve is asked for no more, wherever it
+    refused it: a first reading's refusal and an urgent one are both
+    final.
+    """
     first = YtSubtitleRead.first_read_at
-    conditions = [
-        YtChannel.status == ChannelStatus.SEED,
-        REFERENCE.is_not(None),
-        # A broadcast is due once it has ended, and not before.
-        or_(_LIVE.is_(None), _ENDED.is_not(None)),
+    scheduled = and_(
         or_(
             and_(
                 first.is_(None),
                 REFERENCE
                 <= now
                 - timedelta(hours=settings.youtube_subtitles_first_age_hours),
+                # An urgent reading that found the video unplayable is
+                # as final as a first reading's.
+                YtSubtitleRead.urgent_outcome.is_distinct_from(
+                    YtSubtitleReading.UNREADABLE
+                ),
             ),
             and_(
                 first.is_not(None),
@@ -198,23 +275,11 @@ def _due(now: datetime) -> Any:
         # A shelved video waits the second age from its last attempt,
         # whatever came of it.
         or_(~_SHELVED, YtSubtitleRead.last_attempt_at <= _second_age(now)),
-    ]
+    )
     if not settings.youtube_subtitles_backfill_enabled:
-        conditions.append(inside_horizon(now))
-    return (
-        select(
-            YtRawVideo.video_id,
-            REFERENCE,
-            first.label("first_read_at"),
-            YtSubtitleRead.failures,
-            YtRawVideo.channel_id,
-            YtChannel.lang,
-        )
-        .join(YtChannel, YtChannel.channel_id == YtRawVideo.channel_id)
-        .outerjoin(
-            YtSubtitleRead, YtSubtitleRead.video_id == YtRawVideo.video_id
-        )
-        .where(*conditions)
+        scheduled = and_(scheduled, inside_horizon(now))
+    return _selected().where(
+        YtChannel.status == ChannelStatus.SEED, or_(_URGENT, scheduled)
     )
 
 
@@ -223,12 +288,12 @@ async def due_videos(
 ) -> tuple[int, Sequence[DueVideo]]:
     """How many videos are due, and the first ``limit`` of them.
 
-    A shelved video comes after everything else due. With the backfill
-    on, those the poll loop still tracks come before any past its
-    horizon, whatever their lengths: a new video is read at its first
-    age while the backfill runs. In each group, those that have never
-    failed come before any that has, the longest first, and among one
-    length the newest.
+    Those of the urgent queue come first, oldest first. Then a shelved
+    video comes after everything else due. With the backfill on, those the
+    poll loop still tracks come before any past its horizon, whatever
+    their lengths: a new video is read at its first age while the backfill
+    runs. In each group, those that have never failed come before any that
+    has, the longest first, and among one length the newest.
     """
     statement = _due(now)
     total = (
@@ -245,6 +310,11 @@ async def due_videos(
     rows = (
         await session.execute(
             statement.order_by(
+                # The queue's, oldest queued first; then everything else
+                # as it was. A video the queue is not to read has no
+                # moment here, whatever else is queued.
+                case((_URGENT, 0), else_=1).asc(),
+                case((_URGENT, YtUrgentVideo.queued_at)).asc().nulls_last(),
                 case((_SHELVED, 1), else_=0).asc(),
                 *backfill_first,
                 # Those that have never failed, before any that has: a
@@ -262,9 +332,72 @@ async def due_videos(
             stage=1 if row.first_read_at is None else 2,
             channel_id=row.channel_id,
             channel_language=row.lang,
+            urgent=row.urgent,
         )
         for row in rows
     ]
+
+
+async def one_video(session: AsyncSession, *, video_id: str) -> DueVideo:
+    """One stored video as the due list hands it to the pass, whatever its
+    age and its channel's status: for a reading out of turn by ``--fetch``,
+    which is an urgent one.
+
+    Raises ``YtVideoLookupError`` where no such video is stored, and where
+    its broadcast has not ended: there is nothing to read of it until it
+    does.
+    """
+    row = (
+        await session.execute(
+            _selected().where(YtRawVideo.video_id == video_id)
+        )
+    ).first()
+    if row is None:
+        if await session.get(YtRawVideo, video_id) is None:
+            raise YtVideoLookupError(f"no video {video_id} is stored")
+        raise YtVideoLookupError(
+            f"{video_id}: its broadcast has not ended; there is nothing to "
+            "read of it until it does"
+        )
+    return DueVideo(
+        video_id=row.video_id,
+        reference=row.reference,
+        stage=1,
+        channel_id=row.channel_id,
+        channel_language=row.lang,
+        urgent=True,
+    )
+
+
+async def enqueue_urgent(
+    session: AsyncSession, *, video_id: str, at: datetime
+) -> bool:
+    """Queue a stored video to be read out of turn.
+
+    False where it was queued already: one entry a video, under the
+    moment it was first queued, which is the order the passes take them
+    in. Raises ``YtVideoLookupError`` where no such video is stored, and
+    nothing is queued.
+    """
+    if await session.get(YtRawVideo, video_id) is None:
+        raise YtVideoLookupError(f"no video {video_id} is stored")
+    queued = await session.scalar(
+        insert(YtUrgentVideo)
+        .values(video_id=video_id, queued_at=at)
+        .on_conflict_do_nothing(index_elements=[YtUrgentVideo.video_id])
+        .returning(YtUrgentVideo.video_id)
+    )
+    return queued is not None
+
+
+async def dequeue_urgent(session: AsyncSession, *, video_id: str) -> bool:
+    """Take a video out of the urgent queue. False where it was not in it."""
+    gone = await session.scalar(
+        delete(YtUrgentVideo)
+        .where(YtUrgentVideo.video_id == video_id)
+        .returning(YtUrgentVideo.video_id)
+    )
+    return gone is not None
 
 
 async def asked_in_last_day(session: AsyncSession, *, now: datetime) -> int:
@@ -319,18 +452,39 @@ async def record_reading(
     A reading at or past the second age fills both stages at once, and
     one that stores nothing is recorded like any other — a video with no
     track is not asked for twice at one age.
+
+    An urgent reading is kept as that, and spends no age: the video's
+    scheduled readings still come. It fills a scheduled one only where
+    that age has come round already and nothing has filled it, so that the
+    next run does not ask for the same video again at once.
     """
     row = await _row(session, video.video_id)
     late = _late(video.reference, at)
-    if video.stage == 1:
-        row.first_read_at = at
-        row.first_outcome = outcome
-        if late:
+    if not video.urgent:
+        if video.stage == 1:
+            row.first_read_at = at
+            row.first_outcome = outcome
+            if late:
+                row.second_read_at = at
+                row.second_outcome = outcome
+        else:
             row.second_read_at = at
             row.second_outcome = outcome
     else:
-        row.second_read_at = at
-        row.second_outcome = outcome
+        row.urgent_read_at = at
+        row.urgent_outcome = outcome
+        first_come_round = video.reference <= at - timedelta(
+            hours=settings.youtube_subtitles_first_age_hours
+        )
+        if row.first_read_at is None and first_come_round:
+            row.first_read_at = at
+            row.first_outcome = outcome
+            if late:
+                row.second_read_at = at
+                row.second_outcome = outcome
+        elif late and row.second_read_at is None:
+            row.second_read_at = at
+            row.second_outcome = outcome
     row.last_attempt_at = at
     if outcome is YtSubtitleReading.UNREADABLE:
         row.reason = reason
@@ -434,7 +588,8 @@ async def skip(
     """Record a video as unplayable by hand.
 
     False where there is no such video. Both readings are filled, since
-    no later run may ask for it; a track already stored stays.
+    no later run may ask for it; a track already stored stays. A queued
+    video leaves the queue: nothing is left for a pass to do for it.
     """
     row = await session.get(YtSubtitleRead, video_id)
     if row is None:
@@ -448,6 +603,7 @@ async def skip(
     row.second_read_at = at
     row.second_outcome = YtSubtitleReading.UNREADABLE
     row.reason = reason
+    await dequeue_urgent(session, video_id=video_id)
     return True
 
 
@@ -520,6 +676,52 @@ async def resume(session: AsyncSession, *, at: datetime) -> int:
         update(YtSubtitleRun).where(*open_).values(resumed_at=at)
     )
     return count
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """One reading of a video's subtitles, as a person reads what became
+    of a video that has no track stored."""
+
+    outcome: YtSubtitleReading
+    at: datetime
+    reason: str | None
+
+
+async def newest_reading(
+    session: AsyncSession, *, video_id: str
+) -> Reading | None:
+    """The reading that says what became of a video that has no track
+    stored: the newest of its urgent, first and second readings — save
+    that one which found the video unplayable is shown over any newer,
+    since no later reading mends that. ``None`` where nothing has been
+    read or no such video is stored.
+    """
+    row = await session.get(YtSubtitleRead, video_id)
+    if row is None:
+        return None
+    readings = [
+        Reading(
+            outcome,
+            at,
+            row.reason if outcome is YtSubtitleReading.UNREADABLE else None,
+        )
+        for at, outcome in (
+            (row.urgent_read_at, row.urgent_outcome),
+            (row.first_read_at, row.first_outcome),
+            (row.second_read_at, row.second_outcome),
+        )
+        if at is not None and outcome is not None
+    ]
+    if not readings:
+        return None
+    return max(
+        readings,
+        key=lambda reading: (
+            reading.outcome is YtSubtitleReading.UNREADABLE,
+            reading.at,
+        ),
+    )
 
 
 async def load_subtitles(

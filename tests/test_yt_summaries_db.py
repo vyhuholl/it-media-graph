@@ -12,6 +12,7 @@ is read off the row too.
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from yt_subtitles_seed import seed_channel
 from yt_summaries_fakes import MODEL, NOW, configure
 from yt_summaries_seed import (
@@ -38,16 +39,22 @@ from itgraph.db.models import (
     ChannelStatus,
     YtSubtitleKind,
     YtSubtitleLang,
+    YtSubtitleRead,
+    YtSubtitleReading,
     YtSummaryRunOutcome,
+    YtUrgentVideo,
     YtVideoSummary,
 )
 from itgraph.db.session import Database
+from itgraph.db.yt_subtitles import enqueue_urgent
 from itgraph.db.yt_summaries import (
     DueVideo,
     Track,
     asked_in_last_day,
+    dequeue_settled,
     due_videos,
     load_track,
+    one_video,
     open_halt,
     record_attempt,
     record_failure,
@@ -55,11 +62,13 @@ from itgraph.db.yt_summaries import (
     record_run,
     resume,
     retry,
+    settled,
     store_summary,
     stored,
     tokens_in_last_month,
     waiting_until,
 )
+from itgraph.db.yt_videos import YtVideoLookupError
 
 EN = YtSubtitleLang.EN
 RU = YtSubtitleLang.RU
@@ -354,6 +363,210 @@ async def test_a_limit_bounds_the_list_and_the_count_names_all(
         total, due = await due_videos(session, now=NOW, limit=2)
 
     assert (total, len(due)) == (3, 2)
+
+
+# --- the urgent queue --------------------------------------------------------
+
+
+async def _queue(database: Database, *videos: str, at: datetime = NOW) -> None:
+    async with database.session() as session:
+        for video in videos:
+            await enqueue_urgent(session, video_id=video, at=at)
+
+
+async def queued(database: Database) -> list[str]:
+    """The videos in the urgent queue."""
+    async with database.session() as session:
+        rows = await session.scalars(select(YtUrgentVideo))
+    return sorted(row.video_id for row in rows)
+
+
+async def test_a_queued_video_is_summarized_first_whatever_its_length(
+    database: Database, configured: None
+) -> None:
+    """Ten minutes and queued, before two hours inside the horizon that
+    the order would take first."""
+    queued_ = await seed(database, 1, minutes=10.0)
+    inside = await seed(database, 2, minutes=120.0)
+    assert _keys(await _due(database)) == [(inside, EN), (queued_, EN)]
+
+    await _queue(database, queued_)
+
+    due = await _due(database)
+    assert _keys(due) == [(queued_, EN), (inside, EN)]
+    assert [one.urgent for one in due] == [True, False]
+
+
+async def test_the_queue_comes_before_the_horizon_s_and_the_stock_s(
+    database: Database, configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "youtube_summaries_backfill_enabled", True)
+    stock_queued = await seed(database, 1, age=730 * DAY, minutes=5.0)
+    inside = await seed(database, 2, age=10 * DAY, minutes=10.0)
+    stock = await seed(database, 3, age=730 * DAY, minutes=300.0)
+    await _queue(database, stock_queued)
+
+    assert [one.video_id for one in await _due(database)] == [
+        stock_queued,
+        inside,
+        stock,
+    ]
+
+
+async def test_while_the_backfill_is_off_a_queued_video_past_the_horizon_is_due(
+    database: Database, configured: None
+) -> None:
+    old = await seed(database, 1, age=60 * DAY)
+    young = await seed(database, 2, age=10 * DAY)
+    assert [one.video_id for one in await _due(database)] == [young]
+
+    await _queue(database, old)
+
+    assert [one.video_id for one in await _due(database)] == [old, young]
+
+
+async def test_the_queue_is_taken_oldest_queued_first(
+    database: Database, configured: None
+) -> None:
+    later = await seed(database, 1, minutes=10.0)
+    earlier = await seed(database, 2, minutes=50.0)
+    await _queue(database, later, at=NOW)
+    await _queue(database, earlier, at=NOW - HOUR)
+
+    due = await _due(database)
+
+    assert [one.video_id for one in due] == [earlier, later]
+
+
+# --- one video, for a summary by hand ----------------------------------------
+
+
+async def test_one_video_is_handed_over_with_its_searchable_track(
+    database: Database, configured: None
+) -> None:
+    video = await seed(database, 1, age=6 * HOUR)
+    await written(database, video, lang=EN, read_at=READ_AT)
+
+    async with database.session() as session:
+        one = await one_video(session, video_id=video)
+
+    # Summarized already, and six hours old: handed over all the same.
+    assert (one.video_id, one.lang, one.track_read_at, one.urgent) == (
+        video,
+        EN,
+        READ_AT,
+        False,
+    )
+
+
+async def test_a_video_nobody_stored_is_not_handed_over(
+    database: Database, configured: None
+) -> None:
+    async with database.session() as session:
+        with pytest.raises(
+            YtVideoLookupError, match=f"no video {video_id(99)}"
+        ):
+            await one_video(session, video_id=video_id(99))
+
+
+async def test_a_video_with_no_track_is_not_handed_over(
+    database: Database, configured: None
+) -> None:
+    video = await seed_video(database, 1)
+
+    async with database.session() as session:
+        with pytest.raises(YtVideoLookupError, match="no searchable track"):
+            await one_video(session, video_id=video)
+
+
+async def test_what_needs_no_summary_says_why(
+    database: Database, configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed(database, 1)
+    async with database.session() as session:
+        one = await one_video(session, video_id=video)
+        assert await settled(session, one) is None
+
+    await written(database, video, lang=EN, read_at=READ_AT)
+    async with database.session() as session:
+        assert await settled(session, one) == (
+            "already summarized under its current track and model"
+        )
+
+    # Another model's chances are its own: under one, the video is to be asked.
+    monkeypatch.setattr(
+        settings, "youtube_summaries_model", "another-summarizer"
+    )
+    async with database.session() as session:
+        assert await settled(session, one) is None
+        other = await one_video(session, video_id=video)
+        await record_refusal(
+            session,
+            video=other,
+            at=NOW,
+            reason="An invented reason.",
+            asked=True,
+        )
+        assert await settled(session, other) == (
+            "refused already under its current track and model"
+        )
+
+
+async def test_a_run_clears_the_queue_of_what_is_settled(
+    database: Database, configured: None
+) -> None:
+    """Out of the queue: a video summarized, one refused, and one the
+    subtitles pass read and YouTube gave no track. In it: one never read,
+    one with a track and no summary yet, and one summarized under another
+    model."""
+    summarized = await seed(database, 1)
+    refused = await seed(database, 2)
+    trackless = await seed_video(database, 3)
+    never_read = await seed_video(database, 4)
+    waiting = await seed(database, 5)
+    other_model = await seed(database, 6)
+    await written(database, summarized, lang=EN, read_at=READ_AT)
+    await written(
+        database,
+        other_model,
+        lang=EN,
+        read_at=READ_AT,
+        summarizer="another-summarizer",
+    )
+    async with database.session() as session:
+        await record_refusal(
+            session,
+            video=_video(refused),
+            at=NOW,
+            reason="An invented reason.",
+            asked=True,
+        )
+        session.add(
+            YtSubtitleRead(
+                video_id=trackless,
+                urgent_read_at=NOW,
+                urgent_outcome=YtSubtitleReading.NONE,
+                failures=0,
+            )
+        )
+    await _queue(
+        database,
+        summarized,
+        refused,
+        trackless,
+        never_read,
+        waiting,
+        other_model,
+    )
+
+    async with database.session() as session:
+        left = await dequeue_settled(session)
+
+    assert left == 3
+    assert await queued(database) == sorted([never_read, waiting, other_model])
+    # Nothing left to clear.
+    async with database.session() as session:
+        assert await dequeue_settled(session) == 0
 
 
 # --- the ceilings' counts ---------------------------------------------------

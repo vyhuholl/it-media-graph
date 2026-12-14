@@ -11,16 +11,28 @@ channel URL are never asked for at all.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from itgraph.config import settings
+from itgraph.db.models import YtCommand, YtRawVideo
+from itgraph.db.session import Database
+from itgraph.db.yt_comments import record_video_read, store_threads
+from itgraph.db.yt_videos import YtVideoLookupError, remove_videos
+from itgraph.derive.yt_videos import moment_of
+from itgraph.yt import client as yt_client
+from itgraph.yt.backfill import Clock
 from itgraph.yt.client import YouTube
+from itgraph.yt.errors import ApiError
 
 __all__ = [
     "AUTHOR_FIELDS",
     "COMMENTS_DISABLED",
     "FORBIDDEN",
     "THREAD_FIELDS",
+    "FetchedComments",
     "VideoComments",
+    "fetch_video_comments",
     "read_video_comments",
     "strip_authors",
 ]
@@ -105,6 +117,122 @@ def _comments(thread: dict[str, Any]) -> list[dict[str, Any]]:
     replies = thread.get("replies")
     rest = replies.get("comments") or [] if isinstance(replies, dict) else []
     return [comment for comment in (top, *rest) if isinstance(comment, dict)]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class FetchedComments:
+    """What one out-of-turn read of a video's comments did.
+
+    ``withheld`` names YouTube's reason where it would not give the
+    threads: the reading is recorded empty, and the command does not
+    fail. ``removed`` is a video YouTube no longer returns, deleted here
+    as any other request deletes one.
+    """
+
+    video_id: str
+    stored: int = 0
+    total: int = 0
+    withheld: str | None = None
+    removed: bool = False
+
+    def line(self) -> str:
+        if self.removed:
+            return f"{self.video_id}: YouTube no longer returns it; removed"
+        if self.withheld is not None:
+            return (
+                f"{self.video_id}: YouTube will not give its comments "
+                f"({self.withheld}); recorded as an empty reading"
+            )
+        return (
+            f"{self.video_id}: stored {self.stored} of {self.total} thread(s)"
+        )
+
+
+async def fetch_video_comments(
+    database: Database,
+    video_id: str,
+    *,
+    clock: Clock = _now,
+) -> FetchedComments:
+    """One stored video's top comment threads, read out of turn.
+
+    What ``yt comments --fetch`` runs, and what a caller such as the topic
+    radar invokes for one video. The first relevance-ordered page is read
+    whatever the video's age, the backfill switch and the day's comment
+    ceiling; the general pool's cap and a day YouTube declared over still
+    hold it, as they hold every request. A video YouTube no longer
+    returns is removed. Comments it withholds are recorded as an empty
+    reading, as the scheduled step records them.
+
+    The reading is an urgent one: before the first age it spends no age,
+    so the scheduled 7-day and 28-day readings still run; past one, it
+    fills that age too.
+
+    ``YtVideoLookupError`` is raised where the video is not stored, before
+    any request. ``MissingKeyError`` and the ledger's errors are raised as
+    by any other request.
+    """
+    async with database.session() as session:
+        video = await session.get(YtRawVideo, video_id)
+    if video is None:
+        raise YtVideoLookupError(f"no video {video_id} is stored")
+    snippet = video.payload.get("snippet")
+    published_at = moment_of(
+        snippet.get("publishedAt") if isinstance(snippet, dict) else None
+    )
+    if published_at is None:
+        raise YtVideoLookupError(
+            f"{video_id}: its publication moment is not stored"
+        )
+
+    read_at = clock()
+    withheld: str | None = None
+    async with yt_client.youtube(database, YtCommand.COMMENTS) as youtube:
+        try:
+            found = await read_video_comments(
+                youtube, video_id=video_id, cap=settings.comments_cap
+            )
+        except ApiError as error:
+            if error.reason not in (COMMENTS_DISABLED, FORBIDDEN):
+                raise
+            withheld = error.reason
+            found = VideoComments(threads=[], total=0)
+
+    if found is None:
+        async with database.session() as session:
+            await remove_videos(session, [video_id])
+        return FetchedComments(video_id=video_id, removed=True)
+
+    async with database.session() as session:
+        stored = (
+            0
+            if withheld is not None
+            else await store_threads(
+                session,
+                video_id=video_id,
+                threads=found.threads,
+                read_at=read_at,
+            )
+        )
+        await record_video_read(
+            session,
+            video_id=video_id,
+            published_at=published_at,
+            read_at=read_at,
+            stored=stored,
+            total=found.total,
+            urgent=True,
+        )
+    return FetchedComments(
+        video_id=video_id,
+        stored=stored,
+        total=found.total,
+        withheld=withheld,
+    )
 
 
 def strip_authors(thread: dict[str, Any]) -> dict[str, Any]:

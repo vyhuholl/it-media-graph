@@ -2,13 +2,16 @@
 
 Every scenario of the schedule is answered with publication times that
 spell out the case: what is due at a video's first age, what at its
-second, what the backfill's switch widens, in what order, and what a
-reading, a failure, a refusal, a skip and a run write.
+second, what the backfill's switch widens, what the urgent queue brings
+forward, in what order, and what a reading, a failure, a refusal, a skip
+and a run write.
 """
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from yt_subtitles_seed import (
     CHANNEL,
     LINES,
@@ -18,6 +21,7 @@ from yt_subtitles_seed import (
     reading,
     seed_channel,
     seed_video,
+    stored_track,
     track,
 )
 from ytfakes import channel_id, video_id
@@ -29,13 +33,20 @@ from itgraph.db.models import (
     YtSubtitleLang,
     YtSubtitleReading,
     YtSubtitleRunOutcome,
+    YtUrgentVideo,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import (
+    DueVideo,
+    Reading,
     asked_in_last_day,
     bytes_in_last_month,
+    dequeue_urgent,
     due_videos,
+    enqueue_urgent,
     load_subtitles,
+    newest_reading,
+    one_video,
     open_halt,
     record_failure,
     record_reading,
@@ -45,6 +56,7 @@ from itgraph.db.yt_subtitles import (
     store_track,
     stored_kinds,
 )
+from itgraph.db.yt_videos import YtVideoLookupError
 
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
@@ -715,6 +727,442 @@ async def test_a_video_s_stored_tracks_are_read_back_the_english_one_first(
     ]
     assert [track.fetched_at for track in stored] == [NOW + HOUR, NOW]
     assert stored[0].lines == LINES[:1] and stored[1].lines == LINES
+
+
+# --- the urgent queue --------------------------------------------------------
+
+
+async def queue(database: Database) -> dict[str, datetime]:
+    """The urgent queue: each video and when it was queued."""
+    async with database.session() as session:
+        rows = await session.scalars(select(YtUrgentVideo))
+    return {row.video_id: row.queued_at for row in rows}
+
+
+async def _enqueue(
+    database: Database, video: str, *, at: datetime = NOW
+) -> bool:
+    async with database.session() as session:
+        return await enqueue_urgent(session, video_id=video, at=at)
+
+
+def _urgent(video: str, reference: datetime) -> DueVideo:
+    """A video as ``--fetch`` hands it to the pass: a reading out of turn."""
+    return replace(due_video(video, reference), urgent=True)
+
+
+async def _read_urgently(
+    database: Database,
+    video: str,
+    reference: datetime,
+    outcome: YtSubtitleReading,
+    *,
+    at: datetime = NOW,
+    reason: str | None = None,
+) -> None:
+    async with database.session() as session:
+        await record_reading(
+            session,
+            video=_urgent(video, reference),
+            outcome=outcome,
+            at=at,
+            reason=reason,
+        )
+
+
+async def test_a_video_queued_twice_is_queued_once_under_its_first_moment(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 6 * HOUR)
+
+    assert await _enqueue(database, video) is True
+    assert await _enqueue(database, video, at=NOW + HOUR) is False
+    assert await queue(database) == {video: NOW}
+
+
+async def test_a_video_nobody_stored_is_not_queued(
+    database: Database, schedule: None
+) -> None:
+    with pytest.raises(YtVideoLookupError, match=f"no video {video_id(9)}"):
+        await _enqueue(database, video_id(9))
+
+    assert await queue(database) == {}
+
+
+async def test_a_video_taken_out_of_the_queue_is_out(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 6 * HOUR)
+    await _enqueue(database, video)
+
+    async with database.session() as session:
+        assert await dequeue_urgent(session, video_id=video) is True
+        assert await dequeue_urgent(session, video_id=video) is False
+
+    assert await queue(database) == {}
+
+
+async def test_a_video_skipped_by_hand_leaves_the_queue(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+    await _enqueue(database, video)
+
+    async with database.session() as session:
+        assert await skip(session, video_id=video, at=NOW, reason="skipped")
+
+    assert await queue(database) == {}
+
+
+# --- what the queue brings forward -------------------------------------------
+
+
+async def test_a_queued_video_is_read_first_however_young(
+    database: Database, schedule: None
+) -> None:
+    """Six hours old, with the backfill off and a video ten days old due:
+    the queue's is read before it, and handed to the pass as an urgent
+    reading."""
+    await seed_channel(database)
+    young = await seed_video(database, 1, published=NOW - 6 * HOUR, minutes=1)
+    old = await seed_video(database, 2, published=NOW - 10 * DAY, minutes=50)
+    await _enqueue(database, young)
+
+    async with database.session() as session:
+        total, due = await due_videos(session, now=NOW, limit=10)
+
+    assert total == 2
+    assert [video.video_id for video in due] == [young, old]
+    assert [video.urgent for video in due] == [True, False]
+
+
+async def test_the_queue_comes_before_the_horizon_s_and_the_backfill_s(
+    database: Database, schedule: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "youtube_subtitles_backfill_enabled", True)
+    await seed_channel(database)
+    queued = await seed_video(database, 1, published=NOW - 6 * HOUR, minutes=1)
+    inside = await seed_video(
+        database, 2, published=NOW - 10 * DAY, minutes=10
+    )
+    stock = await seed_video(
+        database, 3, published=NOW - 400 * DAY, minutes=5 * 60
+    )
+    await _enqueue(database, queued)
+
+    assert await _due(database) == [queued, inside, stock]
+
+
+async def test_while_the_backfill_is_off_a_queued_video_past_the_horizon_is_due(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    old = await seed_video(database, 1, published=NOW - 60 * DAY)
+    assert await _due(database) == []
+
+    await _enqueue(database, old)
+
+    assert await _due(database) == [old]
+
+
+async def test_a_queued_video_is_read_whatever_has_failed_or_shelved_it(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    failed = await seed_video(database, 1, published=NOW - 10 * DAY, minutes=5)
+    shelved = await seed_video(
+        database, 2, published=NOW - 10 * DAY, minutes=50
+    )
+    async with database.session() as session:
+        await record_failure(session, video_id=failed, at=NOW - HOUR)
+        for _ in range(2):
+            await record_failure(
+                session, video_id=shelved, at=NOW - 27 * DAY, verdict=True
+            )
+        await session.commit()
+    assert await _due(database) == [failed]
+
+    # Queued a while after the other, the shelved one is still read at once:
+    # the queue's order is its own.
+    await _enqueue(database, shelved)
+    await _enqueue(database, failed, at=NOW - HOUR)
+
+    assert await _due(database) == [failed, shelved]
+
+
+async def test_a_queued_video_with_a_track_stored_is_left_to_the_schedule(
+    database: Database, schedule: None
+) -> None:
+    """The queue is for videos with nothing stored yet. One with a track
+    and no reading is due like any other, in the schedule's order."""
+    await seed_channel(database)
+    tracked = await seed_video(
+        database, 1, published=NOW - 10 * DAY, minutes=5
+    )
+    bare = await seed_video(database, 2, published=NOW - 10 * DAY, minutes=50)
+    await stored_track(database, tracked, at=NOW - HOUR)
+    await _enqueue(database, tracked)
+
+    async with database.session() as session:
+        _, due = await due_videos(session, now=NOW, limit=10)
+
+    assert [video.video_id for video in due] == [bare, tracked]
+    assert [video.urgent for video in due] == [False, False]
+
+
+async def test_a_queued_video_the_queue_has_read_waits_for_its_first_age(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 6 * HOUR)
+    await _enqueue(database, video)
+    await _read_urgently(
+        database, video, NOW - 6 * HOUR, YtSubtitleReading.NONE
+    )
+
+    assert await _due(database) == []
+    assert await _due(database, now=NOW + 43 * HOUR) == [video]
+
+
+async def test_a_queued_broadcast_is_not_read_before_it_ends(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    live = await seed_video(
+        database,
+        1,
+        published=NOW - 5 * DAY,
+        broadcast={
+            "actualStartTime": (NOW - 3 * HOUR).strftime("%Y-%m-%dT%H:%M:%SZ")
+        },
+    )
+    await _enqueue(database, live)
+
+    assert await _due(database) == []
+
+
+# --- what an urgent reading writes -------------------------------------------
+
+
+async def test_an_urgent_reading_before_the_first_age_spends_no_age(
+    database: Database, schedule: None
+) -> None:
+    """Ten hours old, read out of turn: the scheduled first reading is
+    still the video's at 48 hours, and its second at 28 days."""
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * HOUR)
+    await _read_urgently(
+        database, video, NOW - 10 * HOUR, YtSubtitleReading.NONE
+    )
+
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.urgent_read_at, row.urgent_outcome) == (
+        NOW,
+        YtSubtitleReading.NONE,
+    )
+    assert (row.first_read_at, row.first_outcome) == (None, None)
+    assert (row.second_read_at, row.second_outcome) == (None, None)
+    assert row.last_attempt_at == NOW
+
+    assert await _due(database) == []
+    assert await _due(database, now=NOW + 37 * HOUR) == []
+    assert await _due(database, now=NOW + 39 * HOUR) == [video]
+
+
+async def test_an_urgent_finding_the_video_unplayable_ends_its_readings(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * HOUR)
+    await _read_urgently(
+        database,
+        video,
+        NOW - 10 * HOUR,
+        YtSubtitleReading.UNREADABLE,
+        reason="Private video",
+    )
+
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.urgent_outcome, row.reason) == (
+        YtSubtitleReading.UNREADABLE,
+        "Private video",
+    )
+    assert row.first_read_at is None
+    assert await _due(database, now=NOW + 39 * HOUR) == []
+    assert await _due(database, now=NOW + 60 * DAY) == []
+
+
+async def test_an_urgent_reading_past_an_age_fills_it(
+    database: Database, schedule: None
+) -> None:
+    """A video past its first age, one past its second, and one read once:
+    the urgent reading stands for the scheduled one each is owed, and
+    none is asked for again."""
+    await seed_channel(database)
+    first = await seed_video(database, 1, published=NOW - 10 * DAY)
+    both = await seed_video(database, 2, published=NOW - 40 * DAY)
+    second = await seed_video(database, 3, published=NOW - 30 * DAY)
+    await _first(database, second, YtSubtitleReading.FOUND, at=NOW - 29 * DAY)
+    await _read_urgently(
+        database, first, NOW - 10 * DAY, YtSubtitleReading.FOUND
+    )
+    await _read_urgently(
+        database, both, NOW - 40 * DAY, YtSubtitleReading.FOUND
+    )
+    await _read_urgently(
+        database, second, NOW - 30 * DAY, YtSubtitleReading.FOUND
+    )
+
+    first_row = await reading(database, first)
+    both_row = await reading(database, both)
+    second_row = await reading(database, second)
+    assert (
+        first_row is not None
+        and both_row is not None
+        and second_row is not None
+    )
+    assert (first_row.first_read_at, first_row.second_read_at) == (NOW, None)
+    assert (
+        both_row.first_read_at,
+        both_row.second_read_at,
+        both_row.urgent_read_at,
+    ) == (NOW, NOW, NOW)
+    assert (
+        second_row.first_read_at,
+        second_row.second_read_at,
+        second_row.urgent_read_at,
+    ) == (NOW - 29 * DAY, NOW, NOW)
+
+    assert await _due(database, now=NOW + 60 * DAY) == []
+
+
+async def test_an_urgent_reading_spares_a_first_reading_already_made(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+    await _first(database, video, YtSubtitleReading.FOUND, at=NOW - 9 * DAY)
+    await _read_urgently(
+        database, video, NOW - 10 * DAY, YtSubtitleReading.NONE
+    )
+
+    row = await reading(database, video)
+    assert row is not None
+    assert (row.first_read_at, row.first_outcome) == (
+        NOW - 9 * DAY,
+        YtSubtitleReading.FOUND,
+    )
+    assert (row.urgent_read_at, row.urgent_outcome) == (
+        NOW,
+        YtSubtitleReading.NONE,
+    )
+    assert row.second_read_at is None
+    # Its second reading is still owed.
+    assert await _due(database, now=NOW + 19 * DAY) == [video]
+
+
+# --- what a person is told of a video with no track --------------------------
+
+
+async def test_the_newest_reading_says_what_became_of_a_video(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+
+    async with database.session() as session:
+        assert await newest_reading(session, video_id=video) is None
+        assert await newest_reading(session, video_id=video_id(9)) is None
+
+    await _read_urgently(
+        database,
+        video,
+        NOW - 10 * DAY,
+        YtSubtitleReading.NONE,
+        at=NOW - 2 * DAY,
+    )
+    await _first(database, video, YtSubtitleReading.NONE, at=NOW - DAY)
+    async with database.session() as session:
+        newest = await newest_reading(session, video_id=video)
+
+    # The scheduled reading, a day on, is the newest.
+    assert newest == Reading(YtSubtitleReading.NONE, NOW - DAY, None)
+
+
+async def test_a_video_found_unplayable_is_said_so_over_a_newer_reading(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 10 * DAY)
+    async with database.session() as session:
+        await record_reading(
+            session,
+            video=due_video(video, NOW - 10 * DAY),
+            outcome=YtSubtitleReading.UNREADABLE,
+            at=NOW - 2 * DAY,
+            reason="Private video",
+        )
+    await _read_urgently(
+        database, video, NOW - 10 * DAY, YtSubtitleReading.NONE, at=NOW
+    )
+    async with database.session() as session:
+        newest = await newest_reading(session, video_id=video)
+
+    assert newest == Reading(
+        YtSubtitleReading.UNREADABLE, NOW - 2 * DAY, "Private video"
+    )
+
+
+# --- one video, for a reading by hand ----------------------------------------
+
+
+async def test_one_video_is_handed_over_whatever_its_age(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    video = await seed_video(database, 1, published=NOW - 6 * HOUR)
+
+    async with database.session() as session:
+        one = await one_video(session, video_id=video)
+
+    assert one.urgent is True
+    assert one.reference == NOW - 6 * HOUR
+    assert one.channel_language is YtLang.EN
+
+
+async def test_a_video_nobody_stored_is_not_handed_over(
+    database: Database, schedule: None
+) -> None:
+    async with database.session() as session:
+        with pytest.raises(
+            YtVideoLookupError, match=f"no video {video_id(9)}"
+        ):
+            await one_video(session, video_id=video_id(9))
+
+
+async def test_a_broadcast_that_has_not_ended_is_not_handed_over(
+    database: Database, schedule: None
+) -> None:
+    await seed_channel(database)
+    live = await seed_video(
+        database,
+        1,
+        published=NOW - 5 * DAY,
+        broadcast={
+            "actualStartTime": (NOW - 3 * HOUR).strftime("%Y-%m-%dT%H:%M:%SZ")
+        },
+    )
+
+    async with database.session() as session:
+        with pytest.raises(
+            YtVideoLookupError, match="broadcast has not ended"
+        ):
+            await one_video(session, video_id=live)
 
 
 def test_the_fixture_s_lengths_are_youtube_s() -> None:

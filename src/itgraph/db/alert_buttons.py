@@ -37,6 +37,7 @@ from itgraph.db.models import (
     YtAlertRoute,
     YtCommentRead,
 )
+from itgraph.db.yt_comments import newest_video_reading
 
 __all__ = [
     "DuePost",
@@ -141,13 +142,17 @@ async def due_videos(
 ) -> Sequence[DueVideo]:
     """YouTube's, for one topic: the alerts that went to its route, as
     delivery recorded it — not as the channel is labelled now. Due on a
-    post's terms."""
-    stored, read_at = newest_reading(
-        YtCommentRead.first_read_at,
-        YtCommentRead.first_stored,
-        YtCommentRead.second_read_at,
-        YtCommentRead.second_stored,
+    post's terms, using the newest reading across urgent, first, and
+    second reads."""
+    raw_stored, read_at = newest_video_reading(
+        urgent_at=YtCommentRead.urgent_read_at,
+        urgent_value=YtCommentRead.urgent_stored,
+        first_at=YtCommentRead.first_read_at,
+        first_value=YtCommentRead.first_stored,
+        second_at=YtCommentRead.second_read_at,
+        second_value=YtCommentRead.second_stored,
     )
+    stored = func.coalesce(raw_stored, 0)
     statement: Select[Any] = (
         select(
             YtAlert.id.label("alert_id"),

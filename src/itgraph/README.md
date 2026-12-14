@@ -254,16 +254,18 @@ uv run itgraph yt backfill       # --whole, --limit; one-year upload walk (yt ba
 `yt subtitles` reads caption tracks from YouTube's site via `yt-dlp` (no JS runtime, no account) through `itgraph-proxy-youtube` — **never** the Data API.
 
 ```bash
-uv run itgraph yt subtitles                 # scheduled pass (stops at daily/monthly ceiling)
-uv run itgraph yt subtitles --limit 3       # manual run (still counts against ceilings)
-uv run itgraph yt subtitles --resume        # resume after a halt
-uv run itgraph yt subtitles --skip VIDEO_ID # permanently skip a video failing on the route
-uv run itgraph yt subtitles <url_or_id>     # print stored tracks from DB only
+uv run itgraph yt subtitles                   # scheduled pass (stops at daily/monthly ceiling)
+uv run itgraph yt subtitles --limit 3         # manual run (still counts against ceilings)
+uv run itgraph yt subtitles --resume          # resume after a halt
+uv run itgraph yt subtitles --skip VIDEO_ID   # permanently skip a video failing on the route
+uv run itgraph yt subtitles --fetch <url_or_id> # read one stored video now, whatever its age and the ceilings
+uv run itgraph yt subtitles <url_or_id>       # print stored tracks from DB only
 ```
 
 - **Tracks kept:** English (`manual` > original `asr` > English `dub` captions, or channel-language fallback when `en`/`ru`), plus the Russian original (`manual` > `asr`) for Russian videos; never auto-translations or chat replays. Stored in `yt_raw_subtitles` with timestamps.
 - **Cadence & pacing:** read at 48h and 28d (`YOUTUBE_SUBTITLES_FIRST_AGE_HOURS`, `YOUTUBE_SUBTITLES_SECOND_AGE_DAYS`); active-horizon videos precede backfill; never-failed and longest precede others. Paced 1 video at a time with `YOUTUBE_SUBTITLES_GAP_SECONDS` (3s), capped by `YOUTUBE_SUBTITLES_RUN_VIDEOS` (150), `YOUTUBE_SUBTITLES_DAILY_VIDEOS` (default `0`), and `YOUTUBE_SUBTITLES_MONTHLY_GIGABYTES` (250).
 - **Stop rules:** bot check / 429 / 403, or 3 consecutive refused channels, marks the run `halted` and blocks all future runs until `--resume` (no retries or proxy switching). Unplayable videos (`private`/`removed`/etc.) mark permanently skipped; ambiguous multi-ASR tracks fail once then **shelve** (`verdict_failures >= 2` in `yt_subtitle_reads`, retried after 28d).
+- **Out of turn — the urgent queue and `--fetch`:** `yt_urgent_videos` holds the videos to read before their age (one row a video, with `queued_at`); the hourly pass reads them first, oldest first, whatever their age, the backfill switch and any past failure. A reading taken before the 48h age is kept in `urgent_read_at` / `urgent_outcome` of `yt_subtitle_reads` and spends no age — the scheduled 48h and 28d readings still run — unless YouTube refuses the video. A queued video YouTube gives no track leaves the queue; one given a track stays for `yt summarize`. `--fetch` is the same reading by hand for one stored video: it bypasses the first age and the daily and per-run ceilings, obeys an open halt and the monthly budget, records a run, and exits non-zero when nothing was read.
 
 ### Channel links
 
@@ -283,15 +285,17 @@ uv run itgraph yt channel-links <channel_id>   # print stored links or error sta
 `yt summarize` sends a video's title, description, and stored track (EN preferred, else RU) to an OpenAI-compatible chat endpoint (`YOUTUBE_SUMMARIES_BASE_URL`, `YOUTUBE_SUMMARIES_API_KEY`, `YOUTUBE_SUMMARIES_MODEL`, `YOUTUBE_SUMMARIES_REQUEST_EXTRA`) directly over `https://` TLS (neither proxy), storing a ≤120-word summary (accepted up to 3×) in `yt_video_summaries` for embedding.
 
 ```bash
-uv run itgraph yt summarize                 # scheduled pass
-uv run itgraph yt summarize --limit 3       # manual pilot (ignores ceilings/run-minutes)
-uv run itgraph yt summarize --resume        # clear halt state
+uv run itgraph yt summarize                     # scheduled pass
+uv run itgraph yt summarize --limit 3           # manual pilot (ignores ceilings/run-minutes)
+uv run itgraph yt summarize --resume            # clear halt state
 uv run itgraph yt summarize --retry VIDEO_ID
-uv run itgraph yt summarize <url_or_id>     # print stored summary/refusal from DB only
+uv run itgraph yt summarize --fetch <url_or_id> # summarize one stored video now, whatever the ceilings
+uv run itgraph yt summarize <url_or_id>         # print stored summary/refusal from DB only
 ```
 
 - **Pacing & caps:** sequential (gap `YOUTUBE_SUMMARIES_GAP_SECONDS`, 1s), bounded per run by `YOUTUBE_SUMMARIES_RUN_VIDEOS` (150) and `YOUTUBE_SUMMARIES_RUN_MINUTES` (40), and by `YOUTUBE_SUMMARIES_DAILY_VIDEOS` and `YOUTUBE_SUMMARIES_MONTHLY_TOKENS` (both default `0`). `YOUTUBE_SUMMARIES_BACKFILL_ENABLED` controls past-horizon stock.
 - **Outcomes in `yt_summary_runs`:** `complete`, `rate_limited` (429; waits `YOUTUBE_SUMMARIES_RETRY_MINUTES` 30m or `Retry-After`; `YOUTUBE_SUMMARIES_OVERLOAD_CODES` `1305` retries up to 9×20s, and 3 consecutive exhausted videos rate-limit the run), `halted` (401/403/`YOUTUBE_SUMMARIES_HALTING_CODES` — requires `--resume`), and `failed` (route/5xx after 2 retries or 3 consecutive refusals). Tracks > `YOUTUBE_SUMMARIES_MAX_CHARS` (600,000) or 400s refuse on the video (`--retry` clears).
+- **Out of turn — the urgent queue and `--fetch`:** the hourly pass summarizes queued `yt_urgent_videos` first, oldest first, bypassing age/horizon/backfill, and deletes each entry on summary or refusal (settled/trackless rows are also cleaned each run). `--fetch` summarizes one stored video with a searchable track out of turn, bypassing daily/per-run/monthly/minute ceilings and backfill while honoring the key check, an open halt, active 429 waits, and existing current-track summaries or refusals, and prints the summary or refusal.
 
 ### Mentions and candidate queues
 
@@ -390,15 +394,19 @@ uv run itgraph offer-families [--source tg|yt|cross|all]
 ```bash
 uv run itgraph comments "https://t.me/some_channel/1234" [--limit 3]
 uv run itgraph comments "https://www.youtube.com/watch?v=..."
+uv run itgraph yt comments --fetch <url_or_id>  # read one stored video's top comments now
 ```
 
-Offline/DB-only display of top stored comments: `ceil(COMMENTS_SHARE * C)` clamped to `COMMENTS_FLOOR`..`COMMENTS_CAP` (10..50), ordered by reactions then age on Telegram and relevance on YouTube.
+Offline/DB-only display of top stored comments: `ceil(COMMENTS_SHARE * C)` clamped to `COMMENTS_FLOOR`..`COMMENTS_CAP` (10..50), ordered by reactions then age on Telegram and relevance on YouTube. It prints the newest reading across a video's urgent, 7-day, and 28-day reads.
+
+`yt comments --fetch` reads the first relevance-ordered page (up to 50 threads) of one stored video now, whatever its age, the backfill switch, and the day's comment ceiling: one request booked under `comments` in the general quota pool, whose cap and a day YouTube declared over still hold it. Before 7 days the reading is kept as an urgent one and spends no age, so the scheduled 7-day and 28-day readings still run; past one, it fills that age too. Comments YouTube withholds are recorded as an empty reading, and a video it no longer returns is removed. Bare `itgraph yt comments` prints its help and touches nothing.
 
 ## Text embeddings: `embed` and `search`
 
 ```bash
 uv run itgraph embed                              # nightly backfill/incremental vectorization (DB-only)
+uv run itgraph embed --fetch <url_or_id>          # embed one stored video, and nothing else
 uv run itgraph search "why do pods get evicted" [--source tg|yt|all] [--top 5] [--days N | [--start DAY] [--end DAY]]
 ```
 
-Embeds Telegram posts, YouTube titles+descriptions, video summaries, and chunked English/Russian subtitle tracks (~150s speech per chunk in `yt_subtitle_chunk_embeddings`) using `intfloat/multilingual-e5-small` bundled in the image. `search` ranks all vectors in memory by cosine similarity (same-language matches score slightly higher across platforms; pass `--source` to isolate one); `--days` (`-d`, today and `N` days before it) or `--start` / `--end` (inclusive dates or ISO 8601 moments) narrow what is ranked to the texts published within them, by UTC date.
+Embeds Telegram posts, YouTube titles+descriptions, video summaries, and chunked English/Russian subtitle tracks (~150s speech per chunk in `yt_subtitle_chunk_embeddings`) using `intfloat/multilingual-e5-small` bundled in the image. `embed --fetch` writes only that stored video's missing or stale vectors — its title+description, its summary, and the chunks of its searchable track — without scanning the rest of the corpus; a video that is not stored is refused before anything is embedded. `search` ranks all vectors in memory by cosine similarity (same-language matches score slightly higher across platforms; pass `--source` to isolate one); `--days` (`-d`, today and `N` days before it) or `--start` / `--end` (inclusive dates or ISO 8601 moments) narrow what is ranked to the texts published within them, by UTC date.

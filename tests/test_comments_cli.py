@@ -10,10 +10,13 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from sqlalchemy import text
 from typer.testing import CliRunner
+from ytfakes import FakeYouTube, no_sleep, use_key
 
 from itgraph.cli import app
+from itgraph.db import session as db_session
 from itgraph.db.models import (
     Channel,
     ChannelStatus,
@@ -22,6 +25,7 @@ from itgraph.db.models import (
     RawMessage,
     YtChannel,
     YtChannelKind,
+    YtCommand,
     YtCommentRead,
     YtDiscoveryPath,
     YtLang,
@@ -30,6 +34,7 @@ from itgraph.db.models import (
 )
 from itgraph.db.session import Database
 from itgraph.derive.comments import telegram_order, top_count, youtube_order
+from itgraph.yt import client as yt_client
 
 runner = CliRunner()
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
@@ -297,6 +302,69 @@ def test_a_video_by_id_prints_threads_and_marks_the_author(
     assert "[the video's channel]" in out
 
 
+def rewrite_reading(url: str, **values: Any) -> None:
+    """Change the video's reading row, as a later read would."""
+
+    async def run() -> None:
+        database = Database(url)
+        try:
+            async with database.session() as session:
+                row = await session.get(YtCommentRead, VIDEO)
+                assert row is not None
+                for name, value in values.items():
+                    setattr(row, name, value)
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def test_an_urgent_reading_is_printed_when_it_is_the_newest(
+    cli_database: str,
+) -> None:
+    """Read before the 7-day check, and the only reading: the threads of
+    the urgent one are what the command prints."""
+    seed(cli_database)
+    rewrite_reading(
+        cli_database,
+        first_read_at=None,
+        first_stored=None,
+        first_total=None,
+        urgent_read_at=NOW,
+        urgent_stored=1,
+        urgent_total=12,
+    )
+
+    result = runner.invoke(app, ["comments", VIDEO])
+
+    assert result.exit_code == 0
+    assert "12 thread(s)" in result.output
+    assert "the top comment" in result.output
+
+
+def test_a_newer_scheduled_reading_supersedes_the_urgent_one(
+    cli_database: str,
+) -> None:
+    """The 7-day check found the thread empty after the urgent read stored
+    one: the newest reading governs, and it has nothing to show."""
+    seed(cli_database)
+    rewrite_reading(
+        cli_database,
+        urgent_read_at=NOW - timedelta(hours=1),
+        urgent_stored=1,
+        urgent_total=20,
+        second_read_at=NOW + timedelta(hours=1),
+        second_stored=0,
+        second_total=20,
+    )
+
+    result = runner.invoke(app, ["comments", VIDEO])
+
+    assert result.exit_code == 0
+    assert "20 thread(s)" in result.output
+    assert "the top comment" not in result.output
+
+
 def test_nothing_read_says_so(cli_database: str) -> None:
 
     async def run() -> None:
@@ -347,3 +415,91 @@ def test_a_bad_reference_is_refused() -> None:
     result = runner.invoke(app, ["comments", "not a link"])
 
     assert result.exit_code != 0
+
+
+# --- yt comments --fetch --------------------------------------------------
+
+
+def fetch_api(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube) -> None:
+    """The key the client needs, and the fake behind the call it makes."""
+    use_key(monkeypatch)
+    real_youtube = yt_client.youtube
+
+    def faked(database: Database, command: YtCommand) -> Any:
+        return real_youtube(
+            database, command, transport=fake.transport(), sleep=no_sleep
+        )
+
+    monkeypatch.setattr(yt_client, "youtube", faked)
+
+
+def test_bare_yt_comments_prints_help_and_touches_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            "a bare `yt comments` reached the database or API"
+        )
+
+    monkeypatch.setattr(db_session, "Database", refuse)
+    monkeypatch.setattr(yt_client, "youtube", refuse)
+
+    result = runner.invoke(app, ["yt", "comments"])
+
+    assert result.exit_code == 0
+    assert "Usage" in result.output
+    assert "--fetch" in result.output
+
+
+def test_yt_comments_fetch_stores_and_prints(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    seed(cli_database)
+    fake = FakeYouTube(
+        comment_threads={
+            VIDEO: {
+                "items": [
+                    {"id": "fakethread0007", "snippet": {}},
+                    {"id": "fakethread0008", "snippet": {}},
+                ],
+                "pageInfo": {"totalResults": 9},
+            }
+        }
+    )
+    fetch_api(monkeypatch, fake)
+
+    result = runner.invoke(app, ["yt", "comments", "--fetch", VIDEO])
+
+    assert result.exit_code == 0, result.output
+    assert f"{VIDEO}: stored 2 of 9 thread(s)" in result.output
+    assert len(fake.calls("commentThreads")) == 1
+
+
+def test_yt_comments_fetch_refuses_an_unknown_video(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    fake = FakeYouTube()
+    fetch_api(monkeypatch, fake)
+
+    result = runner.invoke(app, ["yt", "comments", "--fetch", "fakeVid9999"])
+
+    assert result.exit_code == 1
+    assert "no video fakeVid9999 is stored" in result.output
+    assert fake.requests == []
+
+
+def test_yt_comments_fetch_names_a_video(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a bad --fetch reached the database or API")
+
+    monkeypatch.setattr(db_session, "Database", refuse)
+    monkeypatch.setattr(yt_client, "youtube", refuse)
+
+    result = runner.invoke(
+        app, ["yt", "comments", "--fetch", "https://t.me/fake_channel_3/10"]
+    )
+
+    assert result.exit_code == 2
+    assert "--fetch names a video" in " ".join(result.output.split())

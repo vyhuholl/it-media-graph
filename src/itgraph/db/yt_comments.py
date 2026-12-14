@@ -17,8 +17,10 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    ColumnElement,
     DateTime,
     and_,
+    case,
     cast,
     delete,
     func,
@@ -28,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from itgraph.config import settings
 from itgraph.db.models import (
@@ -48,6 +51,7 @@ __all__ = [
     "VideoTop",
     "due_videos",
     "load_video_comments",
+    "newest_video_reading",
     "record_video_read",
     "store_threads",
 ]
@@ -182,32 +186,57 @@ async def record_video_read(
     read_at: datetime,
     stored: int,
     total: int,
+    urgent: bool = False,
 ) -> None:
     """Write one reading onto the video's row, in the read's transaction.
 
     A reading at or past the second age fills both stages at once, and a
     reading that stored nothing is recorded like any other — a video
     whose comments are off is not asked for twice at one age.
+
+    An urgent reading writes ``urgent_*`` and preserves ``first_*`` /
+    ``second_*`` as ``NULL`` before the first age so both scheduled reads
+    still run; once an age has passed without a reading, it fills that
+    elapsed stage too.
     """
     row = await session.get(YtCommentRead, video_id)
     if row is None:
         row = YtCommentRead(video_id=video_id)
         session.add(row)
-    late = read_at - published_at >= timedelta(
-        days=settings.youtube_comments_second_age_days
+    age = read_at - published_at
+    first_come_round = age >= timedelta(
+        days=settings.youtube_comments_first_age_days
     )
-    if row.first_read_at is None:
-        row.first_read_at = read_at
-        row.first_stored = stored
-        row.first_total = total
-        if late:
+    late = age >= timedelta(days=settings.youtube_comments_second_age_days)
+    if not urgent:
+        if row.first_read_at is None:
+            row.first_read_at = read_at
+            row.first_stored = stored
+            row.first_total = total
+            if late:
+                row.second_read_at = read_at
+                row.second_stored = stored
+                row.second_total = total
+        else:
             row.second_read_at = read_at
             row.second_stored = stored
             row.second_total = total
     else:
-        row.second_read_at = read_at
-        row.second_stored = stored
-        row.second_total = total
+        row.urgent_read_at = read_at
+        row.urgent_stored = stored
+        row.urgent_total = total
+        if row.first_read_at is None and first_come_round:
+            row.first_read_at = read_at
+            row.first_stored = stored
+            row.first_total = total
+            if late:
+                row.second_read_at = read_at
+                row.second_stored = stored
+                row.second_total = total
+        elif late and row.second_read_at is None:
+            row.second_read_at = read_at
+            row.second_stored = stored
+            row.second_total = total
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +282,29 @@ def _comment_line(
     return date, int(likes or 0), str(text), owner
 
 
+def newest_video_reading(
+    *,
+    urgent_at: InstrumentedAttribute[datetime | None],
+    urgent_value: InstrumentedAttribute[int | None],
+    first_at: InstrumentedAttribute[datetime | None],
+    first_value: InstrumentedAttribute[int | None],
+    second_at: InstrumentedAttribute[datetime | None],
+    second_value: InstrumentedAttribute[int | None],
+) -> tuple[ColumnElement[int | None], ColumnElement[datetime | None]]:
+    """Value and timestamp of the newest non-null reading across urgent,
+    first, and second reads on ``YtCommentRead``."""
+    latest: ColumnElement[datetime | None] = func.greatest(
+        second_at, first_at, urgent_at
+    )
+    value: ColumnElement[int | None] = case(
+        (second_at.is_not(None) & (second_at == latest), second_value),
+        (first_at.is_not(None) & (first_at == latest), first_value),
+        (urgent_at.is_not(None) & (urgent_at == latest), urgent_value),
+        else_=None,
+    )
+    return value, latest
+
+
 async def load_video_comments(
     session: AsyncSession,
     *,
@@ -266,6 +318,22 @@ async def load_video_comments(
     table holds. ``None`` where nothing has been read. No unit is booked
     and no key is touched: the database is the whole reach.
     """
+    stored_col, read_at_col = newest_video_reading(
+        urgent_at=YtCommentRead.urgent_read_at,
+        urgent_value=YtCommentRead.urgent_stored,
+        first_at=YtCommentRead.first_read_at,
+        first_value=YtCommentRead.first_stored,
+        second_at=YtCommentRead.second_read_at,
+        second_value=YtCommentRead.second_stored,
+    )
+    total_col, _ = newest_video_reading(
+        urgent_at=YtCommentRead.urgent_read_at,
+        urgent_value=YtCommentRead.urgent_total,
+        first_at=YtCommentRead.first_read_at,
+        first_value=YtCommentRead.first_total,
+        second_at=YtCommentRead.second_read_at,
+        second_value=YtCommentRead.second_total,
+    )
     row = (
         await session.execute(
             select(
@@ -274,18 +342,9 @@ async def load_video_comments(
                     YtRawVideo.channel_id,
                 ),
                 YtRawVideo.payload["snippet"]["publishedAt"].astext,
-                YtCommentRead.first_total,
-                YtCommentRead.second_total,
-                func.greatest(
-                    func.coalesce(
-                        YtCommentRead.first_read_at,
-                        YtCommentRead.second_read_at,
-                    ),
-                    func.coalesce(
-                        YtCommentRead.second_read_at,
-                        YtCommentRead.first_read_at,
-                    ),
-                ),
+                stored_col,
+                total_col,
+                read_at_col,
             )
             .select_from(YtRawVideo)
             .outerjoin(
@@ -300,14 +359,21 @@ async def load_video_comments(
     ).first()
     if row is None:
         return None
-    total = row[2] if row[3] is None else row[3]
-    read_at = row[4]
+    newest_stored, total, read_at = row[2], row[3], row[4]
     if read_at is None or total is None:
         return VideoTop(
             channel=row[0],
             published_at=row[1],
             total=int(total or 0),
             read_at=None,
+            threads=[],
+        )
+    if not newest_stored:
+        return VideoTop(
+            channel=row[0],
+            published_at=row[1],
+            total=int(total),
+            read_at=read_at,
             threads=[],
         )
 

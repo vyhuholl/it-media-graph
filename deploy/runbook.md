@@ -177,8 +177,9 @@ Variant flags wire the credentials and route each workload needs:
   scripts/on-host.sh --loop start
   ```
 - `--backups`: mounts the `itgraph-backups` volume.
-- `--subtitles`: uses the subtitles proxy route and database, with no Telegram credential; exists only where a YouTube key is configured (e.g., `scripts/on-host.sh --subtitles yt subtitles --limit 3`, or `yt channel-links --limit 3`; reading stored rows like `yt subtitles <id>` or `yt channel-links <channel id>` needs no variant).
-- `--summaries`: reaches the summaries provider and database with the provider's key and no Telegram credential; exists only where a summaries key is configured (e.g., `scripts/on-host.sh --summaries yt summarize --limit 3` or `--resume`; reading stored summaries needs no variant).
+- `--subtitles`: uses the subtitles proxy route and database, with no Telegram credential; exists only where a YouTube key is configured (e.g., `scripts/on-host.sh --subtitles yt subtitles --limit 3`, or `yt channel-links --limit 3`; `yt subtitles --fetch <url|id>` reads one stored video now, whatever its age and the day's ceiling; reading stored rows like `yt subtitles <id>` or `yt channel-links <channel id>` needs no variant).
+- `--summaries`: reaches the summaries provider and database with the provider's key and no Telegram credential; exists only where a summaries key is configured (e.g., `scripts/on-host.sh --summaries yt summarize --limit 3`, `--fetch <url|id>`, or `--resume`; reading stored summaries needs no variant).
+- No variant (`plain`): reaches the database, and the YouTube Data API where a key is configured, with no Telegram credential. `scripts/on-host.sh yt comments --fetch <url|id>` reads one stored video's top comments now, whatever its age and the day's comment ceiling (general pool cap and a day YouTube declared over still apply); `scripts/on-host.sh embed --fetch <url|id>` writes one stored video's missing or stale vectors and scans nothing else.
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
@@ -308,6 +309,7 @@ If restoring a dump older than the Telegram table rename (`e4df494b6fc4`), `--cl
   - *3 consecutive refused channels:* check `yt_subtitle_reads` for YouTube's reasons (e.g., 3 members-only videos from 3 channels just need `--resume`; site-wide refusals indicate a broken route/extractor).
   - *Emergency stop without a release:* set `itgraph_yt_subtitles_daily_videos: 0`.
 - **Single failing video:** route errors leave the video due (`error` starts with its ID); skip permanently with `scripts/on-host.sh --subtitles yt subtitles --skip <id>`. Ambiguous multi-ASR track choices fail once and auto-shelve on the 2nd attempt (`verdict_failures >= 2`, retried after 28 days).
+- **One video wanted before its age** (for example one just alerted about): `scripts/on-host.sh --subtitles yt subtitles --fetch <url|id>`. The same reading as the pass's, through the same exit, whatever the video's age and the day's ceiling; it is kept in the `urgent_*` columns of `yt_subtitle_reads` and spends no age, so the 48-hour and 28-day readings still run. It obeys an open halt and the month's budget, records a run, and exits non-zero when nothing was read.
 - **Upgrading `yt-dlp`:** deploy with daily ceiling `0`, run `--limit 3`, and verify request count and bytes per video match expectations before re-enabling.
 - **Infra repo alerts:** graph `itgraph_youtube_subtitles_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_subtitles_halted == 1` for 5m and `time() - itgraph_youtube_subtitles_last_run_timestamp_seconds{outcome="complete"} > 3 * 3600` for fifteen minutes (an ambiguous track choice ends a run `failed` by design, and two such runs in a row put the next complete at about the three hours), scoped to prod.
 
@@ -363,6 +365,7 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 - **`rate_limited`:** 429 limit, long `Retry-After` (>3.5m), or 3 consecutive videos exhausting 9×20s overload retries (`1305`). Next run retries automatically after `wait_until`. Lower daily ceiling if hitting a daily free-tier cap.
 - **`halted` (`itgraph_youtube_summaries_halted == 1`):** 401/403 or account/plan code (`1113` no balance, `1309` expired coding plan, `1311` missing model, `1313` flagged account, `1314` expired enterprise, `1315` enterprise-coding-only key). Fix key/account, then run `scripts/on-host.sh --summaries yt summarize --resume`. Set daily ceiling to `0` to pause without a release.
 - **`failed` (3 consecutive refusals):** prompt, model, or extra-body bug — fix and re-queue with `--retry <id>`. Single-video refusals (400, >600k chars, empty speech) stay refused; those videos remain searchable by title and subtitle chunks.
+- **One video wanted out of turn** (for example one just alerted about): `scripts/on-host.sh --summaries yt summarize --fetch <url|id>`. Summarizes one stored video with a searchable track now, bypassing daily/per-run/monthly/minute ceilings and backfill, while honoring the provider key, an open halt, active `429` waits, and existing current-track summaries or refusals; records a run, clears any `yt_urgent_videos` row on summary or refusal, and exits non-zero if halted, rate-limited, or failed.
 - **Infra repo alerts:** graph `itgraph_youtube_summaries_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_summaries_halted == 1` (5m), `complete` stale >3h (15m hold), and prolonged `rate_limited`/`failed`.
 
 ## Monitoring

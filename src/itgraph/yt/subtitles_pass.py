@@ -22,12 +22,26 @@ While a run is halted and not resumed, every run records itself as
 halted having made no request, and ends well: the schedule raises
 nothing, and the monitoring says it.
 
+``fetch_video_subtitles`` reads one stored video, named by its id: the
+same reading out of turn, for ``--fetch``. It asks whatever the video's
+age, the day's ceiling and the run's bound, and is held only by what
+holds every run — an open halt and the month's budget. Its reading is an
+urgent one and spends no age, and its run is recorded like any other: a
+halt it meets holds every later one.
+
+A video of the urgent queue — ``db/yt_subtitles.py`` says which are due,
+and first — is read the same way, and leaves the queue when nothing is
+left for a pass to do for it: YouTube gave no track, or will not serve
+the video. With a track stored it stays, for the summaries pass to
+summarize out of turn; so it does when a run ends on it, a failure or a
+halt leaving it due like any video.
+
 Logs carry ids and counts, never the proxy's password and never a title.
 """
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -45,7 +59,9 @@ from itgraph.db.yt_subtitles import (
     asked_in_last_day,
     better,
     bytes_in_last_month,
+    dequeue_urgent,
     due_videos,
+    one_video,
     open_halt,
     record_failure,
     record_reading,
@@ -70,7 +86,7 @@ from itgraph.yt.subtitles import (
     budget_bytes,
 )
 
-__all__ = ["SubtitlesSummary", "run_subtitles"]
+__all__ = ["SubtitlesSummary", "fetch_video_subtitles", "run_subtitles"]
 
 logger = logging.getLogger(__name__)
 
@@ -238,14 +254,7 @@ async def _one_run(
     spent = summary.spent
     assert spent is not None
     started = clock()
-    async with database.session() as session:
-        halt = await open_halt(session)
-    if halt is not None:
-        summary.outcome = YtSubtitleRunOutcome.HALTED
-        summary.error = (
-            "halted since "
-            f"{halt.finished_at.isoformat(timespec='seconds')}: not resumed"
-        )
+    if await _halted(database, summary):
         return
 
     engine = subtitles.build_engine(logger, spent)
@@ -324,6 +333,10 @@ async def _one_run(
                 continue
             summary.read += 1
             _count(summary, outcome)
+            if video.urgent:
+                await _leave_queue_unless_tracked(
+                    database, video.video_id, outcome
+                )
             if outcome is not YtSubtitleReading.UNREADABLE:
                 refusals.clear()
             else:
@@ -341,29 +354,119 @@ async def _one_run(
         engine.close()
 
 
-async def run_subtitles(
+async def _halted(database: Database, summary: SubtitlesSummary) -> bool:
+    """Say in ``summary`` that an open halt stops the reading, where one
+    does: the run records itself halted, having made no request. Whether
+    one did."""
+    async with database.session() as session:
+        halt = await open_halt(session)
+    if halt is None:
+        return False
+    summary.outcome = YtSubtitleRunOutcome.HALTED
+    summary.error = (
+        "halted since "
+        f"{halt.finished_at.isoformat(timespec='seconds')}: not resumed"
+    )
+    return True
+
+
+async def _leave_queue_unless_tracked(
+    database: Database, video_id: str, outcome: YtSubtitleReading
+) -> None:
+    """Take the video out of the urgent queue where YouTube gave no track:
+    there is nothing left for a pass to do for it out of turn. With a
+    track it stays, for the summaries pass."""
+    if outcome is not YtSubtitleReading.FOUND:
+        async with database.session() as session:
+            await dequeue_urgent(session, video_id=video_id)
+
+
+async def _fetch_one(
     database: Database,
+    summary: SubtitlesSummary,
+    video_id: str,
     *,
-    limit: int | None = None,
-    clock: Clock = _now,
-    sleep: Sleep = asyncio.sleep,
-) -> SubtitlesSummary:
-    """One run, recorded. What the timer runs, and ``--limit`` by hand.
+    started: datetime,
+    clock: Clock,
+    sleep: Sleep,
+) -> None:
+    """One video's reading by hand, for ``summary`` to record.
 
-    The open halt is read first: with one, the run records itself as
-    halted and asks for nothing. Otherwise the videos due are read one at
-    a time under the run's bound, the day's ceiling and the month's
-    budget, each checked again before a video is asked for.
-
-    ``NoRoute`` is raised and nothing recorded: with no proxy configured
-    there is nothing to pace, and the command says so before any request.
+    The video is looked up first, and nothing is built where it is not
+    stored. An open halt and the month's budget are what hold it. What
+    YouTube answered is handled as a run handles it, on the one video: a
+    refusal is recorded, and any other failure ends the reading.
     """
-    started = clock()
-    summary = SubtitlesSummary(spent=Spent())
+    spent = summary.spent
+    assert spent is not None
+    if await _halted(database, summary):
+        return
+    async with database.session() as session:
+        video = await one_video(session, video_id=video_id)
+        budget_spent = await bytes_in_last_month(session, now=started)
+    if budget_spent >= budget_bytes():
+        summary.note = "the month's budget is spent"
+        return
+
+    engine = subtitles.build_engine(logger, spent)
+    client = subtitles.track_client(str(subtitles.proxy_url()))
     try:
-        await _one_run(
-            database, summary, limit=limit, clock=clock, sleep=sleep
-        )
+        try:
+            outcome = await _read_video(
+                database,
+                video,
+                engine=engine,
+                client=client,
+                spent=spent,
+                sleep=sleep,
+                clock=clock,
+            )
+        except Refusal as refusal:
+            async with database.session() as session:
+                await record_reading(
+                    session,
+                    video=video,
+                    outcome=YtSubtitleReading.UNREADABLE,
+                    at=clock(),
+                    reason=refusal.reason,
+                )
+                await dequeue_urgent(session, video_id=video_id)
+            outcome = YtSubtitleReading.UNREADABLE
+        except Failure as error:
+            async with database.session() as session:
+                await record_failure(
+                    session,
+                    video_id=video_id,
+                    at=clock(),
+                    verdict=isinstance(error, Verdict),
+                )
+            raise
+    finally:
+        await client.aclose()
+        engine.close()
+    summary.read = 1
+    _count(summary, outcome)
+    await _leave_queue_unless_tracked(database, video_id, outcome)
+
+
+async def _record(
+    database: Database,
+    summary: SubtitlesSummary,
+    reading: Awaitable[None],
+    *,
+    started: datetime,
+    clock: Clock,
+) -> SubtitlesSummary:
+    """Answer whatever the reading ended with, as a run's outcome, and
+    record the run.
+
+    A halt is recorded as halted and anything else the engine ended with
+    as failed, the error naming the video. ``NoRoute`` is raised and
+    nothing recorded: with no proxy configured there is nothing to pace,
+    and the command says so before any request.
+    """
+    try:
+        await reading
     except NoRoute:
         raise
     except Halt as error:
@@ -392,3 +495,71 @@ async def run_subtitles(
     if summary.error:
         logger.error("subtitles run: %s", summary.error)
     return summary
+
+
+async def run_subtitles(
+    database: Database,
+    *,
+    limit: int | None = None,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> SubtitlesSummary:
+    """One run, recorded. What the timer runs, and ``--limit`` by hand.
+
+    The open halt is read first: with one, the run records itself as
+    halted and asks for nothing. Otherwise the videos due are read one at
+    a time under the run's bound, the day's ceiling and the month's
+    budget, each checked again before a video is asked for.
+
+    ``NoRoute`` is raised and nothing recorded: with no proxy configured
+    there is nothing to pace, and the command says so before any request.
+    """
+    started = clock()
+    summary = SubtitlesSummary(spent=Spent())
+    return await _record(
+        database,
+        summary,
+        _one_run(database, summary, limit=limit, clock=clock, sleep=sleep),
+        started=started,
+        clock=clock,
+    )
+
+
+async def fetch_video_subtitles(
+    database: Database,
+    video_id: str,
+    *,
+    clock: Clock = _now,
+    sleep: Sleep = asyncio.sleep,
+) -> SubtitlesSummary:
+    """One stored video's subtitles, read out of turn and recorded.
+
+    What ``yt subtitles --fetch`` runs. The video is asked for whatever
+    its age, the day's ceiling and the run's bound; an open halt and the
+    month's budget hold it as they hold every run. Its reading is an
+    urgent one — kept as that, and spending no age — and a video of the
+    urgent queue leaves it where YouTube gave no track.
+
+    The run is recorded like any other, so its requests and bytes are the
+    budget's and a halt it meets holds every later run.
+
+    ``NoRoute`` is raised and nothing recorded, as by a run.
+    ``YtVideoLookupError`` too: a video that is not stored, or whose
+    broadcast has not ended, has nothing to read.
+    """
+    started = clock()
+    summary = SubtitlesSummary(due=1, spent=Spent())
+    return await _record(
+        database,
+        summary,
+        _fetch_one(
+            database,
+            summary,
+            video_id,
+            started=started,
+            clock=clock,
+            sleep=sleep,
+        ),
+        started=started,
+        clock=clock,
+    )

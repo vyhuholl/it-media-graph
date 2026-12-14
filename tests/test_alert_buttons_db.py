@@ -215,6 +215,7 @@ async def a_video(
     delivered_at: datetime | None = NOW - timedelta(minutes=30),
     stored: int | None = 2,
     second: tuple[datetime, int] | None = None,
+    urgent: tuple[datetime, int] | None = None,
 ) -> int:
     """A seed channel's video with an alert about it, delivered to
     ``route`` as said, and a first reading of its comments unless
@@ -240,16 +241,19 @@ async def a_video(
                 "id": alert,
             },
         )
-        if stored is not None:
+        if stored is not None or urgent is not None:
             session.add(
                 YtCommentRead(
                     video_id=fake_video(number),
-                    first_read_at=READ,
+                    first_read_at=READ if stored is not None else None,
                     first_stored=stored,
-                    first_total=2,
+                    first_total=2 if stored is not None else None,
                     second_read_at=second[0] if second else None,
                     second_stored=second[1] if second else None,
                     second_total=2 if second else None,
+                    urgent_read_at=urgent[0] if urgent else None,
+                    urgent_stored=urgent[1] if urgent else None,
+                    urgent_total=2 if urgent else None,
                 )
             )
     return alert
@@ -494,6 +498,55 @@ async def test_only_a_reading_that_stored_something_makes_it_due(
     )
 
     assert await videos_due(database, due) == [later]
+
+
+async def test_an_urgent_reading_alone_makes_it_due(
+    database: Database,
+) -> None:
+    """A young video whose only reading is the urgent one: the button
+    promises what that reading stored."""
+    alert = await a_video(
+        database,
+        1,
+        lang=YtLang.EN,
+        route=YtAlertRoute.EN,
+        stored=None,
+        urgent=(READ, 12),
+    )
+
+    assert await videos_due(database, YtAlertRoute.EN) == [alert]
+
+
+async def test_a_newer_scheduled_reading_governs_over_an_urgent_one(
+    database: Database,
+) -> None:
+    """The 7-day reading stored nothing after the urgent one stored ten:
+    the newest reading is what a press would show, and it is empty."""
+    await a_video(
+        database,
+        1,
+        lang=YtLang.EN,
+        route=YtAlertRoute.EN,
+        stored=0,
+        urgent=(READ - timedelta(hours=1), 10),
+    )
+
+    assert await videos_due(database, YtAlertRoute.EN) == []
+
+
+async def test_an_urgent_reading_newer_than_an_empty_one_makes_it_due(
+    database: Database,
+) -> None:
+    alert = await a_video(
+        database,
+        1,
+        lang=YtLang.EN,
+        route=YtAlertRoute.EN,
+        stored=0,
+        urgent=(READ + timedelta(hours=1), 4),
+    )
+
+    assert await videos_due(database, YtAlertRoute.EN) == [alert]
 
 
 def test_the_ids_are_the_shape_youtubes_are() -> None:

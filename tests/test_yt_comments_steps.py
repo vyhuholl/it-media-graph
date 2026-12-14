@@ -25,6 +25,7 @@ from itgraph.db.models import (
     YtDiscoveryPath,
     YtLang,
     YtPassOutcome,
+    YtQuotaDay,
     YtQuotaPool,
     YtRawChannel,
     YtRawChannelSections,
@@ -39,14 +40,18 @@ from itgraph.db.yt_comments import (
     record_video_read,
     store_threads,
 )
+from itgraph.db.yt_quota import PoolSpentError, QuotaExhaustedError, pool_cap
+from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.yt import client as yt_client
 from itgraph.yt.client import youtube
+from itgraph.yt.comments import fetch_video_comments
 from itgraph.yt.refresh import (
     REFUSED_BEFORE_A_READ,
     RefreshSummary,
     refresh_channels,
     run_refresh,
 )
+from itgraph.yt_quota import quota_day
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=UTC)
 PUBLISHED = NOW - timedelta(days=8)
@@ -313,6 +318,125 @@ async def test_a_late_read_fills_both_ages(database: Database) -> None:
     assert await rows(database) == [(video, 1, 1, False)]
 
 
+async def urgent_row(database: Database, video: str) -> tuple[Any, ...]:
+    """A video's urgent reading and whether each scheduled stage is set."""
+    async with database.session() as session:
+        row = await session.execute(
+            text(
+                "SELECT urgent_stored, urgent_total, first_read_at IS NOT NULL, "
+                "second_read_at IS NOT NULL FROM yt_comment_reads "
+                "WHERE video_id = :video"
+            ),
+            {"video": video},
+        )
+        return tuple(row.one())
+
+
+async def test_an_urgent_read_before_the_first_age_spends_no_age(
+    database: Database,
+) -> None:
+    """Both scheduled readings still run: the urgent one is kept apart."""
+    published = NOW - timedelta(hours=10)
+    video = await seed_video(database, published=published)
+    async with database.session() as session:
+        await record_video_read(
+            session,
+            video_id=video,
+            published_at=published,
+            read_at=NOW,
+            stored=2,
+            total=5,
+            urgent=True,
+        )
+        await session.commit()
+
+    assert await urgent_row(database, video) == (2, 5, False, False)
+    async with database.session() as session:
+        due = await due_videos(session, now=NOW + timedelta(days=7), limit=10)
+    assert [item.video_id for item in due] == [video]
+
+
+async def test_an_urgent_read_past_the_first_age_fills_it(
+    database: Database,
+) -> None:
+    """A 10-day-old video read urgently is not read again at 7 days."""
+    published = NOW - timedelta(days=10)
+    video = await seed_video(database, published=published)
+    async with database.session() as session:
+        await record_video_read(
+            session,
+            video_id=video,
+            published_at=published,
+            read_at=NOW,
+            stored=2,
+            total=5,
+            urgent=True,
+        )
+        await session.commit()
+
+    assert await urgent_row(database, video) == (2, 5, True, False)
+    async with database.session() as session:
+        due = await due_videos(session, now=NOW, limit=10)
+    assert due == []
+
+
+async def test_an_urgent_read_past_the_second_age_fills_both(
+    database: Database,
+) -> None:
+    published = NOW - timedelta(days=40)
+    video = await seed_video(database, published=published)
+    async with database.session() as session:
+        await record_video_read(
+            session,
+            video_id=video,
+            published_at=published,
+            read_at=NOW,
+            stored=2,
+            total=5,
+            urgent=True,
+        )
+        await session.commit()
+
+    assert await urgent_row(database, video) == (2, 5, True, True)
+
+
+async def test_an_urgent_read_past_the_second_age_fills_a_missing_second(
+    database: Database,
+) -> None:
+    """The first reading was taken at 7 days; the urgent one at 40 fills
+    the second alone, leaving the first as it was."""
+    published = NOW - timedelta(days=40)
+    video = await seed_video(database, published=published)
+    first_read = NOW - timedelta(days=30)
+    async with database.session() as session:
+        session.add(
+            YtCommentRead(
+                video_id=video,
+                first_read_at=first_read,
+                first_stored=1,
+                first_total=1,
+            )
+        )
+        await session.flush()
+        await record_video_read(
+            session,
+            video_id=video,
+            published_at=published,
+            read_at=NOW,
+            stored=2,
+            total=5,
+            urgent=True,
+        )
+        await session.commit()
+
+    assert await urgent_row(database, video) == (2, 5, True, True)
+    async with database.session() as session:
+        kept = await session.get(YtCommentRead, video)
+        assert kept is not None
+        assert kept.first_read_at == first_read
+        assert kept.second_read_at == NOW
+
+
 # --- the step ------------------------------------------------------------
 
 
@@ -573,3 +697,165 @@ async def test_the_record_counts_the_comments(
     await run_recorded(database, fake)
 
     assert await last_run(database) == ("complete", 3, 2, 0)
+
+
+# --- one video by fetch ---------------------------------------------------
+
+
+def faked_client(monkeypatch: pytest.MonkeyPatch, fake: FakeYouTube) -> None:
+    """Put the fake behind the call `fetch_video_comments` makes."""
+    real_youtube = yt_client.youtube
+
+    def faked(database: Database, command: YtCommand) -> Any:
+        return real_youtube(
+            database, command, transport=fake.transport(), sleep=no_sleep
+        )
+
+    monkeypatch.setattr(yt_client, "youtube", faked)
+
+
+def a_body(threads: int, *, total: int) -> dict[str, Any]:
+    return {
+        "items": [
+            {"id": f"fakethread{number:04d}", "snippet": {}}
+            for number in range(1, threads + 1)
+        ],
+        "pageInfo": {"totalResults": total},
+    }
+
+
+async def urgent_reading(database: Database, video: str) -> tuple[Any, ...]:
+    async with database.session() as session:
+        row = await session.execute(
+            text(
+                "SELECT urgent_stored, urgent_total, first_read_at IS NOT NULL, "
+                "second_read_at IS NOT NULL FROM yt_comment_reads "
+                "WHERE video_id = :video"
+            ),
+            {"video": video},
+        )
+        return tuple(row.one())
+
+
+async def test_fetch_reads_one_video_and_keeps_an_urgent_reading(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed_video(
+        database, published=NOW - timedelta(hours=6), comments=3
+    )
+    fake = FakeYouTube(comment_threads={video: a_body(2, total=7)})
+    faked_client(monkeypatch, fake)
+
+    summary = await fetch_video_comments(database, video, clock=lambda: NOW)
+
+    assert summary.line() == f"{video}: stored 2 of 7 thread(s)"
+    assert await thread_ids(database) == [
+        "fakethread0001",
+        "fakethread0002",
+    ]
+    # Read before the 7-day age: both scheduled readings still run.
+    assert await urgent_reading(database, video) == (2, 7, False, False)
+    async with database.session() as session:
+        booked = list(
+            await session.execute(
+                select(YtRequest.pool, YtRequest.command, YtRequest.method)
+            )
+        )
+    assert booked == [
+        (YtQuotaPool.GENERAL, YtCommand.COMMENTS, "commentThreads.list")
+    ]
+
+
+async def test_fetch_of_a_video_not_stored_is_refused_before_a_request(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeYouTube()
+    faked_client(monkeypatch, fake)
+
+    with pytest.raises(YtVideoLookupError):
+        await fetch_video_comments(database, video_id(9), clock=lambda: NOW)
+
+    assert fake.requests == []
+
+
+async def test_fetch_removes_a_video_youtube_no_longer_returns(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed_video(database)
+    fake = FakeYouTube()
+    fake.queued = [httpx.Response(404, json=error_body(404, "videoNotFound"))]
+    faked_client(monkeypatch, fake)
+
+    summary = await fetch_video_comments(database, video, clock=lambda: NOW)
+
+    assert summary.removed
+    async with database.session() as session:
+        assert await session.get(YtRawVideo, video) is None
+
+
+async def test_fetch_records_withheld_comments_as_an_empty_urgent_reading(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed_video(database, published=NOW - timedelta(hours=6))
+    fake = FakeYouTube()
+    fake.queued = [
+        httpx.Response(403, json=error_body(403, "commentsDisabled"))
+    ]
+    faked_client(monkeypatch, fake)
+
+    summary = await fetch_video_comments(database, video, clock=lambda: NOW)
+
+    assert summary.withheld == "commentsDisabled"
+    assert summary.stored == 0
+    assert await urgent_reading(database, video) == (0, 0, False, False)
+
+
+async def test_fetch_ignores_the_comments_daily_ceiling(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scheduled step's ceiling is not the fetch's: the pool's cap is."""
+    monkeypatch.setattr(settings, "youtube_comments_daily_units", 0)
+    video = await seed_video(database, published=NOW - timedelta(hours=6))
+    fake = FakeYouTube(comment_threads={video: a_body(1, total=1)})
+    faked_client(monkeypatch, fake)
+
+    summary = await fetch_video_comments(database, video, clock=lambda: NOW)
+
+    assert summary.stored == 1
+
+
+async def test_fetch_stops_when_the_general_pool_is_spent(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed_video(database)
+    fake = FakeYouTube(comment_threads={video: a_body(1, total=1)})
+    faked_client(monkeypatch, fake)
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        session.add(
+            YtQuotaDay(
+                day=quota_day(now),
+                pool=YtQuotaPool.GENERAL,
+                spent=pool_cap(YtQuotaPool.GENERAL),
+            )
+        )
+
+    with pytest.raises(PoolSpentError):
+        await fetch_video_comments(database, video, clock=lambda: now)
+
+    assert fake.requests == []
+
+
+async def test_fetch_stops_on_a_day_youtube_declared_over(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await seed_video(database)
+    fake = FakeYouTube()
+    fake.queued = [httpx.Response(403, json=error_body(403, "quotaExceeded"))]
+    faked_client(monkeypatch, fake)
+
+    with pytest.raises(QuotaExhaustedError):
+        await fetch_video_comments(database, video, clock=lambda: NOW)
+
+    async with database.session() as session:
+        assert await session.get(YtCommentRead, video) is None

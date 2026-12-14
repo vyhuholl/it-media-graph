@@ -142,6 +142,9 @@ POOL_OF: Mapping[YtCommand, YtQuotaPool] = {
     # at most: the payloads of the channels its pairs name. The refresh's
     # pool too, and never the reserve.
     YtCommand.OFFER_FAMILIES: YtQuotaPool.GENERAL,
+    # One video's top comment threads read out of turn by `yt comments --fetch`:
+    # spends the general pool, never the poll loop's reserve.
+    YtCommand.COMMENTS: YtQuotaPool.GENERAL,
 }
 
 # Which of Google's buckets each pool is carved out of. Pools are

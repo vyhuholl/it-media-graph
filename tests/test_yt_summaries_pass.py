@@ -9,11 +9,12 @@ for, what stops it, and how each stop is recorded.
 """
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import select
 from yt_summaries_fakes import (
     KEY,
     MODEL,
@@ -35,6 +36,7 @@ from yt_summaries_seed import (
     reread,
     runs,
     seed,
+    seed_video,
     summary,
     written,
 )
@@ -45,11 +47,18 @@ from itgraph.db.models import (
     YtSubtitleKind,
     YtSubtitleLang,
     YtSummaryRunOutcome,
+    YtUrgentVideo,
 )
 from itgraph.db.session import Database
-from itgraph.db.yt_summaries import asked_in_last_day, resume
+from itgraph.db.yt_subtitles import enqueue_urgent
+from itgraph.db.yt_summaries import asked_in_last_day, record_run, resume
+from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.yt.summaries import NoKey
-from itgraph.yt.summaries_pass import RunSummary, run_summaries
+from itgraph.yt.summaries_pass import (
+    RunSummary,
+    run_summaries,
+    summarize_video,
+)
 
 COMPLETE = YtSummaryRunOutcome.COMPLETE
 RATE_LIMITED = YtSummaryRunOutcome.RATE_LIMITED
@@ -1075,3 +1084,273 @@ async def test_a_track_with_nothing_to_say_is_refused_without_a_request(
         "the track has nothing to say",
         None,
     )
+
+
+# --- the urgent queue --------------------------------------------------------
+
+
+async def _queue(database: Database, *videos: str, at: datetime = NOW) -> None:
+    async with database.session() as session:
+        for video in videos:
+            await enqueue_urgent(session, video_id=video, at=at)
+
+
+async def _queued(database: Database) -> list[str]:
+    async with database.session() as session:
+        rows = await session.scalars(
+            select(YtUrgentVideo.video_id).order_by(YtUrgentVideo.queued_at)
+        )
+    return list(rows)
+
+
+async def _halt(database: Database) -> None:
+    async with database.session() as session:
+        await record_run(
+            session,
+            started_at=NOW - HOUR,
+            finished_at=NOW - HOUR,
+            outcome=HALTED,
+            videos_due=0,
+            videos_summarized=0,
+            videos_refused=0,
+            requests=1,
+            input_tokens=0,
+            output_tokens=0,
+            error="An invented halt.",
+            wait_until=None,
+        )
+
+
+async def test_the_pass_summarizes_the_queue_first_and_removes_each_finished(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """Queued videos go first FIFO — including one past the horizon with
+    backfill off — and leave the queue on summary or refusal."""
+    due = await _videos(database, 1, 2)
+    old = await seed(database, 3, age=60 * DAY, minutes=1.0)
+    silent = await seed(database, 4, age=60 * DAY, minutes=1.0, lines=SILENCE)
+    await _queue(database, silent, at=NOW - 2 * HOUR)
+    await _queue(database, old, at=NOW - HOUR)
+    provider.answers = [answered()]
+
+    summary_ = await _run(database, pace)
+
+    assert (
+        summary_.outcome,
+        summary_.due,
+        summary_.summarized,
+        summary_.refused,
+    ) == (
+        COMPLETE,
+        4,
+        3,
+        1,
+    )
+    assert _asked(provider) == [old, due[0], due[1]]
+    assert await _queued(database) == []
+
+
+async def test_a_rate_limit_or_halt_or_failure_leaves_a_queued_video_queued(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    video = await seed(database, 1, age=60 * DAY)
+    await _queue(database, video)
+
+    provider.answers = [refused(429)]
+    limited = await _run(database, pace)
+    assert limited.outcome is RATE_LIMITED
+    assert await _queued(database) == [video]
+
+    provider.answers = [refused(500)]
+    pace.now = NOW + 31 * MINUTE
+    failed = await _run(database, pace)
+    assert failed.outcome is FAILED
+    assert await _queued(database) == [video]
+
+    provider.answers = [refused(401)]
+    pace.now = NOW + 32 * MINUTE
+    halted = await _run(database, pace)
+    assert halted.outcome is HALTED
+    assert await _queued(database) == [video]
+
+
+# --- a summary by hand -------------------------------------------------------
+
+
+async def _fetch(database: Database, pace: Pace, video: str) -> RunSummary:
+    return await summarize_video(
+        database, video, clock=pace.clock, sleep=pace.sleep
+    )
+
+
+async def test_a_video_is_summarized_by_hand_with_every_ceiling_at_zero(
+    database: Database,
+    provider: Provider,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "youtube_summaries_daily_videos", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_run_videos", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_monthly_tokens", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_run_minutes", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_backfill_enabled", False)
+    video = await seed(database, 1, age=60 * DAY)
+    await _queue(database, video)
+    provider.answers = [answered("By hand.")]
+
+    summary_ = await _fetch(database, pace, video)
+
+    assert (summary_.outcome, summary_.due, summary_.summarized) == (
+        COMPLETE,
+        1,
+        1,
+    )
+    assert (summary_.requests, summary_.tokens) == (1, TOKENS)
+    assert _asked(provider) == [video]
+    assert pace.slept == []
+    assert await _queued(database) == []
+    row = await summary(database, video)
+    assert row is not None and row.text == "By hand."
+    recorded = await runs(database)
+    assert len(recorded) == 1
+    assert (
+        recorded[0].outcome,
+        recorded[0].videos_due,
+        recorded[0].videos_summarized,
+        recorded[0].input_tokens + recorded[0].output_tokens,
+    ) == (COMPLETE, 1, 1, TOKENS)
+
+
+async def test_a_fetch_without_a_key_or_video_or_track_records_nothing(
+    database: Database,
+    provider: Provider,
+    pace: Pace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trackless = await seed_video(database, 1)
+
+    with pytest.raises(YtVideoLookupError, match=f"no video {video_id(9)}"):
+        await _fetch(database, pace, video_id(9))
+    with pytest.raises(YtVideoLookupError, match="no searchable track"):
+        await _fetch(database, pace, trackless)
+
+    monkeypatch.setattr(settings, "youtube_summaries_api_key", None)
+    video = await seed(database, 2)
+    with pytest.raises(NoKey, match="youtube_summaries_api_key"):
+        await _fetch(database, pace, video)
+
+    assert provider.requests == []
+    assert await runs(database) == []
+
+
+async def test_a_fetch_honors_an_open_halt_and_a_429_wait(
+    database: Database, provider: Provider, pace: Pace
+) -> None:
+    video = await seed(database, 1)
+    await _queue(database, video)
+    await _halt(database)
+
+    halted = await _fetch(database, pace, video)
+
+    assert (halted.outcome, halted.summarized, provider.requests) == (
+        HALTED,
+        0,
+        [],
+    )
+    assert halted.error is not None and halted.error.startswith("halted since")
+    assert await _queued(database) == [video]
+
+    async with database.session() as session:
+        await resume(session, at=NOW)
+        await record_run(
+            session,
+            started_at=NOW,
+            finished_at=NOW,
+            outcome=RATE_LIMITED,
+            videos_due=1,
+            videos_summarized=0,
+            videos_refused=0,
+            requests=1,
+            input_tokens=0,
+            output_tokens=0,
+            error="rate-limited",
+            wait_until=NOW + 10 * MINUTE,
+        )
+
+    waited = await _fetch(database, pace, video)
+
+    assert (waited.outcome, waited.wait_until, provider.requests) == (
+        RATE_LIMITED,
+        NOW + 10 * MINUTE,
+        [],
+    )
+    assert await _queued(database) == [video]
+
+
+async def test_a_fetch_that_meets_a_halt_or_429_holds_later_runs(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    video = await seed(database, 1)
+    await _queue(database, video)
+
+    provider.answers = [refused(429)]
+    limited = await _fetch(database, pace, video)
+    assert limited.outcome is RATE_LIMITED
+    assert await _queued(database) == [video]
+    assert (await _run(database, pace)).outcome is RATE_LIMITED
+    assert len(provider.requests) == 1
+
+    pace.now = NOW + 31 * MINUTE
+    provider.answers = [refused(401)]
+    halted = await _fetch(database, pace, video)
+    assert halted.outcome is HALTED
+    assert await _queued(database) == [video]
+    assert (await _run(database, pace)).outcome is HALTED
+    assert len(provider.requests) == 2
+
+
+async def test_a_fetch_already_settled_asks_nothing_and_clears_the_queue(
+    database: Database, provider: Provider, pace: Pace
+) -> None:
+    done = await seed(database, 1)
+    await written(database, done)
+    await _queue(database, done)
+
+    first = await _fetch(database, pace, done)
+
+    assert (first.outcome, first.due, first.summarized, provider.requests) == (
+        COMPLETE,
+        0,
+        0,
+        [],
+    )
+    assert first.note is not None and "already summarized" in first.note
+    assert await _queued(database) == []
+
+    # A new reading of the track asks again.
+    await reread(database, done, at=LATER, kind=YtSubtitleKind.MANUAL)
+    provider.answers = [answered("After upgrade.")]
+    again = await _fetch(database, pace, done)
+    assert (again.outcome, again.summarized) == (COMPLETE, 1)
+    row = await summary(database, done)
+    assert row is not None and row.text == "After upgrade."
+
+
+async def test_a_fetch_refusal_clears_the_queue_and_settled_refusal_stops(
+    database: Database, provider: Provider, pace: Pace
+) -> None:
+    video = await seed(database, 1, lines=SILENCE)
+    await _queue(database, video)
+
+    refused_now = await _fetch(database, pace, video)
+
+    assert (refused_now.outcome, refused_now.refused, provider.requests) == (
+        COMPLETE,
+        1,
+        [],
+    )
+    assert await _queued(database) == []
+
+    again = await _fetch(database, pace, video)
+    assert (again.due, again.refused, provider.requests) == (0, 0, [])
+    assert again.note is not None and "refused already" in again.note

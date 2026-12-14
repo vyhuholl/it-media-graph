@@ -42,6 +42,7 @@ __all__ = [
     "FoundVideo",
     "PastUpload",
     "VideoWrite",
+    "YtVideoLookupError",
     "count_due",
     "count_found_by_walks",
     "count_tracked",
@@ -58,6 +59,14 @@ __all__ = [
     "store_readings",
     "store_videos",
 ]
+
+
+class YtVideoLookupError(LookupError):
+    """A video id did not name a stored video a step out of turn can run on.
+
+    The message says which: no such video is stored, or it is stored and
+    lacks what the step needs — a broadcast that has ended, a track.
+    """
 
 
 @dataclass(frozen=True, slots=True)

@@ -2912,12 +2912,14 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
     failures as sentences on stderr and exit 1.
 
     A spent quota is an ordinary thing to discover, and so is a channel
-    nobody has added yet; neither deserves a traceback. Nor does a
-    subtitles pass with no route configured, nor a summaries pass with
-    no key: each refuses before any request.
+    nobody has added yet, and a video nobody stored, named by a fetch;
+    none deserves a traceback. Nor does a subtitles pass with no route
+    configured, nor a summaries pass with no key: each refuses before any
+    request.
     """
     from itgraph.db.yt_channels import YtChannelLookupError
     from itgraph.db.yt_quota import QuotaError
+    from itgraph.db.yt_videos import YtVideoLookupError
     from itgraph.yt.errors import YtError
     from itgraph.yt.subtitles import NoRoute
     from itgraph.yt.summaries import NoKey
@@ -2929,6 +2931,7 @@ def _run_yt(body: Coroutine[Any, Any, None]) -> None:
         QuotaError,
         YtError,
         YtChannelLookupError,
+        YtVideoLookupError,
         ReviewFileError,
         UnreadableReviewFile,
         NoRoute,
@@ -3089,6 +3092,16 @@ def yt_subtitles(
             ),
         ),
     ] = False,
+    fetch: Annotated[
+        str | None,
+        typer.Option(
+            "--fetch",
+            help=(
+                "By hand: read one stored video now, whatever its age and "
+                "the ceilings."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Read the subtitles that are due, or print a video's.
 
@@ -3098,7 +3111,8 @@ def yt_subtitles(
     exit where YouTube has one — the video's own, or the captions of its
     English dub — and, where the video is Russian, the Russian original
     beside it, one video at a time under the day's ceiling and the
-    month's budget. A bot check, a 429, a 403, or videos
+    month's budget. A video of the urgent queue is read first, whatever
+    its age. A bot check, a 429, a 403, or videos
     refused in a row from three channels halts collection until
     --resume; a failure that is not YouTube's answer ends the run and
     leaves its video due, the error naming it. The first run that
@@ -3110,21 +3124,30 @@ def yt_subtitles(
     Given a link or a video id, prints what is stored of that video —
     each track with its language, how it came to be and when it was
     read, and each line with its start — and reaches nothing beyond the
-    database.
+    database. Where no track is stored, it says what the newest reading
+    found, and why YouTube will not serve the video where it will not.
+
+    With --fetch and a link or a video id, one stored video is read now,
+    whatever its age, the day's ceiling and the run's bound: the pass's
+    own reading out of turn, through the same exit. An open halt and the
+    month's budget hold it as they hold the pass, and a halt it meets
+    holds every later run. Its reading spends no age — the video is read
+    again at its first and its second — unless YouTube will not serve
+    it. The run is recorded, and the command ends non-zero where nothing
+    was read.
     """
     from itgraph.db.models import (
         YtRawVideo,
         YtSubtitleKind,
         YtSubtitleLang,
-        YtSubtitleRead,
         YtSubtitleRunOutcome,
     )
     from itgraph.db.models import YtSubtitleReading as Reading
     from itgraph.db.session import Database
-    from itgraph.db.yt_subtitles import load_subtitles
+    from itgraph.db.yt_subtitles import load_subtitles, newest_reading
     from itgraph.db.yt_subtitles import resume as resume_halt
     from itgraph.db.yt_subtitles import skip as skip_video
-    from itgraph.yt.subtitles_pass import run_subtitles
+    from itgraph.yt.subtitles_pass import fetch_video_subtitles, run_subtitles
 
     # How the read-back says which track is stored and how it came to be.
     which = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
@@ -3133,6 +3156,18 @@ def yt_subtitles(
         YtSubtitleKind.ASR: "generated",
         YtSubtitleKind.DUB: "the English dub's captions",
     }
+
+    to_fetch: str | None = None
+    if fetch is not None:
+        kind, to_fetch, _ = _parse_ref(fetch)
+        if kind != "youtube":
+            raise typer.BadParameter(
+                "--fetch names a video: give its YouTube link or id"
+            )
+        if ref is not None or limit is not None or resume or skip:
+            raise typer.BadParameter(
+                "--fetch goes alone: name the video after it"
+            )
 
     video: str | None = None
     if ref is not None:
@@ -3144,6 +3179,43 @@ def yt_subtitles(
         raise typer.BadParameter("--resume goes alone: it ends the halt")
     if limit is not None and video is not None:
         raise typer.BadParameter("--limit is for the pass, not for printing")
+
+    if fetch is not None:
+        assert to_fetch is not None
+        fetched = to_fetch
+
+        async def fetch_it() -> None:
+            database = Database()
+            try:
+                summary = await fetch_video_subtitles(database, fetched)
+            finally:
+                await database.dispose()
+
+            typer.echo(summary.line())
+            if summary.outcome is YtSubtitleRunOutcome.HALTED:
+                typer.secho(
+                    f"halted: {summary.error}. Nothing more is asked until "
+                    "`itgraph yt subtitles --resume` is run.",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+            elif summary.outcome is YtSubtitleRunOutcome.FAILED:
+                typer.secho(
+                    f"failed: {summary.error}", fg=typer.colors.RED, err=True
+                )
+            elif summary.read == 0:
+                typer.secho(
+                    summary.note or "nothing was read",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+            if summary.read != 1 or summary.outcome is not (
+                YtSubtitleRunOutcome.COMPLETE
+            ):
+                raise typer.Exit(1)
+
+        _run_yt(fetch_it())
+        return
 
     if skip:
         assert video is not None
@@ -3200,22 +3272,22 @@ def yt_subtitles(
             try:
                 async with database.session() as session:
                     stored = await load_subtitles(session, video_id=video)
-                    row = await session.get(YtSubtitleRead, video)
+                    last = await newest_reading(session, video_id=video)
                     known = await session.get(YtRawVideo, video) is not None
             finally:
                 await database.dispose()
             if not stored:
                 if not known:
                     typer.echo(f"{video}: no such video is stored")
-                elif row is None or row.first_read_at is None:
+                elif last is None:
                     typer.echo("no subtitles of this video have been read")
-                elif row.first_outcome is Reading.NONE:
+                elif last.outcome is Reading.NONE:
                     typer.echo(
                         "this video has no subtitle track on YouTube "
-                        f"(read {_when(row.first_read_at)})"
+                        f"(read {_when(last.at)})"
                     )
-                elif row.first_outcome is Reading.UNREADABLE:
-                    typer.echo(f"this video will not be served: {row.reason}")
+                elif last.outcome is Reading.UNREADABLE:
+                    typer.echo(f"this video will not be served: {last.reason}")
                 else:
                     typer.echo("no subtitles of this video are stored")
                 return
@@ -3410,6 +3482,16 @@ def yt_summarize(
             ),
         ),
     ] = None,
+    fetch: Annotated[
+        str | None,
+        typer.Option(
+            "--fetch",
+            help=(
+                "By hand: summarize one stored video now, whatever the "
+                "ceilings, the budget and the run's minutes."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Summarize the videos that are due, or print a video's summary.
 
@@ -3418,7 +3500,8 @@ def yt_summarize(
     stored, otherwise its Russian one — has that track, with the video's
     title and description, sent to a chat model over an API, and the
     answer stored as the video's summary: a few connected sentences in
-    the track's language, for the search. One video at a time under the
+    the track's language, for the search. A video of the urgent queue is
+    asked for first, whatever its age. One video at a time under the
     day's ceiling and the month's budget, both zero until the operator
     sets them, and under the run's minutes, forty by default; while the
     backfill is off, only the videos the poll loop still tracks. A 429
@@ -3437,16 +3520,56 @@ def yt_summarize(
     summary with the track it was made from, the model that wrote it and
     its tokens, or its refusal and the reason — and reaches nothing
     beyond the database.
+
+    With --fetch and a link or a video id, one stored video is
+    summarized now, whatever the day's ceiling, the month's budget and
+    the run's minutes. An open halt, a 429's wait and a summary or
+    refusal already kept under the video's current track and model still
+    hold it; a halt or wait it meets holds later runs. The run is
+    recorded, and the command exits non-zero when halted, rate-limited
+    or failed.
     """
     from itgraph.db.models import YtSubtitleLang, YtSummaryRunOutcome
     from itgraph.db.session import Database
+    from itgraph.db.yt_summaries import Stored, stored
     from itgraph.db.yt_summaries import resume as end_the_halt
     from itgraph.db.yt_summaries import retry as retry_video
-    from itgraph.db.yt_summaries import stored
-    from itgraph.yt.summaries_pass import run_summaries
+    from itgraph.yt.summaries_pass import run_summaries, summarize_video
 
     # How the read-back says which track a summary was made from.
     which = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
+
+    def echo_stored(video_id: str, found: Stored | None) -> None:
+        if found is None:
+            typer.echo(f"{video_id}: no such video is stored")
+            return
+        kept, read = found.summary, found.read
+        if kept is not None:
+            typer.echo(
+                f"{video_id} - {which[kept.lang]} track read "
+                f"{_when(kept.track_read_at)} - {kept.summarizer_key}"
+                f" - {kept.input_tokens} + {kept.output_tokens} tokens"
+                f" - summarized {_when(kept.summarized_at)}"
+            )
+            typer.echo(kept.text)
+        if read is not None and read.refused_at is not None:
+            typer.echo(
+                f"{video_id}: refused {_when(read.refused_at)} - {read.reason}"
+            )
+        if kept is None and (read is None or read.refused_at is None):
+            typer.echo("no summary of this video is stored")
+
+    to_fetch: str | None = None
+    if fetch is not None:
+        kind, to_fetch, _ = _parse_ref(fetch)
+        if kind != "youtube":
+            raise typer.BadParameter(
+                "--fetch names a video: give its YouTube link or id"
+            )
+        if ref is not None or limit is not None or resume or retry is not None:
+            raise typer.BadParameter(
+                "--fetch goes alone: name the video after it"
+            )
 
     video: str | None = None
     if ref is not None:
@@ -3460,6 +3583,47 @@ def yt_summarize(
         raise typer.BadParameter("--retry goes alone: name the video after it")
     if limit is not None and video is not None:
         raise typer.BadParameter("--limit is for the pass, not for printing")
+
+    if fetch is not None:
+        assert to_fetch is not None
+        fetched = to_fetch
+
+        async def fetch_it() -> None:
+            found: Stored | None = None
+            database = Database()
+            try:
+                summary = await summarize_video(database, fetched)
+                if summary.outcome is YtSummaryRunOutcome.COMPLETE:
+                    async with database.session() as session:
+                        found = await stored(session, video_id=fetched)
+            finally:
+                await database.dispose()
+
+            typer.echo(summary.line())
+            if summary.outcome is YtSummaryRunOutcome.HALTED:
+                typer.secho(
+                    f"halted: {summary.error}. Nothing more is asked until "
+                    "`itgraph yt summarize --resume` is run.",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(1)
+            if summary.outcome is YtSummaryRunOutcome.RATE_LIMITED:
+                typer.secho(
+                    f"rate-limited: {summary.error}",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(1)
+            if summary.outcome is YtSummaryRunOutcome.FAILED:
+                typer.secho(
+                    f"failed: {summary.error}", fg=typer.colors.RED, err=True
+                )
+                raise typer.Exit(1)
+            echo_stored(fetched, found)
+
+        _run_yt(fetch_it())
+        return
 
     if resume:
 
@@ -3516,24 +3680,7 @@ def yt_summarize(
                     found = await stored(session, video_id=video)
             finally:
                 await database.dispose()
-            if found is None:
-                typer.echo(f"{video}: no such video is stored")
-                return
-            kept, read = found.summary, found.read
-            if kept is not None:
-                typer.echo(
-                    f"{video} - {which[kept.lang]} track read "
-                    f"{_when(kept.track_read_at)} - {kept.summarizer_key}"
-                    f" - {kept.input_tokens} + {kept.output_tokens} tokens"
-                    f" - summarized {_when(kept.summarized_at)}"
-                )
-                typer.echo(kept.text)
-            if read is not None and read.refused_at is not None:
-                typer.echo(
-                    f"{video}: refused {_when(read.refused_at)} - {read.reason}"
-                )
-            if kept is None and (read is None or read.refused_at is None):
-                typer.echo("no summary of this video is stored")
+            echo_stored(video, found)
 
         _run_yt(print_it())
         return
@@ -3557,6 +3704,60 @@ def yt_summarize(
             typer.secho(
                 f"failed: {summary.error}", fg=typer.colors.RED, err=True
             )
+
+    _run_yt(run())
+
+
+@yt_app.command("comments")
+def yt_comments(
+    ctx: typer.Context,
+    fetch: Annotated[
+        str | None,
+        typer.Option(
+            "--fetch",
+            help=(
+                "By hand: read one stored video's top comments now, whatever "
+                "its age and the day's comment ceiling."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Read one stored video's top comments out of turn, or show this help.
+
+    With --fetch and a YouTube link or video id, the first relevance-
+    ordered page of that stored video's comment threads is read now,
+    whatever the video's age, the backfill switch and the day's comment
+    ceiling: one request, booked under the `comments` command in the
+    general quota pool, whose cap and a day YouTube declared over still
+    hold it. The threads are stored, and the reading kept as an urgent one:
+    before 7 days it spends no age, so the 7-day and 28-day readings still
+    run; past one, it fills that age too. Comments YouTube withholds are
+    recorded as an empty reading, and a video it no longer returns is
+    removed.
+
+    Without --fetch, prints this help and touches nothing: no request, no
+    database, no key. `itgraph comments <ref>` prints what has been read.
+    """
+    if fetch is None:
+        typer.echo(ctx.get_help())
+        return
+
+    kind, video, _ = _parse_ref(fetch)
+    if kind != "youtube":
+        raise typer.BadParameter(
+            "--fetch names a video: give its YouTube link or id"
+        )
+
+    from itgraph.db.session import Database
+    from itgraph.yt.comments import fetch_video_comments
+
+    async def run() -> None:
+        database = Database()
+        try:
+            summary = await fetch_video_comments(database, video)
+        finally:
+            await database.dispose()
+        typer.echo(summary.line())
 
     _run_yt(run())
 
@@ -5268,7 +5469,18 @@ def _yt_candidate_lines(summary: YtDetectionSummary) -> list[str]:
 
 
 @app.command()
-def embed() -> None:
+def embed(
+    fetch: Annotated[
+        str | None,
+        typer.Option(
+            "--fetch",
+            help=(
+                "By hand: embed one stored video's texts and track now, and "
+                "nothing else."
+            ),
+        ),
+    ] = None,
+) -> None:
     """Embed the texts that are missing or stale, and nothing else.
 
     One vector per stored text — Telegram post texts, YouTube titles
@@ -5285,22 +5497,49 @@ def embed() -> None:
     the summary is replaced or the model changes. Makes no network
     request of any kind and takes no session
     lease. Runs nightly on the host.
+
+    With --fetch and a YouTube link or video id, only that stored
+    video's missing or stale vectors are written: its title and
+    description, its stored summary, and the chunks of its stored track.
+    No other row of the corpus is read, and a video that is not stored is
+    refused before anything is embedded.
     """
     from itgraph.config import settings
-    from itgraph.db.embed import run_embed
+    from itgraph.db.embed import embed_video, run_embed
     from itgraph.db.session import Database
+    from itgraph.db.yt_videos import YtVideoLookupError
     from itgraph.embed.model import EmbeddingModel
+
+    to_fetch: str | None = None
+    if fetch is not None:
+        kind, to_fetch, _ = _parse_ref(fetch)
+        if kind != "youtube":
+            raise typer.BadParameter(
+                "--fetch names a video: give its YouTube link or id"
+            )
 
     async def run() -> None:
         model = EmbeddingModel.load(settings.embed_model_dir)
         database = Database()
         try:
-            summary = await run_embed(database, model)
+            if to_fetch is not None:
+                summary = await embed_video(database, model, video_id=to_fetch)
+            else:
+                summary = await run_embed(database, model)
         finally:
             await database.dispose()
         typer.echo(summary.line())
 
-    _run(run())
+    if to_fetch is None:
+        _run(run())
+        return
+    try:
+        _run(run())
+    except typer.Exit:
+        raise
+    except YtVideoLookupError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
 
 
 def _day(value: str | None, option: str) -> date | None:

@@ -7,6 +7,7 @@ as the other CLI tests are — the command runs its own event loop.
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,11 +20,20 @@ from yt_summaries_fakes import (
     refused,
     use_provider,
 )
-from yt_summaries_seed import READ_AT, record, runs, seed, summary, written
+from yt_summaries_seed import (
+    READ_AT,
+    record,
+    runs,
+    seed,
+    seed_video,
+    summary,
+    written,
+)
 from ytfakes import video_id
 
 from itgraph.cli import app
 from itgraph.config import settings
+from itgraph.db import session as db_session
 from itgraph.db.models import YtSubtitleLang, YtSummaryRunOutcome
 from itgraph.db.session import Database
 from itgraph.db.yt_summaries import DueVideo, record_refusal, record_run
@@ -385,3 +395,208 @@ def test_retry_for_a_video_that_is_not_stored_changes_nothing(
         assert await summary(database, video_id(99)) is None
 
     _seeding(cli_database, body)
+
+
+# --- a summary by hand -------------------------------------------------------
+
+
+def test_fetch_summarizes_one_video_under_ceilings_at_zero(
+    cli_database: str, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seeded(cli_database, 1, 2)
+    monkeypatch.setattr(settings, "youtube_summaries_daily_videos", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_monthly_tokens", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_run_minutes", 0)
+    monkeypatch.setattr(settings, "youtube_summaries_backfill_enabled", False)
+    provider.answers = [answered("By hand.")]
+
+    result = runner.invoke(app, ["yt", "summarize", "--fetch", LINK])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "due 1, summarized 1, refused 0, requests 1, tokens 460, complete"
+        in result.output
+    )
+    assert "By hand." in result.output
+    assert len(provider.requests) == 1
+    assert _count(cli_database) == 1
+
+
+def test_fetch_refuses_contradictory_options_and_non_youtube_before_db(
+    cli_database: str, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("a refused fetch reached the database")
+
+    monkeypatch.setattr(db_session, "Database", refuse)
+    together = {
+        "a limit": ["--fetch", LINK, "--limit", "1"],
+        "a resume": ["--fetch", LINK, "--resume"],
+        "a retry": ["--fetch", LINK, "--retry", video_id(1)],
+        "a video to print": ["--fetch", LINK, video_id(2)],
+        "a post": ["--fetch", "https://t.me/fake_channel_3/10"],
+    }
+
+    for refused_together, options in together.items():
+        result = runner.invoke(app, ["yt", "summarize", *options])
+
+        assert result.exit_code != 0, refused_together
+        assert "goes alone" in result.output or "names a video" in (
+            result.output
+        ), refused_together
+    assert provider.requests == []
+
+
+def test_fetch_rejects_unknown_or_trackless_video_before_provider(
+    cli_database: str, provider: Provider
+) -> None:
+    async def body(database: Database) -> None:
+        await seed_video(database, 1)
+
+    _seeding(cli_database, body)
+
+    missing = runner.invoke(app, ["yt", "summarize", "--fetch", video_id(99)])
+    trackless = runner.invoke(app, ["yt", "summarize", "--fetch", video_id(1)])
+
+    assert missing.exit_code == 1
+    assert f"no video {video_id(99)} is stored" in missing.output
+    assert trackless.exit_code == 1
+    assert "no searchable track" in trackless.output
+    assert provider.requests == []
+    assert _count(cli_database) == 0
+
+
+def test_fetch_without_key_refuses_before_any_run(
+    cli_database: str, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seeded(cli_database, 1)
+    monkeypatch.setattr(settings, "youtube_summaries_api_key", None)
+
+    result = runner.invoke(app, ["yt", "summarize", "--fetch", LINK])
+
+    assert result.exit_code == 1
+    assert "youtube_summaries_api_key" in result.output
+    assert provider.requests == []
+    assert _count(cli_database) == 0
+
+
+def test_fetch_already_summarized_or_refused_reports_status_without_request(
+    cli_database: str, provider: Provider
+) -> None:
+    videos = _seeded(cli_database, 1, 2)
+
+    async def body(database: Database) -> None:
+        await written(
+            database,
+            videos[0],
+            lang=YtSubtitleLang.EN,
+            read_at=READ_AT,
+            at=NOW,
+        )
+        async with database.session() as session:
+            await record_refusal(
+                session,
+                video=DueVideo(
+                    video_id=videos[1],
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=READ_AT,
+                ),
+                at=NOW,
+                reason="An invented reason.",
+                asked=True,
+            )
+
+    _seeding(cli_database, body)
+
+    already_sum = runner.invoke(app, ["yt", "summarize", "--fetch", videos[0]])
+    already_ref = runner.invoke(app, ["yt", "summarize", "--fetch", videos[1]])
+
+    assert already_sum.exit_code == 0, already_sum.output
+    assert "already summarized" in already_sum.output
+    assert "An invented summary." in already_sum.output
+    assert already_ref.exit_code == 0, already_ref.output
+    assert "refused already" in already_ref.output
+    assert "An invented reason." in already_ref.output
+    assert provider.requests == []
+
+
+def test_fetch_while_halted_or_rate_limited_exits_nonzero(
+    cli_database: str, provider: Provider
+) -> None:
+    _seeded(cli_database, 1)
+
+    async def halt_run(database: Database) -> None:
+        async with database.session() as session:
+            await record_run(
+                session,
+                started_at=NOW,
+                finished_at=NOW,
+                outcome=YtSummaryRunOutcome.HALTED,
+                videos_due=1,
+                videos_summarized=0,
+                videos_refused=0,
+                requests=1,
+                input_tokens=0,
+                output_tokens=0,
+                error="An invented halt.",
+                wait_until=None,
+            )
+
+    _seeding(cli_database, halt_run)
+    halted = runner.invoke(app, ["yt", "summarize", "--fetch", LINK])
+
+    assert halted.exit_code == 1
+    assert "halted" in halted.output
+    assert "--resume" in halted.output
+    assert provider.requests == []
+
+    runner.invoke(app, ["yt", "summarize", "--resume"])
+
+    async def wait_run(database: Database) -> None:
+        async with database.session() as session:
+            await record_run(
+                session,
+                started_at=datetime.now(UTC),
+                finished_at=datetime.now(UTC),
+                outcome=YtSummaryRunOutcome.RATE_LIMITED,
+                videos_due=1,
+                videos_summarized=0,
+                videos_refused=0,
+                requests=1,
+                input_tokens=0,
+                output_tokens=0,
+                error="rate-limited",
+                wait_until=datetime.now(UTC) + timedelta(minutes=15),
+            )
+
+    _seeding(cli_database, wait_run)
+    waited = runner.invoke(app, ["yt", "summarize", "--fetch", LINK])
+
+    assert waited.exit_code == 1
+    assert "waiting until" in waited.output
+    assert provider.requests == []
+
+
+def test_fetch_meeting_halt_blocks_future_runs(
+    cli_database: str, provider: Provider, ceilings: None
+) -> None:
+    _seeded(cli_database, 1)
+    provider.answers = [refused(401)]
+
+    halted = runner.invoke(app, ["yt", "summarize", "--fetch", LINK])
+    later = runner.invoke(app, ["yt", "summarize"])
+
+    assert halted.exit_code == 1
+    assert "halted" in halted.output and "--resume" in halted.output
+    assert later.exit_code == 0
+    assert "halted" in later.output
+    assert len(provider.requests) == 1
+
+
+def test_the_help_names_the_fetch() -> None:
+    result = runner.invoke(app, ["yt", "summarize", "--help"])
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0
+    assert "--fetch" in said
+    assert "one stored video is summarized now" in said
