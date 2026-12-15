@@ -30,7 +30,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, REAL
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Explicit constraint names, so autogenerate emits stable identifiers
@@ -795,6 +795,44 @@ class YtRequestOutcome(enum.StrEnum):
     NOT_FOUND = "not_found"
     QUOTA_EXCEEDED = "quota_exceeded"
     ERROR = "error"
+
+
+class YtRadarBasis(enum.StrEnum):
+    """What a radar candidate was judged by.
+
+    ``SUMMARY`` where a summary of its video was stored, the blend of it and
+    the title; ``TITLE`` where the video left the urgent queue without one,
+    or waited past the maximum age, the title with description alone under
+    the stricter threshold.
+    """
+
+    SUMMARY = "summary"
+    TITLE = "title"
+
+
+class YtRadarVerdict(enum.StrEnum):
+    """What the radar found about a candidate's Russian coverage.
+
+    ``PASSED`` where at most the allowed families held a close post, so the
+    video is worth a subscriber's attention; ``COVERED`` where more did.
+    Recorded once and never revised.
+    """
+
+    PASSED = "passed"
+    COVERED = "covered"
+
+
+class YtRadarDeliveryOutcome(enum.StrEnum):
+    """How one subscriber's copy of a radar alert left its queue.
+
+    ``DIRECT``: sent as one message to that subscriber's private chat.
+    ``CLOSED``: closed unsent, because the subscriber blocked the bot or a
+    restored copy must send nothing. A copy with no outcome is still
+    waiting, or has failed an attempt.
+    """
+
+    DIRECT = "direct"
+    CLOSED = "closed"
 
 
 def _pg_enum(members: type[enum.Enum], name: str) -> Enum:
@@ -4194,6 +4232,124 @@ class YtAlert(Base):
         )
 
 
+class YtRadarCandidate(Base):
+    """A long English video that alerted, waiting to be judged for coverage.
+
+    One row a video, naming whichever of its alerts came first: an alert
+    raised later about the same video finds the row and adds nothing. It is
+    written in the transaction that writes the alert, and the video is put
+    in ``yt_urgent_videos`` with it, so the passes enrich it out of turn.
+
+    A candidate is judged once, and the verdict is never revised. The
+    columns of the judgement stay null until then: ``basis`` what it was
+    judged by, ``similarity`` its best likeness to a Russian post,
+    ``families`` how many independent families held a close one, and
+    ``verdict`` what was concluded. ``checked_at`` is the moment of the
+    check.
+
+    Both keys cascade: a video YouTube stops returning takes its candidate
+    with it, and a trigger alert that goes alone takes the candidate whose
+    message could no longer be drawn.
+    """
+
+    __tablename__ = "yt_radar_candidates"
+    __table_args__ = (
+        # What the radar pass asks every fifteen minutes: what is still
+        # waiting for a verdict.
+        Index(
+            "ix_yt_radar_candidates_verdict",
+            "verdict",
+            postgresql_where=text("verdict IS NULL"),
+        ),
+    )
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    alert_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("yt_alerts.id", ondelete="CASCADE")
+    )
+    checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    basis: Mapped[YtRadarBasis | None] = mapped_column(
+        _pg_enum(YtRadarBasis, "yt_radar_basis")
+    )
+    similarity: Mapped[float | None] = mapped_column(REAL)
+    families: Mapped[int | None] = mapped_column(Integer)
+    verdict: Mapped[YtRadarVerdict | None] = mapped_column(
+        _pg_enum(YtRadarVerdict, "yt_radar_verdict")
+    )
+
+    def __repr__(self) -> str:
+        return f"YtRadarCandidate(video_id={self.video_id!r})"
+
+
+class YtRadarDelivery(Base):
+    """One subscriber's copy of a passed radar alert, and how it was sent.
+
+    A table of its own because a copy's state is the subscriber's: the alert
+    queue keeps one route and one message to an alert, and this has one copy
+    each for every subscriber. ``subscriber`` is a key of
+    ``bot_subscribers`` and not a chat id; no foreign key, because a copy
+    outlives nothing of the subscriber it was made for and is closed when
+    they are.
+
+    ``passed_at`` is carried from the candidate, so the exporter reads one
+    table under its grant, as it reads the alert queues'. ``attempts`` and
+    ``last_error`` are a failed send's; ``delivered_at``, ``outcome`` and
+    ``message_id`` are a sent or closed copy's; ``comments_button_at`` is
+    when the top-comments button was put under its message. A copy is
+    claimed before it is sent and marked after, so one the bot died between
+    the two is sent again rather than dropped.
+
+    Both partial indexes are the questions the bot asks: what is still
+    outstanding, and which sent message is due a button.
+    """
+
+    __tablename__ = "yt_radar_deliveries"
+    __table_args__ = (
+        Index(
+            "ix_yt_radar_deliveries_undelivered",
+            "passed_at",
+            postgresql_where=text("delivered_at IS NULL"),
+        ),
+        Index(
+            "ix_yt_radar_deliveries_button",
+            "delivered_at",
+            postgresql_where=text(
+                "delivered_at IS NOT NULL AND comments_button_at IS NULL"
+            ),
+        ),
+    )
+
+    video_id: Mapped[str] = mapped_column(
+        ForeignKey("yt_radar_candidates.video_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    subscriber: Mapped[str] = mapped_column(Text, primary_key=True)
+    passed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    outcome: Mapped[YtRadarDeliveryOutcome | None] = mapped_column(
+        _pg_enum(YtRadarDeliveryOutcome, "yt_radar_delivery")
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    comments_button_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"YtRadarDelivery(video_id={self.video_id!r}, "
+            f"subscriber={self.subscriber!r})"
+        )
+
+
 class BotDailySummary(Base):
     """Which day's closing summary a destination has been sent.
 
@@ -4217,6 +4373,32 @@ class BotDailySummary(Base):
     destination: Mapped[str] = mapped_column(Text, primary_key=True)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BotSubscriber(Base):
+    """One private chat that has started receiving the radar's alerts.
+
+    ``subscriber`` is a hash of the chat's id, never the id: the bot alone is
+    given the ids, in its Secret, and finds a chat by hashing its own list.
+    The hash is blake2b of the id, sixteen bytes as hex. ``started_at`` is
+    when the chat last sent ``/start``; ``stopped_at`` is when Telegram said
+    it had blocked the bot, or null while the subscription runs. A new
+    ``/start`` clears it.
+
+    A subscription has no end of its own: a listed chat that never started
+    is not a subscriber, and the bot writes to none but started ones.
+    """
+
+    __tablename__ = "bot_subscribers"
+
+    subscriber: Mapped[str] = mapped_column(Text, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    stopped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"BotSubscriber(subscriber={self.subscriber!r})"
 
 
 class YtBaselineRun(Base):

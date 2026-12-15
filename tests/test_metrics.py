@@ -27,6 +27,8 @@ from itgraph.db.models import (
     RawMessage,
     RejectReason,
     WeeklyList,
+    YtAlert,
+    YtAlertKind,
     YtAlertRoute,
     YtBaselineRun,
     YtChannel,
@@ -39,6 +41,9 @@ from itgraph.db.models import (
     YtQuotaDay,
     YtQuotaExhausted,
     YtQuotaPool,
+    YtRadarCandidate,
+    YtRadarDelivery,
+    YtRadarDeliveryOutcome,
     YtRawChannel,
     YtRawVideo,
     YtRawVideoStat,
@@ -86,6 +91,8 @@ EXPECTED = {
     "itgraph_youtube_summaries_halted",
     "itgraph_alerts_oldest_undelivered_seconds",
     "itgraph_alerts_failing",
+    "itgraph_radar_alerts_oldest_undelivered_seconds",
+    "itgraph_radar_alerts_failing",
     "itgraph_baselines_completed_timestamp_seconds",
     "itgraph_baselines_channels",
     "itgraph_youtube_weekly_list_computed_timestamp_seconds",
@@ -557,6 +564,71 @@ async def test_youtube_alerts_per_platform(database: Database) -> None:
     assert value(read, oldest, platform="youtube") == 7200
     assert value(read, "itgraph_alerts_failing", platform="youtube") == 1
     assert value(read, oldest, platform="telegram") == 0
+
+
+async def test_radar_alerts(database: Database) -> None:
+    """A passed copy waits, one past the attempts fails, a closed one is neither."""
+    from itgraph.config import settings
+
+    async with database.session() as session:
+        session.add(
+            YtRawVideo(
+                video_id="fakevid0101",
+                payload={},
+                fetched_at=NOW,
+                discovered_at=NOW,
+                discovered_via=YtDiscoveryPath.FIRST,
+                due_at=None,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtRawVideoStat(video_id="fakevid0101", observed_at=NOW, views=1)
+        )
+        await session.flush()
+        alert = YtAlert(
+            kind=YtAlertKind.VIEWS_SPIKE,
+            video_id="fakevid0101",
+            scored_at=NOW,
+            band=1,
+            value=1,
+            raised_at=NOW,
+        )
+        session.add(alert)
+        await session.flush()
+        session.add(
+            YtRadarCandidate(video_id="fakevid0101", alert_id=alert.id)
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtRadarDelivery(
+                    video_id="fakevid0101",
+                    subscriber="fakehash00000001",
+                    passed_at=NOW - timedelta(hours=1),
+                ),
+                YtRadarDelivery(
+                    video_id="fakevid0101",
+                    subscriber="fakehash00000002",
+                    passed_at=NOW - timedelta(hours=1),
+                    attempts=settings.alert_failure_report_after,
+                ),
+                YtRadarDelivery(
+                    video_id="fakevid0101",
+                    subscriber="fakehash00000003",
+                    passed_at=NOW - timedelta(hours=1),
+                    delivered_at=NOW,
+                    outcome=YtRadarDeliveryOutcome.CLOSED,
+                ),
+            ]
+        )
+
+    read = await families(database)
+
+    assert (
+        value(read, "itgraph_radar_alerts_oldest_undelivered_seconds") == 3600
+    )
+    assert value(read, "itgraph_radar_alerts_failing") == 1
 
 
 async def test_a_scrape_changes_nothing(database: Database) -> None:

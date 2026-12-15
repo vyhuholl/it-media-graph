@@ -317,6 +317,8 @@ uv run itgraph tg baselines    # daily channel norms (04:30 MSK)
 uv run itgraph tg score        # Telegram spikes (--replay --threshold 3.7 --since 7)
 uv run itgraph yt baselines    # daily YouTube norms (05:30 MSK)
 uv run itgraph yt score        # YouTube spikes (--replay --threshold 3.0 --comments-min 10 --since 7 --list --late-settled)
+uv run itgraph yt radar        # judge alerted videos against Russian Telegram (--replay --since 30 --threshold 0.85 --threshold 0.86 --fallback-threshold 0.86 --max-families 1 --window-days 14 --list)
+uv run itgraph yt radar-comments  # read the top comments of passed videos, once each
 uv run itgraph bot             # delivery daemon (uses itgraph_bot role)
 ```
 
@@ -333,6 +335,12 @@ Both platforms compare each post/video against `expected = reference × factor �
 | same-channel folding | `alert_spike_fold_hours` (`6h`) | `youtube_alert_spike_fold_hours` (`24h`) |
 
 One post/video emits one alert on its highest-z metric. Alerts depend on fresh `tg derive` (Telegram edges) and daily `baselines`.
+
+### Topic radar
+
+Every long English video that alerted becomes a radar candidate, queued for urgent enrichment. `yt radar` judges each once against the Russian Telegram of the last `YOUTUBE_RADAR_WINDOW_DAYS` (14): by `0.7 × summary + 0.3 × title` where a summary is stored, by the title with description alone otherwise, under `YOUTUBE_RADAR_THRESHOLD` (0.85) and `YOUTUBE_RADAR_FALLBACK_THRESHOLD` (0.86). Close posts are counted by independent family; a video passes while at most `YOUTUBE_RADAR_MAX_FAMILIES` (1) covered it, and a passed one is copied to each started subscriber. Before comparing, the pass embeds the window's missing Telegram texts, so a post of the last hours counts. A candidate still queued waits at most `YOUTUBE_RADAR_MAX_AGE_HOURS` (48). The pass reaches the database alone.
+
+`--replay` judges the last `YOUTUBE_RADAR_REPLAY_DAYS` (30) of alerts as they would have been, each with its window ending at its alert, writing nothing: `--since`, several `--threshold`, `--fallback-threshold`, `--max-families`, `--window-days`, and `--list` for each candidate's best match. It is how the thresholds are calibrated by eye.
 
 ### Bot
 

@@ -59,6 +59,7 @@ __all__ = [
     "DueSummary",
     "YtEvidence",
     "YtPendingAlert",
+    "YtRaised",
     "YtRouteCounts",
     "claim",
     "count_direct_since",
@@ -72,6 +73,7 @@ __all__ = [
     "mark_summary_added",
     "open_yt_heads",
     "outstanding",
+    "pending",
     "raise_yt_spikes",
     "raised_yt_spikes",
     "route_counts",
@@ -114,7 +116,26 @@ class DueSummary(YtPendingAlert):
     delivered_at: datetime
 
 
-def _pending(alert: YtAlert) -> YtPendingAlert:
+@dataclass(frozen=True, slots=True)
+class YtRaised:
+    """What one raise wrote: the alerts themselves, and how many were folds.
+
+    Each row is an alert's id, kind and video, heads and folds alike. The id
+    is what a fold names and what a radar candidate points at; the kind and
+    video are what tells one candidate from another. A second raise of a
+    kind and video is absorbed by the constraint and appears in no row, so
+    the rows are the truth and the counts are read from them.
+    """
+
+    rows: tuple[tuple[int, YtAlertKind, str], ...]
+    folded: int
+
+    @property
+    def written(self) -> int:
+        return len(self.rows)
+
+
+def pending(alert: YtAlert) -> YtPendingAlert:
     return YtPendingAlert(
         id=alert.id,
         kind=alert.kind,
@@ -158,7 +179,7 @@ async def claim(
         .limit(limit)
         .with_for_update(skip_locked=True, of=YtAlert)
     )
-    return [_pending(alert) for alert in rows.scalars()]
+    return [pending(alert) for alert in rows.scalars()]
 
 
 async def exclude_unroutable(session: AsyncSession, *, at: datetime) -> int:
@@ -291,7 +312,7 @@ async def delivered_between(
         )
         .order_by(YtAlert.delivered_at, YtAlert.id)
     )
-    return [_pending(alert) for alert in rows.scalars()]
+    return [pending(alert) for alert in rows.scalars()]
 
 
 async def summaries_due(
@@ -692,8 +713,8 @@ async def open_yt_heads(
 
 async def raise_yt_spikes(
     session: AsyncSession, placed: Sequence[Placed[str, str]]
-) -> tuple[int, int]:
-    """Record spike alerts, heads and folds. Returns (new, of which folded).
+) -> YtRaised:
+    """Record spike alerts, heads and folds, and return what was written.
 
     Telegram's ``raise_spikes`` for videos: heads first, so their ids exist
     for the folds, in the caller's one transaction, and a second raise of a
@@ -701,9 +722,13 @@ async def raise_yt_spikes(
     reading named is the one the score came from; ``expected`` is kept for
     a comment spike alone, whose message states it — the count is read back
     from that reading.
+
+    The rows are returned, not only counted, because what becomes of an
+    alert depends on which video it was about: the radar makes a candidate
+    of the long English ones in the same transaction.
     """
     if not placed:
-        return 0, 0
+        return YtRaised(rows=(), folded=0)
 
     def row(spike: Spike[str, str]) -> dict[str, object]:
         if spike.scored_at is None:
@@ -754,4 +779,4 @@ async def raise_yt_spikes(
             continue
         folds.append({**row(entry.spike), "folded_into": head_id})
     folded = await write(folds)
-    return len(heads) + len(folded), len(folded)
+    return YtRaised(rows=tuple(heads + folded), folded=len(folded))

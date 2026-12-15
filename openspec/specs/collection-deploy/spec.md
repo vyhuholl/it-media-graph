@@ -398,7 +398,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 #### Scenario: The bot's pod
 
 - **WHEN** the bot's pod is rendered
-- **THEN** it holds its own database role's URL, the bot's token, the alert chat's id and the ids of its three topics — Telegram's, English and Russian — and, when webhook routing is configured, `TELEGRAM_WEBHOOK_SECRET`
+- **THEN** it holds its own database role's URL, the bot's token, the alert chat's id, the ids of its three topics — Telegram's, English and Russian — the ids of its subscribers, and, when webhook routing is configured, `TELEGRAM_WEBHOOK_SECRET`
 - **AND** no superuser URL, Telegram API credential, proxy password, B2 key, YouTube key or summaries key
 
 #### Scenario: The analysis jobs
@@ -477,6 +477,16 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 - **WHEN** a command builds a Telegram client
 - **THEN** it exits non-zero naming what is missing, before any connection
 
+#### Scenario: A new list of subscribers
+
+- **WHEN** the list of the bot's subscribers changes and the role runs
+- **THEN** the bot restarts, no other workload does, and no pod but the bot's holds an id
+
+#### Scenario: A new radar threshold
+
+- **WHEN** the radar's window, families, thresholds or maximum age change and the role runs
+- **THEN** no workload restarts: the radar's job reads them at each run
+
 ### Requirement: Egress Is Denied Unless Named
 
 Every pod's outbound traffic SHALL be denied except what its workload needs. Passes making no external request — including scoring, baselines, and YouTube's rising selection without a key — SHALL reach DNS and the database alone. The collector, the subtitles job and the reader of channel links SHALL reach only DNS, the database, and their own proxy. The summaries job SHALL reach DNS, the database and the internet, and neither proxy.
@@ -530,11 +540,11 @@ Every pod's outbound traffic SHALL be denied except what its workload needs. Pas
 
 ### Requirement: Only Named Workloads Reach The Internet
 
-Only the proxies, the bot, the YouTube collection jobs, the backup, the summaries job where a summaries key is configured, and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet, along with short-lived operator pods that need external access.
+Only the proxies, the bot, the YouTube collection jobs, the backup, the summaries job where a summaries key is configured, the radar's comments job and — where a YouTube key is configured — YouTube's rising selection SHALL reach the internet, along with short-lived operator pods that need external access.
 
 #### Scenario: External workloads
 
-- **WHEN** either proxy, the bot, a YouTube collection job, the backup, YouTube's rising selection with a key or the summaries job with a key opens a connection to the internet
+- **WHEN** either proxy, the bot, a YouTube collection job, the backup, the radar's comments job, YouTube's rising selection with a key or the summaries job with a key opens a connection to the internet
 - **THEN** the connection is accepted
 
 #### Scenario: Short-lived pods that may leave
@@ -1276,3 +1286,35 @@ The role SHALL ensure the webhook during a `main` deploy when webhook routing is
 
 - **WHEN** the role's `main` entry point runs in check mode, or with the route omitted and no `Ingress/itgraph-bot` on the cluster
 - **THEN** no request about a webhook is sent to Telegram
+
+### Requirement: The Radar Jobs Run Where A YouTube Key Is Configured
+
+Where a YouTube key is configured, the role SHALL schedule `itgraph yt radar` every fifteen minutes and `itgraph yt radar-comments` a few minutes after each of its runs, without retry and with a deadline that ends a stuck run. Where none is, it SHALL schedule neither. The radar's job SHALL reach the database alone; the comments job SHALL reach the database and the internet and hold the YouTube key.
+
+#### Scenario: A host with a key
+
+- **GIVEN** an environment with a YouTube key
+- **WHEN** the role has run
+- **THEN** both radar jobs are scheduled
+
+#### Scenario: A host without a key
+
+- **GIVEN** an environment with no YouTube key
+- **WHEN** the role has run
+- **THEN** neither radar job exists
+
+#### Scenario: The radar job's pod
+
+- **WHEN** the radar job's pod is rendered
+- **THEN** it holds the configuration and the database's URL, no other secret, and may reach the database and nothing else
+
+#### Scenario: The comments job's pod
+
+- **WHEN** the comments job's pod is rendered
+- **THEN** it holds the configuration, the database's URL and the YouTube key, may reach the database and the internet, and neither proxy admits it
+
+#### Scenario: A run missed while the host was off
+
+- **GIVEN** a radar run that never started
+- **WHEN** the next one runs
+- **THEN** it judges every candidate ready then, and nothing is sent twice

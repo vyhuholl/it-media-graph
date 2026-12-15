@@ -1,0 +1,379 @@
+"""The radar's delivery loop to subscribers.
+
+A sender that records instead of sending, and a real database. Each copy is
+a subscriber's own, so the tests are about one refusal not stopping another,
+a sent copy never going twice, and a block stopping the subscription.
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import text
+
+from itgraph.bot.app import Blocked, BotStats, Edit, Sender
+from itgraph.bot.destinations import Destination
+from itgraph.bot.radar import RADAR_HEADING, deliver_radar, subscriber_key
+from itgraph.bot.tg_review import Keyboard
+from itgraph.config import settings
+from itgraph.db.models import BotSubscriber
+from itgraph.db.session import Database
+from itgraph.db.yt_radar import start_subscriber
+
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+CHAT_A = 1_000_000_001
+CHAT_B = 1_000_000_002
+
+
+class Recorder(Sender):
+    """A sender that remembers, and can refuse the n-th send."""
+
+    def __init__(
+        self,
+        *,
+        refuse: frozenset[int] = frozenset(),
+        block: bool = False,
+    ) -> None:
+        self.messages: list[tuple[str, Destination]] = []
+        self.edits: list[tuple[int, Keyboard]] = []
+        self.refuse = refuse
+        self.block = block
+        self.calls = 0
+
+    async def send(
+        self, text: str, *, destination: Destination, **_: object
+    ) -> int:
+        self.calls += 1
+        if self.block:
+            raise Blocked("bot was blocked by the user")
+        if self.calls in self.refuse:
+            raise RuntimeError("telegram is unreachable")
+        self.messages.append((text, destination))
+        return self.calls
+
+    async def edit_keyboard(
+        self, destination: Destination, message_id: int, keyboard: Keyboard
+    ) -> Edit:
+        self.edits.append((message_id, keyboard))
+        return Edit.PUT
+
+
+@pytest.fixture(autouse=True)
+def configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "bot_subscriber_ids", (CHAT_A, CHAT_B))
+    monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 0)
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 0)
+
+
+async def seed_video(database: Database, number: int = 101) -> int:
+    video = f"fakevid{number:04d}"
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO yt_raw_videos (video_id, payload, fetched_at, "
+                "discovered_at, discovered_via) VALUES (:video, "
+                "CAST(:payload AS jsonb), :now, :now, 'count')"
+            ),
+            {
+                "video": video,
+                "payload": (
+                    '{"snippet": {"channelId": "UCfake' + "0" * 18 + '", '
+                    '"title": "A Fake Video", "description": "", '
+                    '"publishedAt": "2026-12-08T00:00:00Z"}, '
+                    '"contentDetails": {"duration": "PT12M30S"}}'
+                ),
+                "now": NOW,
+            },
+        )
+        await session.execute(
+            text(
+                "INSERT INTO yt_raw_video_stats (video_id, observed_at, views) "
+                "VALUES (:video, :now, 100)"
+            ),
+            {"video": video, "now": NOW},
+        )
+        alert = await session.scalar(
+            text(
+                "INSERT INTO yt_alerts (kind, video_id, scored_at, band, value, "
+                "raised_at) VALUES ('views_spike', :video, :now, 1, 4, :now) "
+                "RETURNING id"
+            ),
+            {"video": video, "now": NOW},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO yt_radar_candidates (video_id, alert_id, "
+                "checked_at, verdict) VALUES (:video, :alert, :now, 'passed')"
+            ),
+            {"video": video, "alert": alert, "now": NOW},
+        )
+    return int(alert)
+
+
+async def start(database: Database, *chat_ids: int) -> None:
+    async with database.session() as session:
+        session.add_all(
+            BotSubscriber(subscriber=subscriber_key(chat_id), started_at=NOW)
+            for chat_id in chat_ids
+        )
+
+
+async def copy(
+    database: Database, *, alert_id: int, subscribers: list[int]
+) -> None:
+    async with database.session() as session:
+        for chat_id in subscribers:
+            await session.execute(
+                text(
+                    "INSERT INTO yt_radar_deliveries (video_id, subscriber, "
+                    "passed_at) VALUES ((SELECT video_id FROM yt_alerts "
+                    "WHERE id = :alert), :subscriber, :now)"
+                ),
+                {
+                    "alert": alert_id,
+                    "subscriber": subscriber_key(chat_id),
+                    "now": NOW,
+                },
+            )
+
+
+async def copies(database: Database) -> list[tuple[str, str, int, str | None]]:
+    async with database.session() as session:
+        rows = await session.execute(
+            text(
+                "SELECT subscriber, outcome::text, attempts, message_id "
+                "FROM yt_radar_deliveries ORDER BY subscriber, video_id"
+            )
+        )
+        return [
+            (
+                row[0],
+                row[1],
+                row[2],
+                str(row[3]) if row[3] is not None else None,
+            )
+            for row in rows
+        ]
+
+
+async def test_two_subscribers_and_one_refusal(database: Database) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A, CHAT_B)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A, CHAT_B])
+    stats = BotStats()
+    # A's copy is first: it fails, and B's is still sent in the same pass.
+    sender = Recorder(refuse=frozenset({1}))
+
+    await deliver_radar(database, sender, stats, now=NOW)
+
+    assert [destination.chat_id for _, destination in sender.messages] == [
+        CHAT_B
+    ]
+    assert stats.radar == 1
+    assert (await copies(database))[0][:3] == (subscriber_key(CHAT_A), None, 1)
+
+    again = Recorder()
+    await deliver_radar(database, again, stats, now=NOW)
+    assert [destination.chat_id for _, destination in again.messages] == [
+        CHAT_A
+    ]
+    # B's went once, and is not sent again.
+    assert len(again.messages) == 1
+
+
+async def test_a_sent_copy_is_not_sent_again(database: Database) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    stats = BotStats()
+
+    await deliver_radar(database, Recorder(), stats, now=NOW)
+    second = Recorder()
+    await deliver_radar(database, second, stats, now=NOW)
+
+    assert second.messages == []
+    assert (await copies(database))[0][1] == "direct"
+
+
+async def test_a_subscriber_who_started_later_gets_nothing_old(
+    database: Database,
+) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    await start(database, CHAT_B)
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    assert [destination.chat_id for _, destination in sender.messages] == [
+        CHAT_A
+    ]
+
+
+async def test_the_quiet_hours_hold_everything(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 0)
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 23)
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    assert sender.messages == []
+
+    # Equal hours switch them off: the same copy goes out.
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 0)
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+    assert len(sender.messages) == 1
+
+
+async def test_three_in_an_hour_are_three_messages(
+    database: Database,
+) -> None:
+    await start(database, CHAT_A)
+    for number in (101, 102, 103):
+        alert = await seed_video(database, number)
+        await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    assert len(sender.messages) == 3
+    assert all(text.startswith(RADAR_HEADING) for text, _ in sender.messages)
+
+
+async def test_a_block_stops_the_subscriber_and_a_start_restarts(
+    database: Database,
+) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    stats = BotStats()
+
+    await deliver_radar(database, Recorder(block=True), stats, now=NOW)
+
+    assert stats.stopped == 1
+    assert (await copies(database))[0][1] == "closed"
+    async with database.session() as session:
+        stopped = await session.scalar(
+            text("SELECT stopped_at FROM bot_subscribers")
+        )
+    assert stopped is not None
+
+    async with database.session() as session:
+        await start_subscriber(
+            session, subscriber=subscriber_key(CHAT_A), at=NOW
+        )
+    later = await seed_video(database, 102)
+    await copy(database, alert_id=later, subscribers=[CHAT_A])
+    sender = Recorder()
+    await deliver_radar(database, sender, stats, now=NOW)
+    assert len(sender.messages) == 1
+    # The copy closed by the block stayed closed.
+    assert [row[1] for row in await copies(database)].count("closed") == 1
+
+
+async def read_comments(database: Database, alert_id: int) -> None:
+    """A stored reading with one thread, as the comments job leaves it."""
+    async with database.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO yt_raw_comment_threads (video_id, thread_id, "
+                "position, read_at, payload) SELECT video_id, "
+                "'fakethread0001', 0, :now, '{}' FROM yt_alerts "
+                "WHERE id = :alert"
+            ),
+            {"alert": alert_id, "now": NOW},
+        )
+
+
+async def buttoned(database: Database) -> list[str]:
+    async with database.session() as session:
+        rows = await session.execute(
+            text(
+                "SELECT subscriber FROM yt_radar_deliveries "
+                "WHERE comments_button_at IS NOT NULL ORDER BY subscriber"
+            )
+        )
+        return list(rows.scalars())
+
+
+class ButtonRecorder(Recorder):
+    """A recorder whose edits can find a message gone."""
+
+    def __init__(self, *, gone: frozenset[int] = frozenset()) -> None:
+        super().__init__()
+        self.gone = gone
+
+    async def edit_keyboard(
+        self, destination: Destination, message_id: int, keyboard: Keyboard
+    ) -> Edit:
+        if message_id in self.gone:
+            return Edit.GONE
+        return await super().edit_keyboard(destination, message_id, keyboard)
+
+
+async def test_a_reading_already_there_buttons_in_the_sending_pass(
+    database: Database,
+) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    await read_comments(database, alert)
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    assert len(sender.messages) == 1
+    assert len(sender.edits) == 1
+
+
+async def test_a_reading_stored_after_the_message_buttons_later(
+    database: Database,
+) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+    assert sender.edits == []
+
+    await read_comments(database, alert)
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+    assert len(sender.edits) == 1
+    # And never again.
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+    assert len(sender.edits) == 1
+
+
+async def test_one_subscriber_s_message_gone_is_given_up(
+    database: Database,
+) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A, CHAT_B)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A, CHAT_B])
+    stats = BotStats()
+    await deliver_radar(database, Recorder(), stats, now=NOW)
+
+    await read_comments(database, alert)
+    sender = ButtonRecorder(gone=frozenset({1}))
+    await deliver_radar(database, sender, stats, now=NOW)
+
+    assert len(sender.edits) == 1
+    assert (stats.given_up, stats.buttons) == (1, 1)
+    assert len(await buttoned(database)) == 2
+
+
+async def test_nothing_stored_means_no_button(database: Database) -> None:
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    assert sender.edits == []

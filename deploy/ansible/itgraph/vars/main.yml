@@ -194,6 +194,13 @@ __itgraph_config: >-
        'YOUTUBE_SUMMARIES_RUN_MINUTES': itgraph_yt_summaries_run_minutes | string,
        'YOUTUBE_SUMMARIES_MONTHLY_TOKENS': itgraph_yt_summaries_monthly_tokens | string,
        'YOUTUBE_SUMMARIES_BACKFILL_ENABLED': itgraph_yt_summaries_backfill_enabled | bool | string | lower,
+       'YOUTUBE_RADAR_WINDOW_DAYS': itgraph_yt_radar_window_days | string,
+       'YOUTUBE_RADAR_MAX_FAMILIES': itgraph_yt_radar_max_families | string,
+       'YOUTUBE_RADAR_THRESHOLD': itgraph_yt_radar_threshold | string,
+       'YOUTUBE_RADAR_FALLBACK_THRESHOLD': itgraph_yt_radar_fallback_threshold | string,
+       'YOUTUBE_RADAR_MAX_AGE_HOURS': itgraph_yt_radar_max_age_hours | string,
+       'YOUTUBE_RADAR_REPLAY_DAYS': itgraph_yt_radar_replay_days | string,
+       'YOUTUBE_RADAR_TIMEZONE': itgraph_timezone,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {}) }}
 
 # The subtitles pass's settings, read by its Job at each run it starts. The
@@ -212,6 +219,16 @@ __itgraph_yt_summaries_keys:
   - YOUTUBE_SUMMARIES_RUN_MINUTES
   - YOUTUBE_SUMMARIES_MONTHLY_TOKENS
   - YOUTUBE_SUMMARIES_BACKFILL_ENABLED
+
+# The radar's judging settings, read by its Job at each run: the long-running
+# workloads read none, so moving a threshold restarts nothing.
+__itgraph_yt_radar_keys:
+  - YOUTUBE_RADAR_WINDOW_DAYS
+  - YOUTUBE_RADAR_MAX_FAMILIES
+  - YOUTUBE_RADAR_THRESHOLD
+  - YOUTUBE_RADAR_FALLBACK_THRESHOLD
+  - YOUTUBE_RADAR_MAX_AGE_HOURS
+  - YOUTUBE_RADAR_REPLAY_DAYS
 
 # Each Secret's keys, read by what names it. Each workload holds only its own.
 __itgraph_secrets:
@@ -237,6 +254,7 @@ __itgraph_secrets:
     TELEGRAM_ALERT_TOPIC: "{{ itgraph_tg_alert_topic | string }}"
     YOUTUBE_ALERT_TOPIC_EN: "{{ itgraph_yt_alert_topic_en | string }}"
     YOUTUBE_ALERT_TOPIC_RU: "{{ itgraph_yt_alert_topic_ru | string }}"
+    BOT_SUBSCRIBER_IDS: "{{ itgraph_bot_subscribers | to_json }}"
   itgraph-metrics:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_metrics:{{ itgraph_metrics_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
@@ -751,6 +769,32 @@ __itgraph_yt_cronjobs:
         env_from: >-
           {{ [__itgraph_from_config, __itgraph_from_database, __itgraph_from_yt_exit] }}
         resources: "{{ __itgraph_job_resources }}"
+  # The radar: judges the candidates and writes a copy of a passed one for
+  # each started subscriber. It reaches the database alone, the embedding
+  # model being in the image, so it takes the embedding job's profile and a
+  # half-hour deadline.
+  - name: itgraph-yt-radar
+    schedule: "{{ itgraph_yt_radar_schedule }}"
+    starting_deadline: 600
+    active_deadline: 1800
+    labels: "{{ __itgraph_may_reach_database }}"
+    containers:
+      - name: itgraph
+        args: [yt, radar]
+        env_from: ["{{ __itgraph_from_config }}", "{{ __itgraph_from_database }}"]
+        resources: "{{ __itgraph_embed_resources }}"
+  # Three minutes later: the top comments of every video the radar passed,
+  # one request each, under the key this job alone holds.
+  - name: itgraph-yt-radar-comments
+    schedule: "{{ itgraph_yt_radar_comments_schedule }}"
+    starting_deadline: 600
+    active_deadline: 600
+    labels: "{{ __itgraph_yt_labels }}"
+    containers:
+      - name: itgraph
+        args: [yt, radar-comments]
+        env_from: "{{ __itgraph_yt_env }}"
+        resources: "{{ __itgraph_job_resources }}"
 __itgraph_yt_cronjobs_walk:
   - name: itgraph-yt-backfill
     schedule: "{{ itgraph_yt_backfill_schedule }}"
@@ -819,6 +863,7 @@ __itgraph_retired_yt: >-
   {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'],
        ['secret', 'itgraph-youtube'],
        ['cronjob', 'itgraph-yt-subtitles'], ['cronjob', 'itgraph-yt-channel-links'],
+       ['cronjob', 'itgraph-yt-radar'], ['cronjob', 'itgraph-yt-radar-comments'],
        ['deployment', 'itgraph-proxy-youtube'],
        ['service', 'itgraph-proxy-youtube'], ['secret', 'itgraph-proxy-youtube'],
        ['secret', 'itgraph-youtube-exit']]

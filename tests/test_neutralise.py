@@ -243,6 +243,33 @@ async def seed(connection: Any) -> None:
         f"discovered_via) "
         f"VALUES ('{FAKE_YT_OTHER}', 'seed', 'personal', 'en', 'manual')"
     )
+    # A passed radar alert with two copies: one waiting for a subscriber, one
+    # sent to another with the id of the message that carried it.
+    await connection.execute(
+        f"INSERT INTO yt_radar_candidates (video_id, alert_id, checked_at, "
+        f"basis, similarity, families, verdict) "
+        f"SELECT '{FAKE_VIDEO}', id, $1, 'summary', 0.91, 1, 'passed' "
+        f"FROM yt_alerts WHERE video_id = '{FAKE_VIDEO}' ORDER BY id LIMIT 1",
+        NOW,
+    )
+    await connection.execute(
+        "INSERT INTO bot_subscribers (subscriber, started_at) "
+        "VALUES ('fakehash00000001', $1)",
+        NOW,
+    )
+    await connection.execute(
+        "INSERT INTO yt_radar_deliveries (video_id, subscriber, passed_at) "
+        "VALUES ($1, 'fakehash00000001', $2)",
+        FAKE_VIDEO,
+        NOW,
+    )
+    await connection.execute(
+        "INSERT INTO yt_radar_deliveries (video_id, subscriber, passed_at, "
+        "delivered_at, outcome, message_id, comments_button_at) "
+        "VALUES ($1, 'fakehash00000002', $2, $2, 'direct', 7008, $2)",
+        FAKE_VIDEO,
+        NOW,
+    )
     # A YouTube affiliation decision with its note, mirroring the
     # Telegram pair above.
     await connection.execute(
@@ -473,8 +500,11 @@ async def test_a_seeded_database_fails_the_read_back(
         "undelivered cross-platform Telegram candidate cards: 1",
         "undelivered cross-platform YouTube candidate cards: 1",
         "open day summary markers: 1",
+        "undelivered radar alerts: 1",
+        "radar subscribers: 1",
         "recorded alert message ids: 1",
         "recorded YouTube alert message ids: 1",
+        "recorded radar alert message ids: 1",
         "recorded Telegram family card message ids: 1",
         "recorded Telegram candidate card message ids: 1",
         "recorded YouTube family card message ids: 1",
@@ -587,6 +617,26 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
             "SELECT comments_button_at FROM tg_alerts "
             "WHERE comments_button_at IS NOT NULL"
         ) == NOW - timedelta(minutes=30)
+        # The radar's copies: none waits, the unsent one closed, no message id
+        # left, and no subscriber of production's.
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM yt_radar_deliveries "
+                "WHERE delivered_at IS NULL OR message_id IS NOT NULL"
+            )
+            == 0
+        )
+        assert (
+            await connection.fetchval(
+                "SELECT outcome FROM yt_radar_deliveries "
+                "WHERE subscriber = 'fakehash00000001'"
+            )
+            == "closed"
+        )
+        assert (
+            await connection.fetchval("SELECT count(*) FROM bot_subscribers")
+            == 0
+        )
         # The list and both its entries are closed, and kept: the part
         # that went as it was, the rest as if it had.
         assert (

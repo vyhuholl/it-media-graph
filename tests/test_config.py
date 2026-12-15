@@ -1214,3 +1214,52 @@ def test_a_token_telegram_would_refuse_is_refused(
     said = str(caught.value)
     assert "telegram_webhook_secret" in said
     assert token not in said
+
+
+def test_the_radar_s_defaults(env: pytest.MonkeyPatch) -> None:
+    settings = build()
+    assert (
+        settings.youtube_radar_window_days,
+        settings.youtube_radar_max_families,
+        settings.youtube_radar_threshold,
+        settings.youtube_radar_fallback_threshold,
+        settings.youtube_radar_max_age_hours,
+        settings.youtube_radar_replay_days,
+    ) == (14, 1, 0.85, 0.86, 48.0, 30.0)
+    assert (
+        settings.youtube_radar_quiet_from_hour,
+        settings.youtube_radar_quiet_to_hour,
+    ) == (2, 7)
+
+
+def test_a_radar_fallback_threshold_below_the_threshold_is_refused(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_RADAR_THRESHOLD", "0.85")
+    env.setenv("YOUTUBE_RADAR_FALLBACK_THRESHOLD", "0.84")
+
+    with pytest.raises(ValidationError) as caught:
+        build()
+
+    said = str(caught.value)
+    assert "youtube_radar_fallback_threshold" in said
+    assert "youtube_radar_threshold" in said
+
+
+def test_a_radar_threshold_above_one_is_refused(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("YOUTUBE_RADAR_THRESHOLD", "1.5")
+
+    with pytest.raises(ValidationError, match="youtube_radar_threshold"):
+        build()
+
+
+def test_a_subscriber_list_parses(env: pytest.MonkeyPatch) -> None:
+    env.setenv("BOT_SUBSCRIBER_IDS", "[1001, 1002]")
+
+    assert build().bot_subscriber_ids == (1001, 1002)
+
+
+def test_no_subscriber_is_listed_by_default(env: pytest.MonkeyPatch) -> None:
+    assert build().bot_subscriber_ids == ()

@@ -42,6 +42,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
+from itgraph.embed.radar import decode
 
 if TYPE_CHECKING:
     from itgraph.db.session import Database
@@ -254,10 +255,7 @@ def _clock(seconds: int) -> str:
 
 def _decode(blob: bytes) -> NDArray[np.float32]:
     """fp16 little-endian bytes back to a unit float32 vector."""
-    vector = np.frombuffer(blob, dtype="<f2").astype(np.float32)
-    # Re-normalised rather than trusted: the stored vector was unit
-    # before float16 rounded it, and a dot product wants it unit after.
-    return vector / np.linalg.norm(vector)
+    return decode(blob)
 
 
 async def _scored(

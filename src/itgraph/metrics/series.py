@@ -41,6 +41,7 @@ from itgraph.db.models import (
     YtQuotaDay,
     YtQuotaExhausted,
     YtQuotaPool,
+    YtRadarDelivery,
     YtRawChannel,
     YtRefreshRun,
     YtSubtitleRun,
@@ -443,6 +444,40 @@ async def _alerts(session: AsyncSession, now: datetime) -> list[Family]:
     ]
 
 
+async def _radar(session: AsyncSession, now: datetime) -> list[Family]:
+    """The radar's copies: what waits longest, and what fails.
+
+    A copy closed unsent has a delivery moment, so it counts in neither;
+    one still waiting counts as waiting however often it failed.
+    """
+    attempts = settings.alert_failure_report_after
+    oldest = await session.scalar(
+        select(func.min(YtRadarDelivery.passed_at)).where(
+            YtRadarDelivery.delivered_at.is_(None)
+        )
+    )
+    failing = await session.scalar(
+        select(func.count())
+        .select_from(YtRadarDelivery)
+        .where(
+            YtRadarDelivery.delivered_at.is_(None),
+            YtRadarDelivery.attempts >= attempts,
+        )
+    )
+    return [
+        _gauge(
+            "itgraph_radar_alerts_oldest_undelivered_seconds",
+            "How long the oldest radar alert not delivered has waited.",
+            (now - oldest).total_seconds() if oldest is not None else 0.0,
+        ),
+        _gauge(
+            "itgraph_radar_alerts_failing",
+            "Radar alerts not delivered past the attempts that get reported.",
+            float(failing or 0),
+        ),
+    ]
+
+
 async def _baselines(session: AsyncSession) -> list[Family]:
     """Each platform's newest completed baseline run: when, and how many.
 
@@ -689,6 +724,7 @@ async def read_families(
         *await _telegram(session, now),
         *await _youtube(session, now),
         *await _alerts(session, now),
+        *await _radar(session, now),
         *await _baselines(session),
         *await _weekly_lists(session),
         *await _telegram_weekly_list(session),

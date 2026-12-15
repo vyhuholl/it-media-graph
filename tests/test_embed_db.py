@@ -29,6 +29,7 @@ from embedfakes import FakeEmbeddingModel, FlakyModel, vector
 from itgraph.db.embed import (
     _write_summaries,
     due_summaries,
+    embed_recent_posts,
     embed_video,
     run_embed,
 )
@@ -839,6 +840,87 @@ async def test_embed_video_leaves_an_embedded_video_alone(
 
     assert again.passages_seen == []
     assert (summary.videos, summary.summaries, summary.tracks) == (0, 0, 0)
+
+
+async def test_embed_video_can_leave_the_track_alone(
+    database: Database,
+) -> None:
+    """The radar's call: the video's text and summary, and no chunk."""
+    target = await _seed_complete_video(database, 1)
+    model = FakeEmbeddingModel()
+
+    summary = await embed_video(database, model, video_id=target, chunks=False)
+
+    assert (summary.videos, summary.summaries) == (1, 1)
+    assert (summary.tracks, summary.chunks) == (0, 0)
+    assert model.passages_seen == [
+        "A Title\n\nA description.",
+        "An invented summary.",
+    ]
+    assert await _subtitle_rows(database) == []
+    assert await _chunks(database) == []
+
+
+async def test_the_recent_texts_of_given_channels_are_embedded(
+    database: Database,
+) -> None:
+    await _seed_base(database)
+    async with database.session() as session:
+        session.add(
+            Channel(
+                tg_id=4,
+                username="fake_channel_4",
+                status=ChannelStatus.SEED,
+                discovered_via=DiscoverySource.MANUAL,
+            )
+        )
+        await session.flush()
+        session.add(
+            RawMessage(
+                channel_id=4,
+                msg_id=20,
+                payload={
+                    "id": 20,
+                    "message": "чужой пост",
+                    "date": "2026-11-21T09:00:00+00:00",
+                },
+            )
+        )
+        session.add(
+            RawMessage(
+                channel_id=3,
+                msg_id=14,
+                payload={
+                    "id": 14,
+                    "message": "старый пост",
+                    "date": "2026-11-01T09:00:00+00:00",
+                },
+            )
+        )
+    model = FakeEmbeddingModel()
+
+    written = await embed_recent_posts(
+        database,
+        model,
+        channel_ids=[3],
+        since=NOW - timedelta(days=2),
+    )
+
+    assert written == 3
+    assert model.passages_seen == ["первый пост", "второй пост", "третий пост"]
+    posts, _ = await _embeddings(database)
+    assert [(channel, msg) for channel, msg, _ in posts] == [
+        (3, 10),
+        (3, 11),
+        (3, 12),
+    ]
+
+    # The job finds nothing due for what was embedded on demand.
+    again = FakeEmbeddingModel()
+    await run_embed(database, again)
+    assert not {"первый пост", "второй пост", "третий пост"} & set(
+        again.passages_seen
+    )
 
 
 async def test_embed_video_refuses_a_video_not_stored(

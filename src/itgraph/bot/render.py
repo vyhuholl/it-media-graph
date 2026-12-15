@@ -539,6 +539,7 @@ def render_youtube(
     expected: float | None = None,
     folded: int = 0,
     chapters: Sequence[Chapter] = (),
+    heading: str | None = None,
 ) -> str:
     """One video doing unusually well, as one message or digest entry.
 
@@ -567,6 +568,11 @@ def render_youtube(
     time of a reading or of a score — the weekly list's entries show
     those. The channel's title is left out when its data is not stored;
     the rest of the message stands without it.
+
+    ``heading`` opens the message as its first paragraph, where a radar
+    alert says what it is before the alert it carries. It is counted with
+    the rest: the chapter list's room is what is left after it, and its
+    entities count against the message's limit.
     """
     label = YT_LABEL[kind]
     if (
@@ -585,6 +591,8 @@ def render_youtube(
         about += f" · опубликовано {age_phrase(now - started_at)}"
 
     lines = [headline, about]
+    if heading:
+        lines = [heading, "", *lines]
     if summary:
         lines += ["", _summary(summary)]
     lines += ["", f"https://www.youtube.com/watch?v={video_id}"]

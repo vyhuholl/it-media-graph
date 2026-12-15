@@ -31,6 +31,8 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-yt-subtitles` | Hourly (`:07`, when YT keyed): reads due captions from YouTube's site via `itgraph-proxy-youtube` (no-op while daily ceiling is `0`) |
 | `itgraph-yt-channel-links` | Nightly (03:20 MSK, when YT keyed): reads external links once per channel page via `itgraph-proxy-youtube` (up to `itgraph_yt_channel_links_limit`, default `50`) |
 | `itgraph-yt-summaries` | Hourly (`:27`, when summaries key set): sends stored video tracks to the chat model directly over TLS (no-op while daily video or monthly token limit is `0`) |
+| `itgraph-yt-radar` | Every 15m (`:11,:26,:41,:56`, when YT keyed): DB-only; judges alerted English videos against Russian Telegram and queues a copy for each started subscriber |
+| `itgraph-yt-radar-comments` | Every 15m (`:13,:28,:43,:58`, when YT keyed): reads the top comments of videos the radar passed, once each |
 
 Each workload receives only its own secrets. Egress is denied except for what the workload needs: for the collector, that is DNS, the database, and the proxy, and nothing else. Ingress is denied too: nothing reaches a pod from another namespace unless a policy admits it, and where the bot has a public route its HTTP port admits the ingress controller's pods alone.
 
@@ -179,7 +181,7 @@ Variant flags wire the credentials and route each workload needs:
 - `--backups`: mounts the `itgraph-backups` volume.
 - `--subtitles`: uses the subtitles proxy route and database, with no Telegram credential; exists only where a YouTube key is configured (e.g., `scripts/on-host.sh --subtitles yt subtitles --limit 3`, or `yt channel-links --limit 3`; `yt subtitles --fetch <url|id>` reads one stored video now, whatever its age and the day's ceiling; reading stored rows like `yt subtitles <id>` or `yt channel-links <channel id>` needs no variant).
 - `--summaries`: reaches the summaries provider and database with the provider's key and no Telegram credential; exists only where a summaries key is configured (e.g., `scripts/on-host.sh --summaries yt summarize --limit 3`, `--fetch <url|id>`, or `--resume`; reading stored summaries needs no variant).
-- No variant (`plain`): reaches the database, and the YouTube Data API where a key is configured, with no Telegram credential. `scripts/on-host.sh yt comments --fetch <url|id>` reads one stored video's top comments now, whatever its age and the day's comment ceiling (general pool cap and a day YouTube declared over still apply); `scripts/on-host.sh embed --fetch <url|id>` writes one stored video's missing or stale vectors and scans nothing else.
+- No variant (`plain`): reaches the database, and the YouTube Data API where a key is configured, with no Telegram credential. `scripts/on-host.sh yt comments --fetch <url|id>` reads one stored video's top comments now, whatever its age and the day's comment ceiling (general pool cap and a day YouTube declared over still apply); `scripts/on-host.sh embed --fetch <url|id>` writes one stored video's missing or stale vectors and scans nothing else. `scripts/on-host.sh yt radar` judges the radar's candidates and needs only the database (the embedding model is in the image); `scripts/on-host.sh yt radar --replay --since 30 --list` shows what each alert matched and writes nothing, which is how the thresholds are calibrated before a subscriber is listed. `scripts/on-host.sh yt radar-comments` reads the top comments of each passed video once, where a YouTube key is configured.
 
 Jobs live at most four hours: a command that exceeds it is terminated. `backfill` resumes from where it left off when run again.
 
@@ -368,6 +370,23 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 - **One video wanted out of turn** (for example one just alerted about): `scripts/on-host.sh --summaries yt summarize --fetch <url|id>`. Summarizes one stored video with a searchable track now, bypassing daily/per-run/monthly/minute ceilings and backfill, while honoring the provider key, an open halt, active `429` waits, and existing current-track summaries or refusals; records a run, clears any `yt_urgent_videos` row on summary or refusal, and exits non-zero if halted, rate-limited, or failed.
 - **Infra repo alerts:** graph `itgraph_youtube_summaries_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_summaries_halted == 1` (5m), `complete` stale >3h (15m hold), and prolonged `rate_limited`/`failed`.
 
+## Topic radar
+
+A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each started subscriber, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)). The subscriber ids are the bot's alone and the database keeps a hash of each.
+
+| Input | Purpose & default | Where |
+|---|---|---|
+| `itgraph_bot_subscribers` | Private chat ids the radar writes to (`[]` = off for the bot) | inventory |
+| `itgraph_yt_radar_window_days` | Days of Russian Telegram compared (`14`) | inventory |
+| `itgraph_yt_radar_max_families` | Families that may hold a close post and still pass (`1`) | inventory |
+| `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.85`) | inventory |
+| `itgraph_yt_radar_fallback_threshold` | Cosine for a title judged alone (`0.86`; below the other is refused) | inventory |
+| `itgraph_yt_radar_max_age_hours` | Hours a queued candidate waits for its summary (`48`) | inventory |
+| `itgraph_yt_radar_replay_days` | Days a replay judges (`30`) | inventory |
+
+**Rollout:** deploy (test → prod) with no subscriber listed; nothing changes for the bot, and candidates are judged into copies for nobody. Calibrate with `scripts/on-host.sh yt radar --replay --since 30 --list`, then list a subscriber and have them send `/start`.
+
+
 ## Monitoring
 
 `itgraph metrics` serves Prometheus series on port 9090, `GET /metrics` (returning 503 if Postgres is unreachable). It runs as a standalone read-only process, so that the collector opens no listening port and the bot's one port is HTTP `8080` — its health check, and its webhook where it has a public route — which serves no series. It computes every series at scrape time from the database, and never contacts Telegram, YouTube, or B2.
@@ -402,6 +421,8 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 | `itgraph_youtube_oldest_payload_age_seconds{kind}` | age of the oldest API payload of each kind; omitted if none exist |
 | `itgraph_alerts_oldest_undelivered_seconds{platform}` | age of the oldest undelivered alert in `telegram` or `youtube`, including held-for-digest alerts |
 | `itgraph_alerts_failing{platform}` | how many undelivered alerts hit the failure attempt threshold |
+| `itgraph_radar_alerts_oldest_undelivered_seconds` | age of the oldest undelivered radar alert; copies closed unsent count in neither radar series |
+| `itgraph_radar_alerts_failing` | how many radar alerts are undelivered past the failure attempt threshold |
 | `itgraph_baselines_completed_timestamp_seconds{platform}` | when the platform's last baseline recomputation finished; `0` if never |
 | `itgraph_baselines_channels{platform,state}` | how many channels were `in_scope` and `with_baseline` in that run |
 | `itgraph_youtube_weekly_list_computed_timestamp_seconds{route}` | when the latest weekly list for that language was computed; `0` if never |

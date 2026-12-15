@@ -77,6 +77,12 @@ argument_specs:
       itgraph_yt_alert_topic_ru:
         type: int
         description: The alert chat's topic for Russian-language YouTube channels.
+      itgraph_bot_subscribers:
+        type: list
+        elements: int
+        description: >-
+          The private chats the radar writes to, as chat ids; the bot's alone, and the database
+          keeps a hash of each. Empty, the default, is the radar off for the bot.
       itgraph_postgres_password:
         type: str
         required: true
@@ -169,6 +175,30 @@ argument_specs:
       itgraph_yt_summaries_schedule:
         type: str
         description: When the summaries pass runs, in itgraph_timezone.
+      itgraph_yt_radar_window_days:
+        type: int
+        description: Days of Russian Telegram a radar candidate is compared with.
+      itgraph_yt_radar_max_families:
+        type: int
+        description: How many independent families may hold a close post and still pass.
+      itgraph_yt_radar_threshold:
+        type: float
+        description: The cosine from which a post is close to the blended summary and title.
+      itgraph_yt_radar_fallback_threshold:
+        type: float
+        description: The cosine for a candidate judged by its title with description alone.
+      itgraph_yt_radar_max_age_hours:
+        type: int
+        description: Hours a queued candidate waits for its summary before being judged by its title.
+      itgraph_yt_radar_replay_days:
+        type: int
+        description: Days a radar replay judges by default.
+      itgraph_yt_radar_schedule:
+        type: str
+        description: When the radar pass runs, in itgraph_timezone.
+      itgraph_yt_radar_comments_schedule:
+        type: str
+        description: When the radar's comments job runs, in itgraph_timezone.
       itgraph_backup_offsite:
         type: str
         required: true

@@ -150,6 +150,15 @@ def proxied_answers(
             {"itgraph_tg_alert_topic": 0},
             "the one chat and its three topics",
         ),
+        # A subscriber's id is a private chat's and listed once.
+        (
+            {"itgraph_bot_subscribers": [-100123]},
+            "itgraph_bot_subscribers",
+        ),
+        (
+            {"itgraph_bot_subscribers": [700001, 700001]},
+            "itgraph_bot_subscribers",
+        ),
         # A limit under one is a reader whose Job fails every night.
         (
             {"itgraph_yt_channel_links_limit": 0},

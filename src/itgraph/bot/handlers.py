@@ -45,7 +45,11 @@ from typing import Any
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+)
 from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
@@ -58,7 +62,7 @@ from aiogram.types import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.bot import family
-from itgraph.bot.app import Edit, Sender, send_family_review
+from itgraph.bot.app import Blocked, Edit, Sender, send_family_review
 from itgraph.bot.destinations import Destination, Platform
 from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
 from itgraph.bot.status import telegram_status, youtube_status
@@ -217,23 +221,30 @@ class BotSender(Sender):
         # buttons that review it. The preview through
         # `link_preview_options`, which replaced `disable_web_page_preview`
         # in Bot API 7.0.
-        message = await self._bot.send_message(
-            destination.chat_id,
-            text,
-            message_thread_id=destination.topic_id,
-            parse_mode="HTML",
-            link_preview_options=LinkPreviewOptions(
-                is_disabled=not preview, url=preview_url
-            ),
-            reply_markup=markup(keyboard) if keyboard is not None else None,
-            # A candidate's card goes under its pair's: the reply keeps
-            # the topic the pair's card is in.
-            reply_parameters=(
-                ReplyParameters(message_id=reply_to)
-                if reply_to is not None
-                else None
-            ),
-        )
+        try:
+            message = await self._bot.send_message(
+                destination.chat_id,
+                text,
+                message_thread_id=destination.topic_id,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(
+                    is_disabled=not preview, url=preview_url
+                ),
+                reply_markup=markup(keyboard)
+                if keyboard is not None
+                else None,
+                # A candidate's card goes under its pair's: the reply keeps
+                # the topic the pair's card is in.
+                reply_parameters=(
+                    ReplyParameters(message_id=reply_to)
+                    if reply_to is not None
+                    else None
+                ),
+            )
+        except TelegramForbiddenError as exc:
+            # The chat's owner blocked the bot, or the chat is gone: the
+            # one refusal that stops a subscription rather than retrying.
+            raise Blocked(str(exc)) from exc
         return message.message_id
 
     async def edit_keyboard(
@@ -354,11 +365,39 @@ def build_dispatcher(
 
     # Applied as a filter rather than checked inside each handler: a
     # handler added later inherits it instead of having to remember. Any
-    # topic of a configured chat counts, General included.
-    dispatcher.message.filter(F.chat.id.in_({d.chat_id for d in destinations}))
-    dispatcher.callback_query.filter(
-        F.message.chat.id.in_({d.chat_id for d in destinations})
+    # topic of a configured chat counts, General included; a listed
+    # subscriber's private chat counts too, for its presses and its start.
+    allowed = {d.chat_id for d in destinations} | set(
+        settings.bot_subscriber_ids
     )
+    dispatcher.message.filter(F.chat.id.in_(allowed))
+    dispatcher.callback_query.filter(F.message.chat.id.in_(allowed))
+
+    @dispatcher.message(Command("start"))
+    async def start(message: Message) -> None:
+        """A listed private chat's start: subscribe it, and say so.
+
+        Nothing in the alert chat and nothing from a stranger: the chat
+        must be listed and private, and a group's id in the list would be a
+        mistake the check refuses at deploy. A second start is answered the
+        same and changes nothing but the moment, clearing a stop a block
+        left.
+        """
+        from itgraph.bot.radar import subscriber_key
+        from itgraph.db.yt_radar import start_subscriber
+
+        if (
+            message.chat.type != "private"
+            or message.chat.id not in settings.bot_subscriber_ids
+        ):
+            return
+        async with database.session() as session:
+            await start_subscriber(
+                session,
+                subscriber=subscriber_key(message.chat.id),
+                at=datetime.now(UTC),
+            )
+        await message.answer("Готово. Радар будет писать сюда.")
 
     @dispatcher.message(Command("status"))
     async def status(message: Message) -> None:

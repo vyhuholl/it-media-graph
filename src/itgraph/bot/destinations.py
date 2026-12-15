@@ -26,6 +26,7 @@ from itgraph.schedule import in_quiet_window, quiet_until
 __all__ = [
     "Destination",
     "Platform",
+    "subscriber_destination",
     "telegram_destination",
     "youtube_destinations",
 ]
@@ -113,3 +114,25 @@ def youtube_destinations(
         for route, topic in topics.items()
         if topic is not None
     }
+
+
+def subscriber_destination(
+    settings: Settings, *, key: str, chat_id: int
+) -> Destination:
+    """One subscriber's private chat, and the radar's rules for it.
+
+    No topic and no digest: the radar sends one message a video, directly,
+    and never a digest or a summary. Its quiet hours are the radar's own;
+    equal hours switch them off, as for a topic.
+    """
+    return Destination(
+        key=f"radar_{key}",
+        platform=Platform.YOUTUBE,
+        chat_id=chat_id,
+        topic_id=None,
+        daily_cap=0,
+        quiet_from=settings.youtube_radar_quiet_from_hour,
+        quiet_to=settings.youtube_radar_quiet_to_hour,
+        digest_hour=0,
+        zone=settings.youtube_radar_timezone,
+    )

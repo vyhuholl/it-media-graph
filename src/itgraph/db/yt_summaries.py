@@ -129,15 +129,70 @@ _TITLE = YtRawVideo.payload["snippet"]["title"].astext
 _DESCRIPTION = YtRawVideo.payload["snippet"]["description"].astext
 
 
-def _about(model: type[YtVideoSummary | YtSummaryRead]) -> Any:
+def _about(
+    model: type[YtVideoSummary | YtSummaryRead],
+    track: Any = _SEARCHABLE,
+) -> Any:
     """A row that is about the searchable track and the configured model:
     another track's or another model's row counts as no row."""
     return and_(
-        model.video_id == _SEARCHABLE.c.video_id,
-        model.lang == _SEARCHABLE.c.lang,
-        model.track_read_at == _SEARCHABLE.c.track_read_at,
+        model.video_id == track.c.video_id,
+        model.lang == track.c.lang,
+        model.track_read_at == track.c.track_read_at,
         model.summarizer_key == summarizer(),
     )
+
+
+def summary_stored(video_id: Any) -> Any:
+    """An EXISTS: this video has a summary of its searchable track under
+    the configured model.
+
+    The summaries pass's own rule, written once here so that a caller
+    deciding whether a video is summarized reads it rather than spelling
+    it again.
+    """
+    track = _searchable(YtRawSubtitle.video_id == video_id).subquery("track")
+    return exists(select(1).where(_about(YtVideoSummary, track)))
+
+
+async def stored_summary_vectors(
+    session: AsyncSession, *, video_ids: Sequence[str], model_key: str
+) -> dict[str, bytes]:
+    """Those videos' stored summary vectors, of one model.
+
+    A summary about another track or another model is not the video's, by
+    the same rule that decides whether one is stored, and is left out.
+    """
+    if not video_ids:
+        return {}
+    rows = await session.execute(
+        select(YtVideoSummary.video_id, YtVideoSummary.vec).where(
+            YtVideoSummary.video_id.in_(video_ids),
+            YtVideoSummary.model_key == model_key,
+            YtVideoSummary.vec.is_not(None),
+            _about(YtVideoSummary),
+        )
+    )
+    return {video: vec for video, vec in rows.tuples() if vec is not None}
+
+
+async def stored_summary_texts(
+    session: AsyncSession, *, video_ids: Sequence[str]
+) -> dict[str, str]:
+    """Those videos' stored summaries' texts, under the same rule.
+
+    Of any model: a text is the video's once it is about its track, and the
+    vector made from it is the model's business.
+    """
+    if not video_ids:
+        return {}
+    rows = await session.execute(
+        select(YtVideoSummary.video_id, YtVideoSummary.text).where(
+            YtVideoSummary.video_id.in_(video_ids),
+            _about(YtVideoSummary),
+        )
+    )
+    return {video: text for video, text in rows.tuples()}
 
 
 def _due(now: datetime) -> Any:

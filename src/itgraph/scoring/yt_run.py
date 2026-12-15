@@ -37,6 +37,7 @@ from itgraph.db.yt_baselines import (
     load_videos,
     load_yt_baselines,
 )
+from itgraph.db.yt_radar import record_candidates
 from itgraph.scoring.curves import YOUTUBE_BANDS
 from itgraph.scoring.fold import Placed, fold
 from itgraph.scoring.score import (
@@ -273,6 +274,9 @@ async def run_yt_scoring(
             until=moment,
             short_max_seconds=settings.youtube_scoring_short_max_seconds,
         )
+        channels = {
+            video.video_id: video.channel_id for video in videos.values()
+        }
 
     prepared = prepare_readings(videos.values())
     best = best_per_video(prepared, baselines, threshold=limit)
@@ -299,7 +303,16 @@ async def run_yt_scoring(
                 not in raised
             ]
             placed = fold(fresh, heads=heads, window=fold_window)
-            written, folded = await raise_yt_spikes(session, placed)
+            made = await raise_yt_spikes(session, placed)
+            written, folded = made.written, made.folded
+            await record_candidates(
+                session,
+                made.rows,
+                channels=channels,
+                formats=prepared.formats,
+                languages=await load_languages(session),
+                at=moment,
+            )
 
     summary = YtSpikeSummary(
         now=moment,

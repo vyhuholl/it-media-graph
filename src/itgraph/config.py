@@ -645,6 +645,12 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     alert_chat_id: int | None = None
 
+    # The private chats the radar may write to, as chat ids. Given by the
+    # deploy role and held by the bot's pod alone; the database keeps only
+    # a hash of each. Empty is the radar switched off for the bot, and a
+    # listed chat receives nothing until it sends `/start`.
+    bot_subscriber_ids: tuple[int, ...] = ()
+
     # The one alert chat is a forum with a topic per audience —
     # Telegram's beside YouTube's English and Russian ones — and the chat
     # and all three topics are set together or not at all. Unset means no
@@ -665,6 +671,26 @@ class Settings(BaseSettings):
     youtube_alert_quiet_to_hour: int = Field(default=7, ge=0, le=23)
     youtube_alert_digest_hour: int = Field(default=9, ge=0, le=23)
     youtube_alert_timezone: str = "Europe/Moscow"
+
+    # The topic radar's own numbers: what it compares a video with, how
+    # much coverage still passes, and how long a candidate waits for its
+    # summary. The blend and the thresholds were measured by the operator
+    # on real pairs; they are inputs, so they move without a release, and
+    # `yt radar --replay` shows what each candidate matched. A fallback
+    # threshold below the threshold is refused at load: it would make the
+    # title alone count as closer than the summary.
+    youtube_radar_window_days: int = Field(default=14, ge=1)
+    youtube_radar_max_families: int = Field(default=1, ge=0)
+    youtube_radar_threshold: float = Field(default=0.85, gt=0.0, le=1.0)
+    youtube_radar_fallback_threshold: float = Field(
+        default=0.86, gt=0.0, le=1.0
+    )
+    youtube_radar_max_age_hours: float = Field(default=48.0, gt=0)
+    youtube_radar_replay_days: float = Field(default=30.0, gt=0)
+    # Its quiet hours, as a topic's: equal hours switch them off.
+    youtube_radar_quiet_from_hour: int = Field(default=2, ge=0, le=23)
+    youtube_radar_quiet_to_hour: int = Field(default=7, ge=0, le=23)
+    youtube_radar_timezone: str = "Europe/Moscow"
 
     # Where the bot finds the Bot API. Unset is Telegram's own, which is
     # the only address a deployed bot is ever given; the end-to-end suite
@@ -1369,6 +1395,28 @@ class Settings(BaseSettings):
                     "held by the same rule it exists to compensate for, and "
                     "nothing held would ever be delivered"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _the_radar_fallback_threshold_is_not_lower(self) -> Self:
+        """Refuse a title-alone threshold below the blended one.
+
+        The title with description is weaker evidence than the blend, so its
+        threshold is the stricter by design. Below the other, a post the
+        blend would reject could count when the summary is missing, and the
+        two verdicts would mean the opposite of what they are named.
+        """
+        if (
+            self.youtube_radar_fallback_threshold
+            < self.youtube_radar_threshold
+        ):
+            raise ValueError(
+                "youtube_radar_fallback_threshold "
+                f"({self.youtube_radar_fallback_threshold}) is below "
+                f"youtube_radar_threshold ({self.youtube_radar_threshold}): "
+                "the title alone is weaker evidence and must not count more "
+                "easily than the blend"
+            )
         return self
 
     @field_validator("history_walk_since", mode="after")

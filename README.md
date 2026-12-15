@@ -66,6 +66,7 @@ uv run itgraph tg derive       # build edges from the raw layer
 uv run itgraph tg alerts       # detect cascades
 uv run itgraph tg baselines    # daily channel norms (also `yt baselines`)
 uv run itgraph tg score        # detect spikes (also `yt watch` / `yt score`)
+uv run itgraph yt radar        # judge alerted videos against Russian Telegram
 uv run itgraph bot             # deliver alerts, weekly lists, and review cards
 ```
 

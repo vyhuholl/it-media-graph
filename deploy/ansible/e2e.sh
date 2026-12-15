@@ -190,12 +190,15 @@ psql_in() { # <namespace> <sql>: one value
 
 # A pod in the namespace with these labels, under what restricted asks, running a
 # command of the application's image to its end. Prints its logs; returns its outcome.
-probe() { # <namespace> <name> <labels json> <command as json array> [extra spec json]
+probe() { # <namespace> <name> <labels json> <command as json array> [extra spec json] [extra container json]
 	local extra='{}'
+	local container_extra='{}'
 	[ "$#" -lt 5 ] || extra=$5
+	[ "$#" -lt 6 ] || container_extra=$6
 	kubectl -n "$1" delete pod "$2" --ignore-not-found >/dev/null
 	jq -n --arg ns "$1" --arg name "$2" --arg image "$image" \
-		--argjson labels "$3" --argjson command "$4" --argjson extra "$extra" '
+		--argjson labels "$3" --argjson command "$4" --argjson extra "$extra" \
+		--argjson container_extra "$container_extra" '
 		{apiVersion: "v1", kind: "Pod",
 		 metadata: {name: $name, namespace: $ns, labels: $labels},
 		 spec: ({restartPolicy: "Never", activeDeadlineSeconds: 120,
@@ -205,9 +208,9 @@ probe() { # <namespace> <name> <labels json> <command as json array> [extra spec
 		   initContainers: [{name: "settle", image: $image, command: ["sleep", "3"],
 		     securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false,
 		       capabilities: {drop: ["ALL"]}}}],
-		   containers: [{name: "probe", image: $image, command: $command,
+		   containers: [({name: "probe", image: $image, command: $command,
 		     securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false,
-		       capabilities: {drop: ["ALL"]}}}]} * $extra)}' |
+		       capabilities: {drop: ["ALL"]}}} * $container_extra)]} * $extra)}' |
 		kubectl create -f - >/dev/null || fail "probe $2 could not be created"
 	local tries=0 phase=""
 	while :; do
@@ -2011,6 +2014,118 @@ kubectl -n "$namespace" set env deployment/itgraph-bot ALERT_QUIET_FROM_HOUR- AL
 	YOUTUBE_ALERT_QUIET_FROM_HOUR- YOUTUBE_ALERT_QUIET_TO_HOUR- YOUTUBE_ALERT_DIGEST_HOUR- ALERT_POLL_SECONDS- >/dev/null
 telegram_control reset
 psql_in "$namespace" "DELETE FROM yt_raw_videos WHERE video_id LIKE 'e2e%'; DELETE FROM yt_channels WHERE channel_id LIKE 'UCfakeSeed%'" >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null
+
+# --- the topic radar ----------------------------------------------------------------
+
+say 'a listed subscriber starts, the radar passes one video and covers its twin, and one message reaches the subscriber with its button'
+# The subscriber list lives in the bot's Secret alone; the database keeps a hash.
+# The role is run again with it, as a deploy would, and the bot restarts holding it.
+# The radar's quiet hours are taken off for this block, as the topics' were above,
+# and put back at its end: nothing here waits on the clock.
+role main -e '{"itgraph_bot_subscribers": [100000001]}' >"$work/radar-role.log" 2>&1 || {
+	tail -40 "$work/radar-role.log" >&2
+	fail 'the role with a subscriber failed'
+}
+kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR=0 YOUTUBE_RADAR_QUIET_TO_HOUR=0 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back with a subscriber'
+telegram_control reset
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 9, date: $at,
+	chat: {id: 100000001, type: "private", first_name: "fake"},
+	from: {id: 100000001, is_bot: false, first_name: "fake"},
+	text: "/start", entities: [{type: "bot_command", offset: 0, length: 6}]}}')"
+started() { [ "$(sent_to 100000001 none)" = 1 ]; }
+until_true 90 'the subscriber was not answered' started
+[ "$(read_rows 'SELECT count(*) FROM bot_subscribers')" = 1 ] || fail 'the start was not recorded'
+ok 'a listed private chat is answered and recorded'
+# The start's answer is the chat's only message so far. Cleared, so that the
+# radar's is the one message the stand-in is asked for below.
+telegram_control reset
+
+# Two long English videos that alerted, with no summary: judged by their titles,
+# their subjects far apart. Two Russian channels of the suite's, of no family of
+# their own, each post the covered video's title exactly: two families, where one
+# alone would still pass. A Cyrillic text of each channel's own stands beside it,
+# since a channel is compared once half its texts are Cyrillic.
+psql_in "$namespace" "
+	INSERT INTO yt_channels (channel_id, status, kind, lang, discovered_via)
+	VALUES ('UCfakeSeedRadar000000000', 'seed', 'personal', 'en', 'manual');
+	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
+	SELECT video, jsonb_build_object('snippet', jsonb_build_object('channelId', 'UCfakeSeedRadar000000000',
+	         'title', title, 'description', '',
+	         'publishedAt', to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')),
+	         'contentDetails', jsonb_build_object('duration', 'PT12M30S')), now(), now(), 'count'
+	FROM (VALUES ('e2eRadarP01', 'Cooking sourdough bread at home'),
+	             ('e2eRadarC01', 'Quantum computing explained')) v(video, title);
+	INSERT INTO yt_raw_video_stats (video_id, observed_at, views)
+	SELECT video_id, date_trunc('second', now() - interval '2 hours'), 1000
+	FROM yt_raw_videos WHERE video_id LIKE 'e2eRadar%';
+	INSERT INTO yt_alerts (kind, video_id, scored_at, band, value, raised_at)
+	SELECT 'views_spike', video_id, observed_at, 1, 5.0, observed_at
+	FROM yt_raw_video_stats WHERE video_id LIKE 'e2eRadar%';
+	INSERT INTO yt_radar_candidates (video_id, alert_id)
+	SELECT v.video_id, (SELECT min(a.id) FROM yt_alerts a WHERE a.video_id = v.video_id)
+	FROM yt_raw_videos v WHERE v.video_id LIKE 'e2eRadar%';
+	INSERT INTO tg_channels (tg_id, username, status, kind, discovered_via) VALUES
+	 (9900000001, 'fake_e2e_radar1', 'seed', 'personal', 'manual'),
+	 (9900000002, 'fake_e2e_radar2', 'seed', 'personal', 'manual');
+	WITH posts AS (SELECT now() - interval '2 hours' AS at)
+	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
+	SELECT channel, number, jsonb_build_object('_', 'Message', 'id', number, 'message', body,
+	   'date', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
+	FROM posts, (VALUES (9900000001, 1, 'Русский пост о чём угодно'),
+	                     (9900000001, 2, 'Quantum computing explained'),
+	                     (9900000002, 1, 'Ещё один русский пост ни о чём'),
+	                     (9900000002, 2, 'Quantum computing explained')) v(channel, number, body)" >/dev/null
+
+# The radar CronJob exists only where a YouTube key is configured, and this
+# cluster has none: the pass runs in a pod of the suite's, reaching the
+# database alone, as the job would.
+probe "$namespace" e2e-radar '{"itgraph/database": "true"}' \
+	'["itgraph", "yt", "radar"]' '{"activeDeadlineSeconds": 300}' \
+	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
+	fail 'the radar pass failed'
+[ "$(read_rows "SELECT verdict::text FROM yt_radar_candidates WHERE video_id = 'e2eRadarP01'")" = passed ] ||
+	fail 'the uncovered video did not pass'
+[ "$(read_rows "SELECT verdict::text FROM yt_radar_candidates WHERE video_id = 'e2eRadarC01'")" = covered ] ||
+	fail 'the covered video did not come out covered'
+[ "$(read_rows "SELECT families FROM yt_radar_candidates WHERE video_id = 'e2eRadarC01'")" = 2 ] ||
+	fail 'the covered video was not covered by two families'
+[ "$(read_rows 'SELECT count(*) FROM yt_radar_deliveries')" = 1 ] || fail 'the covered twin got a copy, or the passed one did not get exactly one'
+
+radar_sent() { [ "$(sent_to 100000001 none)" = 1 ]; }
+until_true 120 'the radar alert did not reach the subscriber' radar_sent
+# One message to the chat in all, so the one with no thread is the only one,
+# and the radar's: its heading first.
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001")] | length')" = 1 ] ||
+	fail 'the subscriber was sent other than one message'
+telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001")][0].fields.text
+	| startswith("🔥")' >/dev/null || fail 'the radar message does not open with its heading'
+
+# A reading stored after the message: the button goes under it on a later pass,
+# by an edit alone. (The comments job needs a YouTube key, which this cluster
+# has none of, so the reading is seeded as one would leave it.)
+psql_in "$namespace" "
+	INSERT INTO yt_comment_reads (video_id, urgent_read_at, urgent_stored, urgent_total)
+	VALUES ('e2eRadarP01', now(), 1, 1);
+	INSERT INTO yt_raw_comment_threads (video_id, thread_id, position, read_at, payload)
+	VALUES ('e2eRadarP01', 'fakethread0001', 0, now(), '{}')" >/dev/null
+buttoned() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageReplyMarkup"
+		and .fields.chat_id == "100000001"
+		and ((.fields.reply_markup | fromjson | .inline_keyboard[0][0].callback_data) | startswith("yt:")))] | length == 1' >/dev/null
+}
+until_true 120 'the top-comments button was not put under the radar message' buttoned
+[ "$(read_rows 'SELECT count(*) FROM yt_radar_deliveries WHERE comments_button_at IS NOT NULL')" = 1 ] ||
+	fail 'the copy whose message got the button is not marked'
+ok "one direct message reaches the subscriber, opening with the heading and with no thread, the covered twin reaches nobody, and the button goes under it once its reading is stored"
+
+psql_in "$namespace" "
+	DELETE FROM tg_raw_messages WHERE channel_id IN (9900000001, 9900000002);
+	DELETE FROM tg_channels WHERE tg_id IN (9900000001, 9900000002);
+	DELETE FROM yt_raw_videos WHERE video_id LIKE 'e2eRadar%';
+	DELETE FROM bot_subscribers" >/dev/null
+kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR- YOUTUBE_RADAR_QUIET_TO_HOUR- >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null
 
 # --- taking over what the previous path made ---------------------------------------

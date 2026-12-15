@@ -35,6 +35,20 @@ itgraph_webhook_drop_pending: false
 itgraph_yt_alert_topic_en: 0
 itgraph_yt_alert_topic_ru: 0
 
+# The private chats the radar writes to, as chat ids: the bot's alone, and the
+# database keeps a hash of each. Empty is the radar off for the bot, and an
+# environment without subscribers is not a misconfiguration.
+itgraph_bot_subscribers: []
+
+# The topic radar's own numbers, read by its Job at each run. The thresholds
+# are moved after `itgraph yt radar --replay` says what another would cost.
+itgraph_yt_radar_window_days: 14
+itgraph_yt_radar_max_families: 1
+itgraph_yt_radar_threshold: 0.85
+itgraph_yt_radar_fallback_threshold: 0.86
+itgraph_yt_radar_max_age_hours: 48
+itgraph_yt_radar_replay_days: 30
+
 # The off-site store's settings, with itgraph_backup_offsite: b2.
 itgraph_b2_key_id: ""
 itgraph_b2_application_key: ""
@@ -155,3 +169,10 @@ itgraph_yt_channel_links_schedule: "20 3 * * *"
 # The summaries pass, the same: twenty past the subtitles', whose run is
 # over or still inside its own hour; no other job takes the minute.
 itgraph_yt_summaries_schedule: "27 * * * *"
+# The radar, every quarter hour at a minute no other job takes: five minutes
+# after a scoring pass, so its alerts are candidates already. It reaches the
+# database alone, the embedding model being in the image.
+itgraph_yt_radar_schedule: "11-59/15 * * * *"
+# Three minutes later, the comments of what it passed: after the radar's run,
+# with the YouTube key that job alone holds.
+itgraph_yt_radar_comments_schedule: "13-59/15 * * * *"

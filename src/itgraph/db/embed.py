@@ -94,6 +94,24 @@ _DUE_POSTS = text(
 """
 )
 
+# The same selection for a set of channels and a moment on: what the radar
+# embeds before it compares, so a post of the last hours counts.
+_DUE_POSTS_SINCE = text(
+    """
+    SELECT m.channel_id AS channel_id, m.msg_id AS msg_id,
+           m.payload ->> 'message' AS body
+      FROM tg_raw_messages m
+      LEFT JOIN tg_post_embeddings e
+             ON e.channel_id = m.channel_id AND e.msg_id = m.msg_id
+     WHERE m.channel_id IN :channels
+       AND (m.payload ->> 'date')::timestamptz >= :since
+       AND COALESCE(m.payload ->> 'message', '') <> ''
+       AND (e.channel_id IS NULL OR e.model_key != :model_key)
+     ORDER BY m.channel_id, m.msg_id
+     LIMIT :batch
+"""
+).bindparams(bindparam("channels", expanding=True))
+
 _DUE_VIDEOS = text(
     f"""
     SELECT v.video_id AS video_id, {_YT_TEXT} AS body,
@@ -516,6 +534,54 @@ async def run_embed(
                 )
 
 
+async def embed_recent_posts(
+    database: Database,
+    model: EmbeddingModel,
+    *,
+    channel_ids: Sequence[int],
+    since: datetime,
+    model_key: str = MODEL_KEY,
+    batch: int = BATCH,
+) -> int:
+    """Embed the missing or stale vectors of these channels' texts since a
+    moment, one committed batch at a time. Returns how many were written.
+
+    What the topic radar calls before it compares: the nightly job embeds
+    Telegram's texts once a day, so a post of the last hours may have none,
+    and a topic covered an hour ago would go unseen. The upsert is the
+    job's own, so the job then finds nothing due for these rows.
+    """
+    if not channel_ids:
+        return 0
+    written = 0
+    while True:
+        async with database.session() as session:
+            rows = await session.execute(
+                _DUE_POSTS_SINCE,
+                {
+                    "channels": list(channel_ids),
+                    "since": since,
+                    "model_key": model_key,
+                    "batch": batch,
+                },
+            )
+            due = [
+                DuePost(
+                    channel_id=row.channel_id, msg_id=row.msg_id, body=row.body
+                )
+                for row in rows
+            ]
+            if not due:
+                return written
+            await _upsert_posts(
+                session,
+                due,
+                model.embed_passages([row.body for row in due]),
+                model_key,
+            )
+        written += len(due)
+
+
 async def embed_video(
     database: Database,
     model: EmbeddingModel,
@@ -523,6 +589,7 @@ async def embed_video(
     video_id: str,
     model_key: str = MODEL_KEY,
     batch: int = BATCH,
+    chunks: bool = True,
 ) -> EmbedSummary:
     """One stored video's missing or stale vectors, and nothing else.
 
@@ -532,6 +599,11 @@ async def embed_video(
     summary and its searchable track are written in one transaction, as
     the loop writes one video's track whole.
 
+    ``chunks`` False leaves the track alone: the radar compares a video's
+    title and summary with posts, and a track's three hundred chunks are
+    neither read nor written. The nightly job still chunks it when it is
+    due.
+
     ``YtVideoLookupError`` is raised where the video is not stored,
     before the model is asked for anything.
     """
@@ -539,7 +611,8 @@ async def embed_video(
         if await session.get(YtRawVideo, video_id) is None:
             raise YtVideoLookupError(f"no video {video_id} is stored")
 
-    videos = summaries = tracks = chunks = 0
+    videos = summaries = tracks = 0
+    chunk_count = 0
     async with database.session() as session:
         row = (
             await session.execute(
@@ -581,30 +654,31 @@ async def embed_video(
             )
             summaries = 1
 
-        row = (
-            await session.execute(
-                _DUE_TRACK_ONE,
-                {"video_id": video_id, "model_key": model_key},
-            )
-        ).first()
-        if row is not None:
-            due_track = DueTrack(
-                video_id=row.video_id, lang=YtSubtitleLang(row.lang)
-            )
-            # The row as it is now: a track replaced since the selection
-            # is chunked as its new self, at its new time.
-            stored = await session.get(
-                YtRawSubtitle, (due_track.video_id, due_track.lang)
-            )
-            if stored is not None:
-                pieces = _embed_chunks(model, stored.lines, batch)
-                await _write_tracks(
-                    session,
-                    [(due_track, stored.fetched_at, pieces)],
-                    model_key,
+        if chunks:
+            row = (
+                await session.execute(
+                    _DUE_TRACK_ONE,
+                    {"video_id": video_id, "model_key": model_key},
                 )
-                tracks = 1
-                chunks = len(pieces)
+            ).first()
+            if row is not None:
+                due_track = DueTrack(
+                    video_id=row.video_id, lang=YtSubtitleLang(row.lang)
+                )
+                # The row as it is now: a track replaced since the selection
+                # is chunked as its new self, at its new time.
+                stored = await session.get(
+                    YtRawSubtitle, (due_track.video_id, due_track.lang)
+                )
+                if stored is not None:
+                    pieces = _embed_chunks(model, stored.lines, batch)
+                    await _write_tracks(
+                        session,
+                        [(due_track, stored.fetched_at, pieces)],
+                        model_key,
+                    )
+                    tracks = 1
+                    chunk_count = len(pieces)
 
         await session.commit()
 
@@ -613,5 +687,5 @@ async def embed_video(
         videos=videos,
         summaries=summaries,
         tracks=tracks,
-        chunks=chunks,
+        chunks=chunk_count,
     )

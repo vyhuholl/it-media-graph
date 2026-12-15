@@ -211,6 +211,15 @@ BATCH = 10
 type Queues = Sequence[tuple[Queue[Any, Any], Sequence[Destination]]]
 
 
+class Blocked(Exception):
+    """Telegram refused because the chat's owner blocked the bot.
+
+    Its own exception so the delivery loop can tell a block from any other
+    refusal without knowing aiogram: a block stops the subscription, and
+    anything else is an attempt.
+    """
+
+
 class Edit(enum.StrEnum):
     """What Telegram said of an edit of a message already sent: its
     keyboard, or its text."""
@@ -294,6 +303,10 @@ class BotStats:
     buttons: int = 0
     # Summaries written into the messages of alerts sent without them.
     summaries_in: int = 0
+    # Radar alerts sent to subscribers, and subscriptions stopped because
+    # one blocked the bot.
+    radar: int = 0
+    stopped: int = 0
     # Alerts whose top-comments button could not be put, or whose summary
     # could not be written in: the chat no longer holds their message.
     given_up: int = 0
@@ -320,6 +333,10 @@ class BotStats:
             line += f", {self.buttons} top-comments button(s)"
         if self.summaries_in:
             line += f", {self.summaries_in} summar(ies) written in"
+        if self.radar:
+            line += f", {self.radar} radar alert(s)"
+        if self.stopped:
+            line += f", {self.stopped} subscription(s) stopped"
         if self.given_up:
             line += f", {self.given_up} given up"
         if self.failed:
@@ -411,6 +428,11 @@ async def deliver_once(
             await _close_family_cards(database, destination, sender, stats)
         async with database.session() as session:
             await queue.settle(session, at=datetime.now(UTC))
+    # The radar's own copies, once a pass: they are not a queue of the topics
+    # and keep no digest or cap.
+    from itgraph.bot.radar import deliver_radar
+
+    await deliver_radar(database, sender, stats, now=moment)
 
 
 async def _deliver_due(

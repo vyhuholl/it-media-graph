@@ -108,6 +108,19 @@
       itgraph_yt_alert_topic_ru go together: the one chat and its three topics, all four.
     quiet: true
 
+# A subscriber's id is a private chat's, positive, and listed once: a group's
+# id would be a message thread answered with no thread, and a repeated id
+# makes one hash of two entries. The failure names the input, never a value.
+- name: Assert the subscriber ids are private chats, each once
+  ansible.builtin.assert:
+    that:
+      - itgraph_bot_subscribers | select('le', 0) | list | length == 0
+      - (itgraph_bot_subscribers | unique | list | length) == (itgraph_bot_subscribers | length)
+    fail_msg: >-
+      itgraph_bot_subscribers must be positive whole numbers, each once: a private
+      chat's id is positive, and a group's is not.
+    quiet: true
+
 # The bot's public route and the token Telegram names its updates by: one without
 # the other is a mistake in an inventory. A route with no token would take
 # updates from anyone, and a token with no route leaves the bot polling for

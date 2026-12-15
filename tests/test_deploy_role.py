@@ -308,6 +308,11 @@ SCHEDULES = {
     # the same hour, and the deadline is the run's forty minutes and fifteen
     # more for the video in hand.
     "itgraph-yt-summaries": ("27 * * * *", 1800, 3300),
+    # The radar, every quarter hour five minutes after a scoring pass; half
+    # an hour for a run that reads the model and a batch of vectors.
+    "itgraph-yt-radar": ("11-59/15 * * * *", 600, 1800),
+    # Three minutes later, the comments of what passed: one request each.
+    "itgraph-yt-radar-comments": ("13-59/15 * * * *", 600, 600),
 }
 
 
@@ -458,6 +463,10 @@ SECRET_KEYS = {
         ("CronJob", "itgraph-yt-channel-links", {"PROXY_PASSWORD"}),
         # The summaries pass holds its provider's key.
         ("CronJob", "itgraph-yt-summaries", {"YOUTUBE_SUMMARIES_API_KEY"}),
+        # The radar reaches the database alone; its comments job holds the
+        # YouTube key.
+        ("CronJob", "itgraph-yt-radar", set()),
+        ("CronJob", "itgraph-yt-radar-comments", {"YOUTUBE_API_KEY"}),
         (
             "Deployment",
             "itgraph-watch",
@@ -803,6 +812,10 @@ REACH = {
     # The summaries pass: its provider over the internet, from the host's
     # own address and through neither proxy.
     "itgraph-yt-summaries": {"itgraph/database", "itgraph/internet"},
+    # The radar reads the database and the model in the image alone; the
+    # comments job also reaches YouTube.
+    "itgraph-yt-radar": {"itgraph/database"},
+    "itgraph-yt-radar-comments": {"itgraph/database", "itgraph/internet"},
     "itgraph-proxy": {"itgraph/internet"},
     "itgraph-proxy-youtube": {"itgraph/internet"},
     "itgraph-postgres": set(),
@@ -1992,3 +2005,70 @@ def test_without_a_route_none_of_it_is_rendered(
                 for rule in policy["spec"].get("ingress", [])
             )
         ]
+
+
+def test_the_radar_settings_reach_the_pods_and_restart_nothing(
+    rendered: dict[str, dict[str, Objects]], tmp_path: Path
+) -> None:
+    def config(streams: dict[str, Objects]) -> dict[str, str]:
+        return named(everything(streams), "ConfigMap", "itgraph-config")[
+            "data"
+        ]
+
+    def template(streams: dict[str, Objects], name: str) -> Any:
+        return named(everything(streams), "Deployment", name)["spec"][
+            "template"
+        ]
+
+    assert (
+        config(rendered["a"])["YOUTUBE_RADAR_WINDOW_DAYS"],
+        config(rendered["a"])["YOUTUBE_RADAR_MAX_FAMILIES"],
+        config(rendered["a"])["YOUTUBE_RADAR_THRESHOLD"],
+        config(rendered["a"])["YOUTUBE_RADAR_FALLBACK_THRESHOLD"],
+        config(rendered["a"])["YOUTUBE_RADAR_MAX_AGE_HOURS"],
+    ) == ("14", "1", "0.85", "0.86", "48")
+    # No subscriber listed: the bot holds an empty list.
+    assert (
+        named(everything(rendered["a"]), "Secret", "itgraph-bot")[
+            "stringData"
+        ]["BOT_SUBSCRIBER_IDS"]
+        == "[]"
+    )
+    # And a test environment, which lists none, keeps the empty default.
+    assert (
+        named(everything(rendered["b"]), "Secret", "itgraph-bot")[
+            "stringData"
+        ]["BOT_SUBSCRIBER_IDS"]
+        == "[]"
+    )
+
+    # The judging settings are read by the radar's Job at each run: moving
+    # them restarts nothing.
+    moved = render_set(
+        "a",
+        tmp_path / "radar-moved",
+        extra={
+            "itgraph_yt_radar_window_days": 7,
+            "itgraph_yt_radar_max_families": 2,
+            "itgraph_yt_radar_threshold": 0.9,
+            "itgraph_yt_radar_fallback_threshold": 0.91,
+            "itgraph_yt_radar_max_age_hours": 12,
+            "itgraph_yt_radar_replay_days": 10,
+        },
+    )
+    assert config(moved)["YOUTUBE_RADAR_THRESHOLD"] == "0.9"
+    for name in ("itgraph-watch", "itgraph-bot", "itgraph-metrics"):
+        assert template(moved, name) == template(rendered["a"], name), name
+
+    # The subscriber list is in the bot's Secret: a changed one restarts the
+    # bot and nothing else.
+    listed = render_set(
+        "a",
+        tmp_path / "radar-listed",
+        extra={"itgraph_bot_subscribers": [100000001]},
+    )
+    assert template(listed, "itgraph-bot") != template(
+        rendered["a"], "itgraph-bot"
+    )
+    for name in ("itgraph-watch", "itgraph-metrics"):
+        assert template(listed, name) == template(rendered["a"], name), name

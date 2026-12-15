@@ -581,12 +581,13 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         destination: Destination,
         *,
         now: datetime,
+        heading: str | None = None,
     ) -> str | None:
         """The video's evidence, its stored summary and the chapters its
         description lists, read in one session: the message describes a
         single moment, the summary of the video included — where one is
         stored when it is rendered, and the list as the description
-        holds it then."""
+        holds it then. ``heading`` opens it, as a radar alert's does."""
         async with database.session() as session:
             evidence = await yt.yt_alert_evidence(session, alert)
             folded = await yt.folded_videos(session, head=alert)
@@ -610,6 +611,7 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
             expected=alert.expected,
             folded=folded,
             chapters=evidence.chapters,
+            heading=heading,
         )
 
     async def summary_entries(

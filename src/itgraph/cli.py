@@ -3924,6 +3924,182 @@ def yt_score(
     _run(run())
 
 
+@yt_app.command("radar")
+def yt_radar(
+    replay: Annotated[
+        bool,
+        typer.Option(
+            "--replay",
+            help="Judge the period's alerts as they would be. Writes nothing.",
+        ),
+    ] = False,
+    since: Annotated[
+        float | None,
+        typer.Option(
+            "--since",
+            help="With --replay, the days to judge instead of the default.",
+        ),
+    ] = None,
+    thresholds: Annotated[
+        list[float] | None,
+        typer.Option(
+            "--threshold",
+            help=(
+                "Close from this cosine instead of the configured one. With "
+                "--replay, give it several times to compare them."
+            ),
+        ),
+    ] = None,
+    fallback_threshold: Annotated[
+        float | None,
+        typer.Option(
+            "--fallback-threshold",
+            help="With --replay, the threshold for a title judged alone.",
+        ),
+    ] = None,
+    max_families: Annotated[
+        int | None,
+        typer.Option(
+            "--max-families",
+            min=0,
+            help="With --replay, how many families may still pass.",
+        ),
+    ] = None,
+    window_days: Annotated[
+        int | None,
+        typer.Option(
+            "--window-days",
+            min=1,
+            help="With --replay, how many days of posts to compare with.",
+        ),
+    ] = None,
+    listing: Annotated[
+        bool,
+        typer.Option(
+            "--list", help="With --replay, every candidate and what it met."
+        ),
+    ] = False,
+    now: NowOption = None,
+) -> None:
+    """Judge the radar's candidates and send what passed to subscribers.
+
+    Each long English video that alerted is judged once, against the
+    Russian Telegram of the last days: by the blend of its summary and
+    title where a summary is stored, by its title with description alone
+    otherwise. A video passes while few independent families covered the
+    topic; a passed one is copied to every started subscriber, and the bot
+    sends the copies.
+
+    `--replay` judges the period's alerts as they would have been, with the
+    window ending at each alert, writing nothing. It reports each
+    threshold's counts, and `--list` prints what each candidate matched.
+    """
+    from itgraph.config import settings
+    from itgraph.db.session import Database
+    from itgraph.embed.model import EmbeddingModel
+    from itgraph.yt.radar import replay_radar, run_radar
+
+    if (
+        since is not None
+        or fallback_threshold is not None
+        or max_families is not None
+        or window_days is not None
+        or listing
+    ) and not replay:
+        raise typer.BadParameter(
+            "--since, --fallback-threshold, --max-families, --window-days "
+            "and --list need --replay"
+        )
+    if thresholds and len(thresholds) > 1 and not replay:
+        raise typer.BadParameter("several --threshold need --replay")
+    moment = _moment(now) or datetime.now(UTC)
+
+    async def run() -> None:
+        database = Database()
+        try:
+            model = EmbeddingModel.load(settings.embed_model_dir)
+            if not replay:
+                summary = await run_radar(
+                    database,
+                    model,
+                    now=moment,
+                    window_days=settings.youtube_radar_window_days,
+                    max_families=settings.youtube_radar_max_families,
+                    threshold=(
+                        thresholds[0]
+                        if thresholds
+                        else settings.youtube_radar_threshold
+                    ),
+                    fallback_threshold=(
+                        settings.youtube_radar_fallback_threshold
+                    ),
+                    max_age=timedelta(
+                        hours=settings.youtube_radar_max_age_hours
+                    ),
+                )
+                typer.echo(summary.line())
+                return
+            found = await replay_radar(
+                database,
+                model,
+                now=moment,
+                days=(
+                    since
+                    if since is not None
+                    else settings.youtube_radar_replay_days
+                ),
+                thresholds=thresholds or [settings.youtube_radar_threshold],
+                fallback_threshold=(
+                    fallback_threshold
+                    if fallback_threshold is not None
+                    else settings.youtube_radar_fallback_threshold
+                ),
+                max_families=(
+                    max_families
+                    if max_families is not None
+                    else settings.youtube_radar_max_families
+                ),
+                window_days=(
+                    window_days
+                    if window_days is not None
+                    else settings.youtube_radar_window_days
+                ),
+                short_max_seconds=settings.youtube_scoring_short_max_seconds,
+            )
+        finally:
+            await database.dispose()
+        for line in found.lines():
+            typer.echo(line)
+        if listing:
+            for line in found.listing():
+                typer.echo(line)
+
+    _run(run())
+
+
+@yt_app.command("radar-comments")
+def yt_radar_comments() -> None:
+    """Read the top comments of every video the radar passed.
+
+    One request a video, booked as `yt comments --fetch` books it, for the
+    passed videos whose comments have no stored reading yet. A video read
+    before for any reason is left alone; an error ends the run, and the
+    next reads what this one did not.
+    """
+    from itgraph.db.session import Database
+    from itgraph.yt.radar import run_radar_comments
+
+    async def run() -> None:
+        database = Database()
+        try:
+            summary = await run_radar_comments(database)
+        finally:
+            await database.dispose()
+        typer.echo(summary.line())
+
+    _run_yt(run())
+
+
 @yt_app.command("weekly")
 def yt_weekly(
     week: Annotated[

@@ -50,12 +50,19 @@ UPDATE affiliation_offers SET review_yt_delivered_at = now() WHERE review_yt_cha
 -- here: its marker closes, and no recap of that day goes out of the copy.
 UPDATE bot_daily_summaries SET sent_at = now() WHERE sent_at IS NULL;
 
+-- A radar alert of the dump is not sent from here, and a start given in
+-- production is not a start in the copy: every waiting copy closes unsent,
+-- and no subscriber remains. The copy's bot holds its own list.
+UPDATE yt_radar_deliveries SET delivered_at = now(), outcome = 'closed' WHERE delivered_at IS NULL;
+DELETE FROM bot_subscribers WHERE true;
+
 -- An id names a message of the chat it was sent to, and this copy's bot speaks
 -- to another chat: cleared, so no alert of the dump is answered here with the
 -- top comments of its post or video, and no family card of the dump — one that
 -- lost its question is redrawn by its id — is edited here.
 UPDATE tg_alerts SET message_id = NULL WHERE message_id IS NOT NULL;
 UPDATE yt_alerts SET message_id = NULL WHERE message_id IS NOT NULL;
+UPDATE yt_radar_deliveries SET message_id = NULL WHERE message_id IS NOT NULL;
 UPDATE tg_affiliation_offers SET message_id = NULL WHERE message_id IS NOT NULL;
 UPDATE tg_affiliation_offers SET review_message_id = NULL WHERE review_message_id IS NOT NULL;
 UPDATE yt_affiliation_offers SET message_id = NULL WHERE message_id IS NOT NULL;
