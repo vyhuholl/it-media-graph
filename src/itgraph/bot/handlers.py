@@ -397,7 +397,9 @@ def build_dispatcher(
                 subscriber=subscriber_key(message.chat.id),
                 at=datetime.now(UTC),
             )
-        await message.answer("Готово. Радар будет писать сюда.")
+        await message.answer(
+            "Готово. Здесь будут появляться горячие темы, ещё не освещённые в RU IT-Telegram."
+        )
 
     @dispatcher.message(Command("status"))
     async def status(message: Message) -> None:
