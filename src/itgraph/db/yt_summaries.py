@@ -150,8 +150,17 @@ def summary_stored(video_id: Any) -> Any:
     The summaries pass's own rule, written once here so that a caller
     deciding whether a video is summarized reads it rather than spelling
     it again.
+
+    The track's select is correlated by hand: it sits two levels down, under
+    the EXISTS, and a select is correlated only against the one directly
+    enclosing it. Left to that, the outer table joined the track's FROM, and
+    the EXISTS asked whether any row of it had a summary.
     """
-    track = _searchable(YtRawSubtitle.video_id == video_id).subquery("track")
+    track = (
+        _searchable(YtRawSubtitle.video_id == video_id)
+        .correlate_except(YtRawSubtitle)
+        .subquery("track")
+    )
     return exists(select(1).where(_about(YtVideoSummary, track)))
 
 

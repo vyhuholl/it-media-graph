@@ -488,6 +488,22 @@ async def test_a_queued_young_candidate_waits(database: Database) -> None:
     assert await ready(database) == []
 
 
+async def test_a_queued_young_candidate_waits_while_another_is_summarized(
+    database: Database,
+) -> None:
+    await one_yt_channel(database)
+    await candidate(
+        database,
+        number=102,
+        raised_at=NOW - timedelta(days=3),
+        summary=True,
+        verdict="passed",
+    )
+    await candidate(database, number=101, queued_at=NOW - timedelta(hours=2))
+
+    assert await ready(database) == []
+
+
 async def test_a_queued_candidate_past_the_age_is_ready(
     database: Database,
 ) -> None:
