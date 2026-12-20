@@ -120,6 +120,13 @@ __itgraph_psql: >-
      'psql', '-X', '-U', itgraph_db_user, '-d', itgraph_db_name, '-v', 'ON_ERROR_STOP=1'] }}
 __itgraph_psql_query: "{{ __itgraph_psql + ['-tA', '-c'] }}"
 
+# An answer to reading the database's state, as its fields: psql's unaligned line,
+# split on `|`. The catalogue's says which channels table is here, whether the
+# schema's version is kept, and how many columns reference a type that is gone;
+# what the tables hold says how many channels, then the version.
+__itgraph_catalogue_fields: "{{ __itgraph_catalogue.stdout | trim | split('|') }}"
+__itgraph_held_fields: "{{ __itgraph_held.stdout | trim | split('|') }}"
+
 # A script in the database's pod, given on the command line, with what the task
 # redirects on its stdin. Takes a local connection: no secret passes through here.
 __itgraph_in_database: >-
@@ -138,6 +145,15 @@ __itgraph_deployments: >-
   {{ ['itgraph-watch', 'itgraph-bot', 'itgraph-metrics']
      + (__itgraph_proxies_rendered | map(attribute='name') | list) }}
 __itgraph_revision_key: deployment.kubernetes.io/revision
+
+# Every pod of the long-running workloads in one call: each is labelled with its
+# workload's name, and a set-based selector asks for them all at once
+# (tasks/settle.yml).
+__itgraph_long_running_pods: "app in ({{ __itgraph_long_running | join(',') }})"
+
+# The label every pod the role runs once carries (templates/pod.yaml.j2): what
+# tasks/leftovers.yml reads the pods a killed run left by.
+__itgraph_one_shot_label: itgraph/one-shot=true
 
 __itgraph_database_host: itgraph-postgres
 __itgraph_tg_proxy_host: itgraph-proxy
@@ -841,50 +857,52 @@ __itgraph_cronjobs: >-
         if __itgraph_has_yt | bool and itgraph_yt_backfill_enabled | bool else []) }}
 
 # What the path this role replaced left, and any object that has since left the
-# templates: deleted by name, never by pruning, since pruning is one label mistake
-# away from deleting a volume claim.
+# templates: each as a call names it, `resource/name`. Read in one call over them
+# all and deleted by name, never by pruning, since pruning is one label mistake
+# away from deleting a volume claim (tasks/deploy.yml).
 __itgraph_retired:
-  - [deployment, itgraph-console]
+  - deployment/itgraph-console
   # Named `itgraph-tg-*` since the commands they run are `itgraph tg …`. Left
   # standing, each would go on launching the previous release's image with the
   # previous arguments, beside its renamed self.
-  - [cronjob, itgraph-baselines]
-  - [cronjob, itgraph-weekly]
-  - [cronjob, itgraph-offer]
-  - [cronjob, itgraph-alerts]
-  - [cronjob, itgraph-score]
-  - [secret, itgraph-env]
-  - [networkpolicy, deny-all-ingress]
+  - cronjob/itgraph-baselines
+  - cronjob/itgraph-weekly
+  - cronjob/itgraph-offer
+  - cronjob/itgraph-alerts
+  - cronjob/itgraph-score
+  - secret/itgraph-env
+  - networkpolicy/deny-all-ingress
 # Without a key, the subtitles' proxy goes with the two readers that use it:
 # its Deployment, its Service and the two Secrets that hold its configuration
 # and its password. Without a summaries key, that pass goes too: its job, and
 # the Secret that holds the key and the provider's settings.
 __itgraph_retired_yt: >-
-  {{ ([['cronjob', 'itgraph-yt-watch'], ['cronjob', 'itgraph-yt-refresh'],
-       ['secret', 'itgraph-youtube'],
-       ['cronjob', 'itgraph-yt-subtitles'], ['cronjob', 'itgraph-yt-channel-links'],
-       ['cronjob', 'itgraph-yt-radar'], ['cronjob', 'itgraph-yt-radar-comments'],
-       ['deployment', 'itgraph-proxy-youtube'],
-       ['service', 'itgraph-proxy-youtube'], ['secret', 'itgraph-proxy-youtube'],
-       ['secret', 'itgraph-youtube-exit']]
+  {{ (['cronjob/itgraph-yt-watch', 'cronjob/itgraph-yt-refresh',
+       'secret/itgraph-youtube',
+       'cronjob/itgraph-yt-subtitles', 'cronjob/itgraph-yt-channel-links',
+       'cronjob/itgraph-yt-radar', 'cronjob/itgraph-yt-radar-comments',
+       'deployment/itgraph-proxy-youtube',
+       'service/itgraph-proxy-youtube', 'secret/itgraph-proxy-youtube',
+       'secret/itgraph-youtube-exit']
       if not (__itgraph_has_yt | bool) else [])
-     + ([['cronjob', 'itgraph-yt-backfill']]
+     + (['cronjob/itgraph-yt-backfill']
         if not (__itgraph_has_yt | bool and itgraph_yt_backfill_enabled | bool) else [])
-     + ([['secret', 'itgraph-offsite']] if not (__itgraph_has_offsite | bool) else [])
-     + ([['cronjob', 'itgraph-yt-summaries'], ['secret', 'itgraph-yt-summaries']]
+     + (['secret/itgraph-offsite'] if not (__itgraph_has_offsite | bool) else [])
+     + (['cronjob/itgraph-yt-summaries', 'secret/itgraph-yt-summaries']
         if not (__itgraph_has_summaries | bool) else []) }}
 # The bot's route, where the inputs no longer give one: its Ingress and the
-# policies that admitted what brings it in, of kinds every cluster has. What it
-# rendered of other kinds is `__itgraph_route_crd` below, retired only where the
-# cluster says it has the kind.
+# policies that admitted what brings it in, of kinds every cluster has; and what
+# it rendered of other kinds, each named as the API gives its resource. A call
+# naming a kind the server lacks fails whole — a read with `--ignore-not-found`
+# as much as a delete — so those are asked for only where the cluster says it has
+# the kind. With the certificate goes the Secret it made, which cert-manager
+# leaves behind unless it runs with `--enable-certificate-owner-ref`.
 __itgraph_retired_webhook: >-
-  {{ [['ingress', 'itgraph-bot'], ['networkpolicy', 'itgraph-bot-ingress'],
-       ['networkpolicy', 'itgraph-acme-solver']]
-      if not (__itgraph_has_webhook | bool) else [] }}
-# What a route renders of kinds not every cluster has, each by the name the API
-# gives its kind (`kubectl api-resources -o name`): a delete naming a kind the
-# server lacks fails. With the certificate goes the Secret it made, which
-# cert-manager leaves behind unless it runs with `--enable-certificate-owner-ref`.
+  {{ (['ingress/itgraph-bot', 'networkpolicy/itgraph-bot-ingress',
+       'networkpolicy/itgraph-acme-solver']
+      if not (__itgraph_has_webhook | bool) else []) }}
 __itgraph_route_crd:
-  - {resource: middlewares.traefik.io, of: [[middleware, strip-prefix]]}
-  - {resource: certificates.cert-manager.io, of: [[certificate, itgraph-bot-tls], [secret, itgraph-bot-tls]]}
+  - resource: middlewares.traefik.io
+    of: [middlewares.traefik.io/strip-prefix]
+  - resource: certificates.cert-manager.io
+    of: [certificates.cert-manager.io/itgraph-bot-tls, secret/itgraph-bot-tls]

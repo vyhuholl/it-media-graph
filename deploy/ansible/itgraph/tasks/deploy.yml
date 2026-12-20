@@ -4,6 +4,10 @@
 - name: Take the namespace's lock
   ansible.builtin.import_tasks: lock.yml
 
+# With the lock, what the run that held it before was killed in the middle of.
+- name: Clear what a killed run left
+  ansible.builtin.import_tasks: leftovers.yml
+
 # Right after the lock: what a run that did not finish left suspended is this
 # run's to put back now, whether or not it stops writers itself.
 - name: Read the schedules
@@ -237,12 +241,6 @@
       vars:
         __itgraph_workload: deployment/itgraph-watch
 
-    - name: Clear the marks of a run's stopping them
-      ansible.builtin.command:
-        argv: "{{ __itgraph_in_namespace + ['annotate', 'deployment', item, 'itgraph/stopped-by-run-'] }}"
-      loop: [itgraph-watch, itgraph-bot]
-      changed_when: false
-
     - name: Note that the workloads are up
       ansible.builtin.set_fact:
         __itgraph_workloads_up: true
@@ -254,26 +252,39 @@
         __itgraph_stream: "{{ __itgraph_streams.cronjobs }}"
 
     # Which kinds the cluster has, for what a route left of kinds not every cluster
-    # does: a delete naming a kind the server lacks fails.
+    # does: a call naming a kind the server lacks fails whole — the read below,
+    # with `--ignore-not-found`, as much as a delete. Asked only where the inputs
+    # give no route, since only then is any of it to go.
     - name: Read which kinds the cluster has
       ansible.builtin.command:
         argv: "{{ itgraph_kubectl + ['api-resources', '-o', 'name'] }}"
       register: __itgraph_kinds
       changed_when: false
+      when: not (__itgraph_has_webhook | bool)
 
-    - name: Keep what of the route this cluster can delete
-      ansible.builtin.set_fact:
-        __itgraph_retired_route: >-
-          {{ __itgraph_route_crd | selectattr('resource', 'in', __itgraph_kinds.stdout_lines)
-             | map(attribute='of') | flatten(levels=1) | list
-             if not (__itgraph_has_webhook | bool) else [] }}
+    # What the path this role replaced left, what has since left the templates, and
+    # a route the inputs no longer give: every name in one call, and only what
+    # stands is deleted — by name, one by one, never a claim. A namespace as
+    # declared costs the one call.
+    - name: Read what has left the templates, and still stands
+      ansible.builtin.command:
+        argv: >-
+          {{ __itgraph_in_namespace + ['get'] + __itgraph_gone
+             + ['-o', 'name', '--ignore-not-found'] }}
+      vars:
+        __itgraph_gone: >-
+          {{ __itgraph_retired + __itgraph_retired_yt + __itgraph_retired_webhook
+             + (__itgraph_route_crd
+                | selectattr('resource', 'in', __itgraph_kinds.stdout_lines | default([], true))
+                | map(attribute='of') | flatten | list
+                if not (__itgraph_has_webhook | bool) else []) }}
+      register: __itgraph_still_there
+      changed_when: false
 
-    # By name, one by one, never a claim.
     - name: Delete what has left the templates
       ansible.builtin.command:
-        argv: "{{ __itgraph_in_namespace + ['delete', item[0], item[1], '--ignore-not-found'] }}"
-      loop: >-
-        {{ __itgraph_retired + __itgraph_retired_yt + __itgraph_retired_webhook + __itgraph_retired_route }}
+        argv: "{{ __itgraph_in_namespace + ['delete', item, '--ignore-not-found'] }}"
+      loop: "{{ __itgraph_still_there.stdout_lines }}"
       register: __itgraph_deleted
       changed_when: "'deleted' in __itgraph_deleted.stdout"
 
@@ -294,10 +305,26 @@
           {%-   endif -%}
           {%- endfor -%}
           {{ out }}
+        # A mark says a run stopped the workload, and this one has started it again.
+        __itgraph_marked: >-
+          {%- set out = [] -%}
+          {%- for found in (__itgraph_deployed_now.stdout | default('{"items": []}', true) | from_json)['items'] -%}
+          {%-   if 'itgraph/stopped-by-run' in (found.metadata.annotations | default({}, true)) -%}
+          {%-     set _ = out.append(found.metadata.name) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out }}
         __itgraph_long_running: >-
           {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics']
              + (__itgraph_proxies_rendered | map(attribute='name') | list)
              + (['itgraph-watch'] if itgraph_tg_collection | bool else []) }}
+
+    # Only where one stands: read above, among the workloads as they now are.
+    - name: Clear the marks of a run's stopping them
+      ansible.builtin.command:
+        argv: "{{ __itgraph_in_namespace + ['annotate', 'deployment', item, 'itgraph/stopped-by-run-'] }}"
+      loop: "{{ __itgraph_marked }}"
+      changed_when: false
 
     # A proxy restarts exactly when this run gave it a new template, and each
     # of the two on its own.
@@ -312,13 +339,8 @@
       ansible.builtin.import_tasks: settle.yml
 
     - name: Check the collector's route and polls
+      ansible.builtin.include_tasks: collector_checks.yml
       when: itgraph_tg_collection | bool
-      block:
-        - name: Check its route
-          ansible.builtin.include_tasks: route.yml
-
-        - name: Check its polls
-          ansible.builtin.include_tasks: polls.yml
 
     - name: Try the collector's spec where this environment does not collect
       ansible.builtin.include_tasks: collector_spec.yml

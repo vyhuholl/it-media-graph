@@ -1,0 +1,76 @@
+---
+# What a database that is there holds: asked of a pod of the deployed image's
+# database before anything changes, each answer failing on an error or on a form
+# it does not know rather than read as empty — zero channels must never be a
+# conclusion from a probe that could not see them. Only a missing table counts
+# as empty. Included by database_state.yml where the database is.
+#
+# Two calls. What the catalogue knows is one answer; what only the tables hold is
+# asked in one, of the tables the first answer says are there: one nobody made is
+# a query away from an error being read as zero.
+
+# The channels are `tg_channels` since the revision that prefixed Telegram's
+# tables, and `channels` before it: on the first deploy of that revision, and
+# in any database still at an older one — a restore stopped before its
+# migration. Knowing only the new name, this read would name no table there,
+# count nothing, and the check below would pass without looking.
+#
+# An interrupted restore leaves columns pointing at types that no longer exist,
+# and every query touching one fails with a message naming nothing useful.
+- name: Read which tables are here, and whether the database is whole
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_psql_query + [__itgraph_catalogue_query] }}
+  vars:
+    __itgraph_catalogue_query: >-
+      SELECT coalesce(to_regclass('public.tg_channels')::text, to_regclass('public.channels')::text, '-'),
+      to_regclass('public.alembic_version') IS NOT NULL,
+      (SELECT count(*) FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
+       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+       WHERE a.attnum > 0 AND NOT a.attisdropped
+       AND NOT EXISTS (SELECT 1 FROM pg_type t WHERE t.oid = a.atttypid))
+  register: __itgraph_catalogue
+  changed_when: false
+  failed_when: >-
+    __itgraph_catalogue.rc != 0
+    or __itgraph_catalogue_fields | length != 3
+    or __itgraph_catalogue_fields[0] not in ['tg_channels', 'channels', '-']
+    or __itgraph_catalogue_fields[1] not in ['t', 'f']
+    or __itgraph_catalogue_fields[2] is not match('^[0-9]+$')
+
+# The version as one line whatever the table holds, and nothing where it holds
+# nothing: the schema is then one to create, as where the table is not there.
+- name: Count the channels, and read the schema's version
+  ansible.builtin.command:
+    argv: "{{ __itgraph_psql_query + ['SELECT ' ~ (__itgraph_held_queries | join(', '))] }}"
+  vars:
+    __itgraph_held_queries: >-
+      {{ ([] if __itgraph_catalogue_fields[0] == '-'
+          else ['(SELECT count(*) FROM ' ~ __itgraph_catalogue_fields[0] ~ ')'])
+         + ([] if __itgraph_catalogue_fields[1] == 'f'
+             else ["(SELECT coalesce(string_agg(version_num, ','), '') FROM alembic_version)"]) }}
+    __itgraph_held_expected: >-
+      {{ (__itgraph_catalogue_fields[0] != '-') | int + (__itgraph_catalogue_fields[1] == 't') | int }}
+  when: __itgraph_catalogue_fields[0] != '-' or __itgraph_catalogue_fields[1] == 't'
+  register: __itgraph_held
+  changed_when: false
+  failed_when: >-
+    __itgraph_held.rc != 0
+    or __itgraph_held_fields | length != __itgraph_held_expected
+    or (__itgraph_catalogue_fields[0] != '-' and __itgraph_held_fields[0] is not match('^[0-9]+$'))
+
+- name: Keep how many channels are here
+  ansible.builtin.set_fact:
+    __itgraph_tg_channel_count: >-
+      {{ 0 if __itgraph_catalogue_fields[0] == '-' else __itgraph_held_fields[0] | int }}
+
+- name: Assert the database is whole
+  ansible.builtin.assert:
+    that: __itgraph_tg_channel_count | int == 0 or __itgraph_catalogue_fields[2] | int == 0
+    fail_msg: >-
+      {{ __itgraph_catalogue_fields[2] }} column(s) reference a type that no longer exists, in a
+      database holding {{ __itgraph_tg_channel_count }} channels: the sign of a restore that did not
+      finish. Nothing has been migrated or restarted. Restore from this host's own backups by hand:
+      deploy/runbook.md.
+    quiet: true

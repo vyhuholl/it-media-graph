@@ -1,0 +1,53 @@
+---
+# The address the internet sees from a pod with no proxy in front of it, and what
+# the readings through each proxy are to it (tasks/exit_check.yml): a proxy that
+# answers with the host's own address sends its traffic out directly, the one state
+# the collector's route line cannot catch. Included where this environment collects.
+
+- name: Read the address direct
+  ansible.builtin.include_tasks: one_shot.yml
+  vars:
+    __itgraph_shot:
+      name: itgraph-check-direct
+      labels: "{{ __itgraph_may_reach_internet }}"
+      deadline: 120
+      containers:
+        - name: itgraph
+          image: "{{ itgraph_image }}"
+          command: [curl, -fsS, --max-time, "20", "https://api.ipify.org"]
+          resources: "{{ __itgraph_job_resources }}"
+
+- name: Keep the direct reading
+  ansible.builtin.set_fact:
+    __itgraph_direct_address: "{{ __itgraph_shot_result }}"
+  no_log: true
+
+# Not a loop: a looped task prints each item, and an item holds the address its
+# pod read. One assertion over them all, and a message that names no address.
+- name: Assert each exit is the VPN's
+  ansible.builtin.assert:
+    that:
+      - __itgraph_direct_address.phase == 'Succeeded'
+      - __itgraph_direct_address.logs | trim | length > 0
+      - __itgraph_proxied | rejectattr('phase', 'eq', 'Succeeded') | list | length == 0
+      - __itgraph_proxied | map(attribute='logs') | map('trim') | reject('eq', '') | list | length == __itgraph_proxied | length
+      - __itgraph_proxied | selectattr('logs', 'eq', __itgraph_direct_address.logs) | list | length == 0
+    fail_msg: >-
+      {%- set direct = __itgraph_direct_address -%}
+      {%- set unanswered = __itgraph_proxied | rejectattr('phase', 'eq', 'Succeeded') | list -%}
+      {%- set silent = __itgraph_proxied | map(attribute='logs') | map('trim') | select('eq', '') | list -%}
+      {%- set own = [] -%}
+      {%- for item in __itgraph_proxied -%}
+      {%-   if item.logs | trim == direct.logs | trim -%}
+      {%-     set _ = own.append(item) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- if direct.phase != 'Succeeded' or direct.logs | trim == '' or unanswered or silent -%}
+      The readings must both answer: direct {{ direct.phase }}, through
+      {% for item in __itgraph_proxied %}{{ item.exit }} {{ item.phase }}{{ ', ' if not loop.last }}{% endfor %}.
+      {%- else -%}
+      The address seen through {{ own | map(attribute='exit') | join(' and ') }} is the host's
+      own: it accepts connections and sends them out directly, the one state the collector's
+      route line cannot catch. Check {{ own | map(attribute='outbound') | join(' and ') }}.
+      {%- endif %}
+    quiet: true

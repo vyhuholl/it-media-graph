@@ -1,0 +1,11 @@
+---
+# A collecting environment's two readings of its collector: the route its log says
+# it took, and a poll it concluded since it started. Included as one, under the
+# condition of both: where this environment does not collect there is no collector
+# to read, and that is one step skipped and not two.
+
+- name: Check its route
+  ansible.builtin.include_tasks: route.yml
+
+- name: Check its polls
+  ansible.builtin.include_tasks: polls.yml

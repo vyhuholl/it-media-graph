@@ -4,13 +4,18 @@
 # during it fails the run, here, where the name and the exit are still on the screen.
 # A restart from before this run does not: the collector exits on purpose when it stops
 # making progress, and one such restart last week must not fail every run after it.
+#
+# Each reading is one call for every long-running workload, by label, and which
+# workload a pod is of is read from the pod's own label. A workload the answer names
+# no pod of is a finding of its own: a selector that matched nothing would else
+# pass every run, with nothing read.
 
 - name: Read restarts before settling
   ansible.builtin.command:
-    argv: "{{ __itgraph_in_namespace + ['get', 'pods', '-l', 'app=' ~ item, '-o', 'json'] }}"
+    argv: >-
+      {{ __itgraph_in_namespace + ['get', 'pods', '-l', __itgraph_long_running_pods, '-o', 'json'] }}
   register: __itgraph_restarts_before
   changed_when: false
-  loop: "{{ __itgraph_long_running }}"
 
 - name: Let them settle
   ansible.builtin.pause:
@@ -18,29 +23,35 @@
 
 - name: Read restarts after settling
   ansible.builtin.command:
-    argv: "{{ __itgraph_in_namespace + ['get', 'pods', '-l', 'app=' ~ item, '-o', 'json'] }}"
+    argv: >-
+      {{ __itgraph_in_namespace + ['get', 'pods', '-l', __itgraph_long_running_pods, '-o', 'json'] }}
   register: __itgraph_restarts_after
   changed_when: false
-  loop: "{{ __itgraph_long_running }}"
 
 - name: Work out what restarted
   ansible.builtin.set_fact:
     __itgraph_restless: >-
+      {%- set before = {} -%}
+      {%- for pod in (__itgraph_restarts_before.stdout | from_json)['items'] -%}
+      {%-   set _ = before.update({pod.metadata.name: (pod.status.containerStatuses | default([{}]))[0].restartCount | default(0)}) -%}
+      {%- endfor -%}
       {%- set out = [] -%}
-      {%- for read in __itgraph_restarts_after.results -%}
-      {%-   set before = {} -%}
-      {%-   for pod in (__itgraph_restarts_before.results[loop.index0].stdout | from_json)['items'] -%}
-      {%-     set _ = before.update({pod.metadata.name: (pod.status.containerStatuses | default([{}]))[0].restartCount | default(0)}) -%}
-      {%-   endfor -%}
-      {%-   for pod in (read.stdout | from_json)['items'] -%}
-      {%-     set status = (pod.status.containerStatuses | default([{}]))[0] -%}
-      {%-     set exit = status.lastState.terminated.reason | default('') ~ ' ' ~ status.lastState.terminated.exitCode | default('') -%}
-      {%-     if status.restartCount | default(0) > before.get(pod.metadata.name, 0) -%}
-      {%-       set _ = out.append({'workload': read.item, 'why': pod.metadata.name ~ ' restarted, last exit ' ~ exit}) -%}
-      {%-     elif not status.ready | default(false) -%}
-      {%-       set _ = out.append({'workload': read.item, 'why': pod.metadata.name ~ ' is not ready, last exit ' ~ exit}) -%}
-      {%-     endif -%}
-      {%-   endfor -%}
+      {%- set read = [] -%}
+      {%- for pod in (__itgraph_restarts_after.stdout | from_json)['items'] -%}
+      {%-   set workload = pod.metadata.labels.app | default('') -%}
+      {%-   if workload not in read -%}
+      {%-     set _ = read.append(workload) -%}
+      {%-   endif -%}
+      {%-   set status = (pod.status.containerStatuses | default([{}]))[0] -%}
+      {%-   set exit = status.lastState.terminated.reason | default('') ~ ' ' ~ status.lastState.terminated.exitCode | default('') -%}
+      {%-   if status.restartCount | default(0) > before.get(pod.metadata.name, 0) -%}
+      {%-     set _ = out.append({'workload': workload, 'why': pod.metadata.name ~ ' restarted, last exit ' ~ exit}) -%}
+      {%-   elif not status.ready | default(false) -%}
+      {%-     set _ = out.append({'workload': workload, 'why': pod.metadata.name ~ ' is not ready, last exit ' ~ exit}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for workload in __itgraph_long_running if workload not in read -%}
+      {%-   set _ = out.append({'workload': workload, 'why': workload ~ ' has no pod to read'}) -%}
       {%- endfor -%}
       {{ out }}
 

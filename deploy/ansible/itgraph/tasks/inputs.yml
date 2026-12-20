@@ -1,6 +1,9 @@
 ---
 # The forms a type cannot say, before anything changes. A failure names the input
 # and never its value.
+#
+# A check over a list is one assertion naming what it found, never a loop of
+# assertions an item each: a loop is a step an item, to the same end.
 
 # Every public variable the role stopped reading when its name took the platform's
 # mark, each with the name that replaced it. An inventory may still set one under
@@ -9,35 +12,46 @@
 # stopped at zero videos by a name. Refused first of all, naming both.
 - name: Assert no variable is set under a retired name
   ansible.builtin.assert:
-    that: lookup('ansible.builtin.varnames', '^' ~ item[0] ~ '$') | length == 0
+    that: __itgraph_set_retired | length == 0
     fail_msg: >-
-      {{ item[0] }} is a name this role no longer reads: set {{ item[1] }} instead.
-      Nothing would have read the old one, and the role would have run on its default.
+      {%- set said = [] -%}
+      {%- for old, new in __itgraph_retired_names | selectattr('0', 'in', __itgraph_set_retired) -%}
+      {%-   set _ = said.append(old ~ ' is a name this role no longer reads: set ' ~ new ~ ' instead.') -%}
+      {%- endfor -%}
+      {{ said | join(' ') }} Nothing would have read the old one, and the role would have run on its default.
     quiet: true
-  loop:
-    - [itgraph_telegram_api, itgraph_tg_api]
-    - [itgraph_telegram_api_id, itgraph_tg_api_id]
-    - [itgraph_telegram_api_hash, itgraph_tg_api_hash]
-    - [itgraph_telegram_collection, itgraph_tg_collection]
-    - [itgraph_telegram_alert_topic, itgraph_tg_alert_topic]
-    - [itgraph_session_path, itgraph_tg_session_path]
-    - [itgraph_alert_spike_z, itgraph_tg_alert_spike_z]
-    - [itgraph_baselines_schedule, itgraph_tg_baselines_schedule]
-    - [itgraph_weekly_schedule, itgraph_tg_weekly_schedule]
-    - [itgraph_offer_schedule, itgraph_tg_offer_schedule]
-    - [itgraph_proxy_outbound, itgraph_tg_proxy_outbound]
-    - [itgraph_proxy_password, itgraph_tg_proxy_password]
-    - [itgraph_youtube_api_key, itgraph_yt_api_key]
-    - [itgraph_youtube_alert_topic_en, itgraph_yt_alert_topic_en]
-    - [itgraph_youtube_alert_topic_ru, itgraph_yt_alert_topic_ru]
-    - [itgraph_youtube_alert_spike_z, itgraph_yt_alert_spike_z]
-    - [itgraph_youtube_backfill_enabled, itgraph_yt_backfill_enabled]
-    - [itgraph_subtitles_daily_videos, itgraph_yt_subtitles_daily_videos]
-    - [itgraph_subtitles_run_videos, itgraph_yt_subtitles_run_videos]
-    - [itgraph_subtitles_monthly_gigabytes, itgraph_yt_subtitles_monthly_gigabytes]
-    - [itgraph_subtitles_backfill_enabled, itgraph_yt_subtitles_backfill_enabled]
-    - [itgraph_proxy_outbound_youtube, itgraph_yt_proxy_outbound]
-    - [itgraph_proxy_password_youtube, itgraph_yt_proxy_password]
+  vars:
+    __itgraph_retired_names:
+      - [itgraph_telegram_api, itgraph_tg_api]
+      - [itgraph_telegram_api_id, itgraph_tg_api_id]
+      - [itgraph_telegram_api_hash, itgraph_tg_api_hash]
+      - [itgraph_telegram_collection, itgraph_tg_collection]
+      - [itgraph_telegram_alert_topic, itgraph_tg_alert_topic]
+      - [itgraph_session_path, itgraph_tg_session_path]
+      - [itgraph_alert_spike_z, itgraph_tg_alert_spike_z]
+      - [itgraph_baselines_schedule, itgraph_tg_baselines_schedule]
+      - [itgraph_weekly_schedule, itgraph_tg_weekly_schedule]
+      - [itgraph_offer_schedule, itgraph_tg_offer_schedule]
+      - [itgraph_proxy_outbound, itgraph_tg_proxy_outbound]
+      - [itgraph_proxy_password, itgraph_tg_proxy_password]
+      - [itgraph_youtube_api_key, itgraph_yt_api_key]
+      - [itgraph_youtube_alert_topic_en, itgraph_yt_alert_topic_en]
+      - [itgraph_youtube_alert_topic_ru, itgraph_yt_alert_topic_ru]
+      - [itgraph_youtube_alert_spike_z, itgraph_yt_alert_spike_z]
+      - [itgraph_youtube_backfill_enabled, itgraph_yt_backfill_enabled]
+      - [itgraph_subtitles_daily_videos, itgraph_yt_subtitles_daily_videos]
+      - [itgraph_subtitles_run_videos, itgraph_yt_subtitles_run_videos]
+      - [itgraph_subtitles_monthly_gigabytes, itgraph_yt_subtitles_monthly_gigabytes]
+      - [itgraph_subtitles_backfill_enabled, itgraph_yt_subtitles_backfill_enabled]
+      - [itgraph_proxy_outbound_youtube, itgraph_yt_proxy_outbound]
+      - [itgraph_proxy_password_youtube, itgraph_yt_proxy_password]
+    # Asked for a list: a lookup hands back what it found as one text, and a
+    # name is then found inside another it begins.
+    __itgraph_set_retired: >-
+      {{ __itgraph_retired_names | map('first')
+         | select('in', query('ansible.builtin.varnames',
+                              '^(' ~ __itgraph_retired_names | map('first') | join('|') ~ ')$'))
+         | list }}
 
 - name: Assert the namespace is a DNS label
   ansible.builtin.assert:
@@ -53,13 +67,21 @@
 
 - name: Assert every image is named as repo:tag@sha256
   ansible.builtin.assert:
-    that: lookup('ansible.builtin.vars', item) is match('^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$')
-    fail_msg: "{{ item }} is not an image named as repo:tag@sha256:…, which is what a pin gives."
+    that: __itgraph_unpinned | length == 0
+    fail_msg: >-
+      {{ __itgraph_unpinned | join(', ') }}
+      {{ 'is' if __itgraph_unpinned | length == 1 else 'are' }}
+      not an image named as repo:tag@sha256:…, which is what a pin gives.
     quiet: true
-  loop:
-    - itgraph_image
-    - itgraph_postgres_image
-    - itgraph_proxy_image
+  vars:
+    __itgraph_unpinned: >-
+      {%- set out = [] -%}
+      {%- for name in ['itgraph_image', 'itgraph_postgres_image', 'itgraph_proxy_image'] -%}
+      {%-   if lookup('ansible.builtin.vars', name) is not match('^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$') -%}
+      {%-     set _ = out.append(name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
 
 # The application's image carries the client of this major, and pg_dump refuses a
 # server newer than itself.
@@ -73,15 +95,22 @@
 
 - name: Assert every password is random letters and digits
   ansible.builtin.assert:
-    that: lookup('ansible.builtin.vars', item) is match('^[A-Za-z0-9]{20,}$')
-    fail_msg: "{{ item }} must be 20 or more letters and digits: it goes into a URL unescaped."
+    that: __itgraph_weak | length == 0
+    fail_msg: >-
+      {{ __itgraph_weak | join(', ') }} must be 20 or more letters and digits:
+      it goes into a URL unescaped.
     quiet: true
-  loop:
-    - itgraph_postgres_password
-    - itgraph_bot_postgres_password
-    - itgraph_metrics_postgres_password
-    - itgraph_tg_proxy_password
-    - itgraph_yt_proxy_password
+  vars:
+    __itgraph_weak: >-
+      {%- set out = [] -%}
+      {%- for name in ['itgraph_postgres_password', 'itgraph_bot_postgres_password',
+                       'itgraph_metrics_postgres_password', 'itgraph_tg_proxy_password',
+                       'itgraph_yt_proxy_password'] -%}
+      {%-   if lookup('ansible.builtin.vars', name) is not match('^[A-Za-z0-9]{20,}$') -%}
+      {%-     set _ = out.append(name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
   no_log: false
 
 # Empty is a choice and not a gap: the reader then cannot log in.
@@ -168,29 +197,48 @@
 # Each proxy's one outbound: the collector's and the subtitles'.
 - name: Assert each outbound fits whether this environment collects
   ansible.builtin.assert:
-    that: >-
-      {{ (lookup('ansible.builtin.vars', item).protocol | default('') == 'blackhole')
-         != (itgraph_tg_collection | bool) }}
+    that: __itgraph_misfits | length == 0
     fail_msg: >-
-      {% if itgraph_tg_collection | bool %}This environment collects, and {{ item }}
-      closes every connection.{% else %}This environment does not collect, and {{ item }}
-      is not `protocol: blackhole`: a real exit has no business here.{% endif %}
+      {%- set collecting = itgraph_tg_collection | bool -%}
+      {%- set said = [] -%}
+      {%- for name in __itgraph_misfits -%}
+      {%-   set _ = said.append('This environment collects, and ' ~ name ~ ' closes every connection.'
+                               if collecting else
+                               'This environment does not collect, and ' ~ name
+                               ~ ' is not `protocol: blackhole`: a real exit has no business here.') -%}
+      {%- endfor -%}
+      {{ said | join(' ') }}
     quiet: true
-  loop:
-    - itgraph_tg_proxy_outbound
-    - itgraph_yt_proxy_outbound
+  vars:
+    __itgraph_misfits: >-
+      {%- set out = [] -%}
+      {%- for name in ['itgraph_tg_proxy_outbound', 'itgraph_yt_proxy_outbound'] -%}
+      {%-   set closing = (lookup('ansible.builtin.vars', name).protocol | default('')) == 'blackhole' -%}
+      {%-   if closing == (itgraph_tg_collection | bool) -%}
+      {%-     set _ = out.append(name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
   no_log: false
 
 - name: Assert no outbound is one with no exit at all
   ansible.builtin.assert:
-    that: lookup('ansible.builtin.vars', item).protocol | default('') not in ['', 'freedom']
+    that: __itgraph_exitless | length == 0
     fail_msg: >-
-      {{ item }} has no protocol, or is `freedom`, which would send the proxy's traffic out
-      from the host's own address.
+      {{ __itgraph_exitless | join(' and ') }}
+      {{ 'has' if __itgraph_exitless | length == 1 else 'have' }} no protocol, or
+      {{ 'is' if __itgraph_exitless | length == 1 else 'are' }} `freedom`, which would send the
+      proxy's traffic out from the host's own address.
     quiet: true
-  loop:
-    - itgraph_tg_proxy_outbound
-    - itgraph_yt_proxy_outbound
+  vars:
+    __itgraph_exitless: >-
+      {%- set out = [] -%}
+      {%- for name in ['itgraph_tg_proxy_outbound', 'itgraph_yt_proxy_outbound'] -%}
+      {%-   if (lookup('ansible.builtin.vars', name).protocol | default('')) in ['', 'freedom'] -%}
+      {%-     set _ = out.append(name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
   no_log: false
 
 # The one API project's quota and its data, production's store and the summaries'

@@ -10,83 +10,18 @@
   register: __itgraph_database_found
   changed_when: false
 
+# Asked only where there is one: an include under the condition, not a block whose
+# every task carries it.
 - name: Read the database's state
+  ansible.builtin.include_tasks: database_read.yml
   when: __itgraph_database_found.stdout | length > 0
-  block:
-    # The channels are `tg_channels` since the revision that prefixed Telegram's
-    # tables, and `channels` before it: on the first deploy of that revision, and
-    # in any database still at an older one — a restore stopped before its
-    # migration. Knowing only the new name, this probe would read no table there,
-    # count nothing, and the check below would pass without looking.
-    - name: Which channels table is here
-      ansible.builtin.command:
-        argv: >-
-          {{ __itgraph_psql_query + ["SELECT coalesce(to_regclass('public.tg_channels')::text,
-          to_regclass('public.channels')::text, '-')"] }}
-      register: __itgraph_tg_channels_table
-      changed_when: false
-      failed_when: >-
-        __itgraph_tg_channels_table.rc != 0
-        or __itgraph_tg_channels_table.stdout | trim not in ['tg_channels', 'channels', '-']
-
-    - name: How many channels are here
-      ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + ['SELECT count(*) FROM ' ~ (__itgraph_tg_channels_table.stdout | trim)] }}"
-      register: __itgraph_tg_channels_counted
-      changed_when: false
-      when: __itgraph_tg_channels_table.stdout | trim != '-'
-
-    # An interrupted restore leaves columns pointing at types that no longer exist,
-    # and every query touching one fails with a message naming nothing useful.
-    - name: Do columns reference a type that is gone
-      ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + [__itgraph_dangling_query] }}"
-      vars:
-        __itgraph_dangling_query: >-
-          SELECT count(*) FROM pg_attribute a
-          JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
-          JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
-          WHERE a.attnum > 0 AND NOT a.attisdropped
-          AND NOT EXISTS (SELECT 1 FROM pg_type t WHERE t.oid = a.atttypid)
-      register: __itgraph_dangling
-      changed_when: false
-
-    - name: Keep how many channels are here
-      ansible.builtin.set_fact:
-        __itgraph_tg_channel_count: >-
-          {{ 0 if __itgraph_tg_channels_table.stdout | trim == '-'
-             else __itgraph_tg_channels_counted.stdout | trim | int }}
-
-    - name: Assert the database is whole
-      ansible.builtin.assert:
-        that: __itgraph_tg_channel_count | int == 0 or __itgraph_dangling.stdout | trim | int == 0
-        fail_msg: >-
-          {{ __itgraph_dangling.stdout | trim }} column(s) reference a type that no longer exists, in a
-          database holding {{ __itgraph_tg_channel_count }} channels: the sign of a restore that did not
-          finish. Nothing has been migrated or restarted. Restore from this host's own backups by hand:
-          deploy/runbook.md.
-        quiet: true
-
-    - name: Is there a schema version
-      ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + [\"SELECT to_regclass('public.alembic_version') IS NULL\"] }}"
-      register: __itgraph_version_missing
-      changed_when: false
-      failed_when: __itgraph_version_missing.rc != 0 or __itgraph_version_missing.stdout | trim not in ['t', 'f']
-
-    - name: Which schema version is it
-      ansible.builtin.command:
-        argv: "{{ __itgraph_psql_query + ['SELECT version_num FROM alembic_version'] }}"
-      register: __itgraph_version_read
-      changed_when: false
-      when: __itgraph_version_missing.stdout | trim == 'f'
 
 - name: Keep what was read
   ansible.builtin.set_fact:
     __itgraph_database_exists: "{{ __itgraph_database_found.stdout | length > 0 }}"
     __itgraph_schema_current: >-
-      {{ (__itgraph_version_read.stdout | default('') | trim)
-         if __itgraph_database_found.stdout | length > 0 and __itgraph_version_missing.stdout | trim == 'f'
+      {{ __itgraph_held_fields | last
+         if __itgraph_database_found.stdout | length > 0 and __itgraph_catalogue_fields[1] == 't'
          else '' }}
     __itgraph_tg_channel_count: "{{ __itgraph_tg_channel_count | default(0) }}"
 

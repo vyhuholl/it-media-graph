@@ -37,6 +37,10 @@
 - name: Take the namespace's lock
   ansible.builtin.import_tasks: lock.yml
 
+# With the lock, what the run that held it before was killed in the middle of.
+- name: Clear what a killed run left
+  ansible.builtin.import_tasks: leftovers.yml
+
 # As a deploy reads them: what a run that did not finish left suspended is this
 # run's to put back now.
 - name: Read the schedules

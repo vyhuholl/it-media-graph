@@ -1,0 +1,40 @@
+---
+# Telegram's trial: a synthetic alert on a restored post of a seed, read back as
+# delivered by the bot. Included by trials.yml where there is time to prove it.
+
+- name: Raise a synthetic alert on the newest post of a seed
+  ansible.builtin.command:
+    argv: "{{ __itgraph_psql_query + [__itgraph_tg_raise_alert] }}"
+  vars:
+    __itgraph_tg_raise_alert: >-
+      INSERT INTO tg_alerts (kind, channel_id, msg_id, band, value, raised_at)
+      SELECT 'views_spike', r.channel_id, r.msg_id, 2147483647, 9.9, now()
+      FROM tg_raw_messages r JOIN tg_channels c ON c.tg_id = r.channel_id
+      WHERE c.status = 'seed' AND c.username IS NOT NULL
+      ORDER BY r.fetched_at DESC LIMIT 1
+      ON CONFLICT DO NOTHING RETURNING id
+  register: __itgraph_tg_trial_alert
+  changed_when: true
+
+- name: Wait for the bot to deliver it
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_psql_query + ['SELECT count(*) FROM tg_alerts WHERE band = 2147483647 AND delivered_at IS NOT NULL'] }}
+  register: __itgraph_tg_trial_delivered
+  until: __itgraph_tg_trial_delivered.stdout | trim | int > 0
+  retries: "{{ __itgraph_trial_retries | default(30) }}"
+  delay: "{{ __itgraph_trial_delay | default(10) }}"
+  changed_when: false
+  failed_when: false
+
+- name: Assert it was delivered
+  ansible.builtin.assert:
+    that: __itgraph_tg_trial_delivered.stdout | trim | int > 0
+    fail_msg: >-
+      The bot delivered no alert in five minutes. Its log: `kubectl -n {{ itgraph_namespace }} logs
+      deployment/itgraph-bot`; its token and chat are this environment's own.
+    quiet: true
+
+- name: Note the delivery
+  ansible.builtin.set_fact:
+    __itgraph_tg_alert_report: an alert, to this environment's own chat's Telegram topic

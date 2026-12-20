@@ -268,6 +268,12 @@ After a long-running workload is rolled out, the database included, the deploy S
 - **WHEN** a deploy changes nothing about it
 - **THEN** the deploy does not fail on that restart
 
+#### Scenario: A long-running workload with no pod to read
+
+- **GIVEN** a long-running workload whose pod the settling read names none of
+- **WHEN** the deploy has rolled the workloads out
+- **THEN** the deploy fails, naming the workload, since nothing it read says it runs
+
 ### Requirement: A Deploy Is A Role Run With Its Inputs
 
 A deploy SHALL be a run of the role in this repository, by an operator, at a release pinned by the repository that owns the host. Everything about where it runs SHALL be an input: the role SHALL name no host and no repository. It SHALL check its inputs before it changes anything.

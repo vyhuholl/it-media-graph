@@ -19,7 +19,13 @@ from typing import Any
 import pytest
 import yaml
 from roleharness import ANSIBLE_DIR, INPUTS, Run, rule, run_role
-from test_deploy_role_run import HEAD, marks_set, whole_run_rules
+from test_deploy_role_run import (
+    HEAD,
+    deleted,
+    marks_set,
+    standing,
+    whole_run_rules,
+)
 
 # Spelled out, as every fake secret in the suite is. The token is set A's.
 HOST = "bot.example-invalid"
@@ -541,9 +547,11 @@ def test_a_deploy_scrubs_secrets_if_telegram_refuses_auto_set_webhook(
     shown_neither(run)
 
 
-# The bot's route standing on a cluster whose inputs no longer give one.
-ROUTE_STANDS = rule(
-    "get ingress itgraph-bot", "ingress.networking.k8s.io/itgraph-bot"
+# The bot's route standing on a cluster whose inputs no longer give one: the
+# Ingress is read under the lock, and stands when what has left the templates is.
+ROUTE_STANDS = (
+    rule("get ingress itgraph-bot", "ingress.networking.k8s.io/itgraph-bot"),
+    standing("ingress.networking.k8s.io/itgraph-bot"),
 )
 A_DEPLOY = (rule("^diff ", rc=1), *whole_run_rules(version="a89cb273f885"))
 
@@ -557,7 +565,7 @@ def test_a_deploy_that_takes_the_route_away_tells_telegram_first(
     run = run_role(
         tmp_path,
         "main",
-        rules=[ROUTE_STANDS, *A_DEPLOY],
+        rules=[*ROUTE_STANDS, *A_DEPLOY],
         extra={"itgraph_tg_api": telegram.address, "__itgraph_now_hour": 12},
     )
 
@@ -571,10 +579,7 @@ def test_a_deploy_that_takes_the_route_away_tells_telegram_first(
         < told
         < run.output.index("Apply the bot")
     )
-    assert "ingress itgraph-bot" in [
-        " ".join(call["args"][call["args"].index("delete") + 1 :][:2])
-        for call in run.called("delete")
-    ]
+    assert "ingress.networking.k8s.io/itgraph-bot" in deleted(run)
     shown_neither(run)
 
 
@@ -604,7 +609,7 @@ def test_a_deploy_whose_deletion_telegram_refuses_leaves_the_route_as_it_is(
     run = run_role(
         tmp_path,
         "main",
-        rules=[ROUTE_STANDS, *A_DEPLOY],
+        rules=[*ROUTE_STANDS, *A_DEPLOY],
         extra={"itgraph_tg_api": telegram.address, "__itgraph_now_hour": 12},
     )
 
@@ -629,7 +634,7 @@ def test_a_check_says_it_would_tell_telegram_and_asks_nothing(
         rules=[
             rule("^diff ", rc=1),
             rule("get namespace itgraph", "namespace/itgraph"),
-            ROUTE_STANDS,
+            *ROUTE_STANDS,
         ],
         extra={"itgraph_tg_api": telegram.address},
         arguments=("--check",),

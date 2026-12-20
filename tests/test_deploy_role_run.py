@@ -389,18 +389,6 @@ RETIRED_VARIABLES = [
 ]
 
 
-@pytest.mark.parametrize(("old", "new"), RETIRED_VARIABLES)
-def test_a_variable_under_a_retired_name_is_refused(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    run = run_role(tmp_path, "inputs", extra={old: "set under the old name"})
-
-    assert run.failed
-    assert f"{old} is a name this role no longer reads" in run.output
-    assert f"set {new} instead" in run.output
-    assert run.calls == []
-
-
 def an_accepted_value(name: str) -> Any:
     """What the role already runs on for this variable: the synthetic set's
     value where it gives one, and elsewhere the role's own default."""
@@ -414,11 +402,54 @@ def an_accepted_value(name: str) -> Any:
     return defaults[name]
 
 
-@pytest.mark.parametrize(("old", "new"), RETIRED_VARIABLES)
-def test_the_same_variable_under_its_new_name_passes(
-    tmp_path: Path, old: str, new: str
+# Every pair in one run: the refusal names each old name with the one that
+# replaced it — not the first alone, as a loop of assertions stopped at its
+# first failure — and nothing was called for any of them.
+def test_every_variable_under_a_retired_name_is_refused_and_named(
+    tmp_path: Path,
 ) -> None:
-    run = run_role(tmp_path, "inputs", extra={new: an_accepted_value(new)})
+    run = run_role(
+        tmp_path,
+        "inputs",
+        extra={old: "set under the old name" for old, _ in RETIRED_VARIABLES},
+    )
+
+    assert run.failed
+    for old, new in RETIRED_VARIABLES:
+        assert (
+            f"{old} is a name this role no longer reads: set {new} instead"
+            in run.output
+        )
+    assert run.calls == []
+
+
+# One name alone, which another retired name begins: it alone is named. A
+# lookup hands back what it found as one text, and without a list the shorter
+# name is found inside it.
+def test_a_retired_name_another_one_begins_is_not_named_for_it(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path, "inputs", extra={"itgraph_proxy_outbound_youtube": "set"}
+    )
+
+    assert run.failed
+    assert (
+        "itgraph_proxy_outbound_youtube is a name this role no longer reads"
+        in run.output
+    )
+    assert (
+        "itgraph_proxy_outbound is a name this role no longer reads"
+        not in run.output
+    )
+
+
+def test_the_same_variables_under_their_new_names_pass(tmp_path: Path) -> None:
+    run = run_role(
+        tmp_path,
+        "inputs",
+        extra={new: an_accepted_value(new) for _, new in RETIRED_VARIABLES},
+    )
 
     assert not run.failed, run.output
 
@@ -885,12 +916,19 @@ def role_extra(key: str = "bot") -> dict[str, Any]:
     }
 
 
+def marks_read(**annotations: str) -> dict[str, Any]:
+    """The Secret's marks as a deploy reads them once for every role
+    (tasks/deploy.yml), and hands to each."""
+    return {
+        "__itgraph_password_marks": {
+            "stdout": json.dumps({"metadata": {"annotations": annotations}})
+        }
+    }
+
+
 def test_a_password_reaches_psql_on_stdin_alone(tmp_path: Path) -> None:
     run = run_role(
-        tmp_path,
-        "password",
-        rules=[rule("get secret itgraph-postgres", "")],
-        extra=role_extra(),
+        tmp_path, "password", extra={**role_extra(), **marks_read()}
     )
 
     assert not run.failed, run.output
@@ -899,6 +937,8 @@ def test_a_password_reaches_psql_on_stdin_alone(tmp_path: Path) -> None:
     for call in run.calls:
         assert "fakeNewPasswordForThisRole" not in " ".join(call["args"])
     assert "fakeNewPasswordForThisRole" not in run.output
+    # The Secret is not asked for its marks here: a deploy read them once.
+    assert run.called("get", "secret") == []
     [marked] = run.called("annotate")
     assert "itgraph-postgres" in marked["args"]
 
@@ -910,34 +950,24 @@ def test_a_password_already_set_is_not_set_again(tmp_path: Path) -> None:
     run = run_role(
         tmp_path,
         "password",
-        rules=[
-            rule(
-                "get secret itgraph-postgres",
-                json.dumps(
-                    {
-                        "metadata": {
-                            "annotations": {"itgraph/password-bot": hash_of}
-                        }
-                    }
-                ),
-            )
-        ],
-        extra=role_extra(),
+        extra={
+            **role_extra(),
+            **marks_read(**{"itgraph/password-bot": hash_of}),
+        },
     )
 
     assert not run.failed, run.output
     assert [call for call in run.calls if "psql" in call["args"]] == []
+    # Nor is its mark written again: it is as declared.
+    assert run.called("annotate") == []
 
 
 def test_a_failed_password_is_not_marked_as_set(tmp_path: Path) -> None:
     run = run_role(
         tmp_path,
         "password",
-        rules=[
-            rule("get secret itgraph-postgres", ""),
-            rule(" psql ", rc=1),
-        ],
-        extra=role_extra(),
+        rules=[rule(" psql ", rc=1)],
+        extra={**role_extra(), **marks_read()},
     )
 
     assert run.failed
@@ -958,13 +988,6 @@ def reader_extra(
     }
 
 
-def marks(**annotations: str) -> dict[str, Any]:
-    return rule(
-        "get secret itgraph-postgres",
-        json.dumps({"metadata": {"annotations": annotations}}),
-    )
-
-
 def changes(run: Run) -> list[str]:
     """What the run gave psql to change, statement by statement."""
     return [call["stdin"] for call in run.calls if "-f" in call["args"]]
@@ -976,8 +999,7 @@ def test_a_new_reader_password_ends_its_sessions_after_the_change(
     run = run_role(
         tmp_path,
         "password",
-        rules=[rule("get secret itgraph-postgres", "")],
-        extra=reader_extra(),
+        extra={**reader_extra(), **marks_read()},
     )
 
     assert not run.failed, run.output
@@ -999,8 +1021,7 @@ def test_a_new_bot_password_ends_no_session(tmp_path: Path) -> None:
     run = run_role(
         tmp_path,
         "password",
-        rules=[rule("get secret itgraph-postgres", "")],
-        extra=role_extra(),
+        extra={**role_extra(), **marks_read()},
     )
 
     assert not run.failed, run.output
@@ -1022,11 +1043,13 @@ def test_an_empty_password_takes_the_login_away(
     run = run_role(
         tmp_path,
         "password",
-        rules=[
-            marks(**({"itgraph/password-reader": mark} if mark else {})),
-            rule("rolcanlogin", can_log_in),
-        ],
-        extra=reader_extra(""),
+        rules=[rule("rolcanlogin", can_log_in)],
+        extra={
+            **reader_extra(""),
+            **marks_read(
+                **({"itgraph/password-reader": mark} if mark else {})
+            ),
+        },
     )
 
     assert not run.failed, run.output
@@ -1046,8 +1069,8 @@ def test_an_empty_password_on_a_role_that_cannot_log_in_changes_nothing(
     run = run_role(
         tmp_path,
         "password",
-        rules=[marks(), rule("rolcanlogin", "f")],
-        extra=reader_extra(""),
+        rules=[rule("rolcanlogin", "f")],
+        extra={**reader_extra(""), **marks_read()},
     )
 
     assert not run.failed, run.output
@@ -1348,8 +1371,13 @@ def test_a_schedule_since_deleted_is_no_failure(tmp_path: Path) -> None:
     assert not run.failed, run.output
 
 
-CHANNELS_PROBE = "to_regclass\\('public.tg_channels'\\)"
-COUNTED = r"count\(\*\) FROM (tg_)?channels$"
+# What the role asks of a database that is there. First the catalogue — which
+# channels table, whether the schema's version is kept, how many columns lost
+# their type — then of the tables that answer names, the channels and the
+# version in one.
+CATALOGUE_READ = r"pg_attribute"
+COUNTED = r"count\(\*\) FROM (tg_)?channels"
+HELD_READ = rf"string_agg\(version_num|{COUNTED}"
 
 
 def state_rules(
@@ -1358,20 +1386,27 @@ def state_rules(
     table: str = "tg_channels",
     dangling: str = "0",
     version: str = OLD,
+    versioned: bool = True,
     history: str = HISTORY,
 ) -> list[dict[str, Any]]:
-    return [
+    """The answers of a database that is there and whole, as they stand before
+    anything runs."""
+    asked = [
         rule(
             "get statefulset itgraph-postgres",
             "statefulset.apps/itgraph-postgres",
         ),
-        rule(CHANNELS_PROBE, table + "\n"),
-        rule(f"count\\(\\*\\) FROM {table}$", channels + "\n"),
-        rule("pg_attribute", dangling + "\n"),
-        rule("to_regclass\\('public.alembic_version'\\)", "f\n"),
-        # Read once before the run changes anything: at head from then on, as
-        # a migration leaves it.
-        rule("version_num FROM alembic_version", version + "\n", times=1),
+        rule(
+            CATALOGUE_READ, f"{table}|{'t' if versioned else 'f'}|{dangling}\n"
+        ),
+    ]
+    if table != "-" or versioned:
+        held = "|".join([channels] * (table != "-") + [version] * versioned)
+        asked.append(rule(HELD_READ, held + "\n"))
+    return [
+        *asked,
+        # The version asked again after anything may have migrated: at head from
+        # then on, as a migration leaves it.
         rule("version_num FROM alembic_version", HEAD + "\n"),
         *pod_answers("itgraph-check-revisions", logs=history),
     ]
@@ -1399,7 +1434,12 @@ def test_every_pod_the_role_runs_once_waits_for_the_network_policies(
         assert init["command"][0] == "sleep"
         assert init["securityContext"]["readOnlyRootFilesystem"] is True
         assert init["image"] == pod["spec"]["containers"][0]["image"]
-    # Each probe reads its proxy's password from that proxy's Secret alone.
+    # Each carries the one-shot label, by which the pods a killed run left are
+    # found; and each probe reads its proxy's password from that proxy's Secret.
+    assert all(
+        pod["metadata"]["labels"]["itgraph/one-shot"] == "true"
+        for pod in created
+    )
     by_name = {pod["metadata"]["name"]: pod for pod in created}
     collector, subtitles = (
         by_name["itgraph-check-proxied"],
@@ -1413,10 +1453,12 @@ def test_every_pod_the_role_runs_once_waits_for_the_network_policies(
     ]
     assert collector["metadata"]["labels"] == {
         "app": "itgraph-check-proxied",
+        "itgraph/one-shot": "true",
         "itgraph/telegram": "true",
     }
     assert subtitles["metadata"]["labels"] == {
         "app": "itgraph-check-proxied-youtube",
+        "itgraph/one-shot": "true",
         "itgraph/youtube": "true",
     }
     assert (
@@ -1435,6 +1477,22 @@ def test_a_schema_at_head_is_not_behind(tmp_path: Path) -> None:
     assert "itgraph/database" not in created["stdin"]
 
 
+# A database nobody has made a table in: the first deploy's. Nothing is counted
+# and no version read, since either would be an error read as zero or as none.
+def test_a_database_with_no_tables_is_asked_nothing_of_its_tables(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "database_state",
+        rules=state_rules(table="-", versioned=False),
+    )
+
+    assert not run.failed, run.output
+    [asked] = run.called("psql")
+    assert not re.search(HELD_READ, " ".join(asked["args"]))
+
+
 def test_a_broken_database_stops_a_run(tmp_path: Path) -> None:
     run = run_role(tmp_path, "database_state", rules=state_rules(dangling="3"))
 
@@ -1445,45 +1503,30 @@ def test_a_broken_database_stops_a_run(tmp_path: Path) -> None:
 
 
 def test_a_failed_count_is_not_read_as_empty(tmp_path: Path) -> None:
+    # The stub answers by the first rule that matches: the failing one stands first.
     run = run_role(
         tmp_path,
         "database_state",
-        rules=[
-            rule("get statefulset", "statefulset.apps/itgraph-postgres"),
-            rule(CHANNELS_PROBE, "tg_channels\n"),
-            rule(
-                "count\\(\\*\\) FROM tg_channels", rc=2, stderr="no such thing"
-            ),
-        ],
+        rules=[rule(COUNTED, rc=2, stderr="no such thing"), *state_rules()],
     )
 
     assert run.failed
     assert run.called("create") == []
 
 
-def test_a_probe_that_could_not_answer_stops_a_run(tmp_path: Path) -> None:
-    run = run_role(
-        tmp_path,
-        "database_state",
-        rules=[
-            rule("get statefulset", "statefulset.apps/itgraph-postgres"),
-            rule(CHANNELS_PROBE, "", rc=1),
-        ],
-    )
-
-    assert run.failed
-
-
-def test_a_probe_answering_nothing_it_knows_stops_a_run(
-    tmp_path: Path,
+@pytest.mark.parametrize("probe", [CATALOGUE_READ, COUNTED])
+@pytest.mark.parametrize(
+    "answer", [{"rc": 1}, {"stdout": "\n"}], ids=["none", "empty"]
+)
+def test_a_probe_that_could_not_answer_stops_a_run(
+    tmp_path: Path, probe: str, answer: dict[str, Any]
 ) -> None:
+    """An error, or an empty line where a field was to be: neither is an answer,
+    whichever of the two calls it comes from."""
     run = run_role(
         tmp_path,
         "database_state",
-        rules=[
-            rule("get statefulset", "statefulset.apps/itgraph-postgres"),
-            rule(CHANNELS_PROBE, "\n"),
-        ],
+        rules=[rule(probe, **answer), *state_rules()],
     )
 
     assert run.failed
@@ -1508,7 +1551,7 @@ def test_the_channels_are_counted_under_either_name(
     assert run.failed
     assert "in a database holding 12 channels" in run.output.replace("\n", " ")
     [counted] = [c for c in run.joined() if re.search(COUNTED, c)]
-    assert counted.endswith(f"FROM {table}")
+    assert f"count(*) FROM {table}" in counted
 
 
 def test_no_channels_table_counts_none(tmp_path: Path) -> None:
@@ -1856,28 +1899,66 @@ def test_a_rollout_in_a_restore_is_not_undone(tmp_path: Path) -> None:
     assert run.called("undo") == []
 
 
-def pods_json(*pods: tuple[str, int, bool]) -> str:
+LONG_RUNNING = (
+    "itgraph-postgres",
+    "itgraph-bot",
+    "itgraph-metrics",
+    "itgraph-proxy",
+    "itgraph-proxy-youtube",
+    "itgraph-watch",
+)
+# The settling read: one call for every long-running workload's pods, by label.
+PODS_READ = "get pods -l app in"
+
+
+def pod_json(name: str, restarts: int, ready: bool, of: str) -> dict[str, Any]:
+    """A pod as the settling read answers it: its name, the workload its label
+    says it is of, its restarts and whether it is ready."""
+    return {
+        "metadata": {"name": name, "labels": {"app": of}},
+        "status": {
+            "containerStatuses": [
+                {
+                    "restartCount": restarts,
+                    "ready": ready,
+                    "lastState": {
+                        "terminated": {"reason": "Error", "exitCode": 1}
+                    },
+                }
+            ]
+        },
+    }
+
+
+def pods_json(*pods: tuple[str, int, bool], of: str = "itgraph-watch") -> str:
     return json.dumps(
         {
             "items": [
-                {
-                    "metadata": {"name": name},
-                    "status": {
-                        "containerStatuses": [
-                            {
-                                "restartCount": restarts,
-                                "ready": ready,
-                                "lastState": {
-                                    "terminated": {
-                                        "reason": "Error",
-                                        "exitCode": 1,
-                                    }
-                                },
-                            }
-                        ]
-                    },
-                }
+                pod_json(name, restarts, ready, of)
                 for name, restarts, ready in pods
+            ]
+        }
+    )
+
+
+def settled(
+    *,
+    restarted: dict[str, int] | None = None,
+    without: tuple[str, ...] = (),
+) -> str:
+    """One pod of every long-running workload, ready and never restarted, but for
+    those named: restarted so many times, or not there to be read."""
+    return json.dumps(
+        {
+            "items": [
+                pod_json(
+                    f"{workload}-0",
+                    (restarted or {}).get(workload, 0),
+                    True,
+                    workload,
+                )
+                for workload in LONG_RUNNING
+                if workload not in without
             ]
         }
     )
@@ -1893,9 +1974,7 @@ def test_an_old_restart_does_not_fail_a_run(tmp_path: Path) -> None:
     run = run_role(
         tmp_path,
         "settle",
-        rules=[
-            rule("get pods -l app=itgraph-watch", pods_json(("w", 12, True)))
-        ],
+        rules=[rule(PODS_READ, pods_json(("w", 12, True)))],
         extra=SETTLE,
     )
 
@@ -1909,8 +1988,8 @@ def test_a_restart_while_settling_fails_and_puts_it_back(
         tmp_path,
         "settle",
         rules=[
-            rule("get pods", pods_json(("w", 0, True)), times=1),
-            rule("get pods", pods_json(("w", 1, True))),
+            rule(PODS_READ, pods_json(("w", 0, True)), times=1),
+            rule(PODS_READ, pods_json(("w", 1, True))),
         ],
         extra=SETTLE,
     )
@@ -1926,12 +2005,82 @@ def test_a_pod_not_ready_fails_and_what_this_run_did_not_change_stays(
     run = run_role(
         tmp_path,
         "settle",
-        rules=[rule("get pods", pods_json(("w", 3, False)))],
+        rules=[rule(PODS_READ, pods_json(("w", 3, False)))],
         extra={**SETTLE, "__itgraph_new_templates": []},
     )
 
     assert run.failed
     assert "w is not ready" in run.output
+    assert run.called("undo") == []
+
+
+@pytest.mark.parametrize("workload", LONG_RUNNING)
+def test_a_pod_of_any_long_running_workload_is_read_in_the_one_call(
+    tmp_path: Path, workload: str
+) -> None:
+    """Every workload's pods in one call, each known by its own label: a restart of
+    the last of them is found no less than one of the first, and named as its
+    workload's."""
+    run = run_role(
+        tmp_path,
+        "settle",
+        rules=[
+            rule(PODS_READ, settled(), times=1),
+            rule(PODS_READ, settled(restarted={workload: 1})),
+        ],
+        extra={**SETTLE, "__itgraph_long_running": list(LONG_RUNNING)},
+    )
+
+    assert run.failed
+    assert f"{workload}-0 restarted, last exit Error 1" in run.output
+    # One call a reading, whatever the workloads.
+    assert len(run.called("get", "pods")) == 2
+
+
+def test_of_what_restarted_only_the_workload_given_a_new_template_is_put_back(
+    tmp_path: Path,
+) -> None:
+    run = run_role(
+        tmp_path,
+        "settle",
+        rules=[
+            rule(PODS_READ, settled(), times=1),
+            rule(
+                PODS_READ,
+                settled(
+                    restarted={"itgraph-bot": 1, "itgraph-proxy-youtube": 2}
+                ),
+            ),
+        ],
+        extra={
+            **SETTLE,
+            "__itgraph_long_running": list(LONG_RUNNING),
+            "__itgraph_new_templates": ["itgraph-bot"],
+        },
+    )
+
+    assert run.failed
+    assert "itgraph-bot-0 restarted" in run.output
+    assert "itgraph-proxy-youtube-0 restarted" in run.output
+    undone = [" ".join(call["args"]) for call in run.called("undo")]
+    assert len(undone) == 1
+    assert "deployment/itgraph-bot" in undone[0]
+
+
+def test_a_workload_the_read_names_no_pod_of_fails_the_run(
+    tmp_path: Path,
+) -> None:
+    """A folded read is not trusted to be whole: an answer that came back without
+    a workload's pod says nothing of that workload, and passes nothing."""
+    run = run_role(
+        tmp_path,
+        "settle",
+        rules=[rule(PODS_READ, settled(without=("itgraph-metrics",)))],
+        extra={**SETTLE, "__itgraph_long_running": list(LONG_RUNNING)},
+    )
+
+    assert run.failed
+    assert "itgraph-metrics has no pod to read" in run.output
     assert run.called("undo") == []
 
 
@@ -2115,8 +2264,33 @@ def deployments(*items: tuple[str, int, bool]) -> str:
     )
 
 
-def running_collector() -> str:
-    return pods_json(("p", 0, True))
+# The read of what has left the templates and still stands: every name in one
+# call, answered as `kubectl get -o name` names what stands.
+GONE_READ = r"get deployment/itgraph-console .* -o name"
+
+
+def standing(*gone: str) -> dict[str, Any]:
+    """That these stand, of everything that has left the templates."""
+    return rule(GONE_READ, "".join(line + "\n" for line in gone))
+
+
+def leftovers_deleted(run: Run) -> list[str]:
+    """The pods a run deleted as what a killed run left: by the name their read
+    answered, `pod/<name>`."""
+    return [
+        call["args"][-1]
+        for call in run.called("delete")
+        if call["args"][-1].startswith("pod/")
+    ]
+
+
+def deleted(run: Run) -> list[str]:
+    """Each delete a run made: what it named, as the call named it."""
+    return [
+        call["args"][call["args"].index("delete") + 1]
+        for call in run.calls
+        if "delete" in call["args"]
+    ]
 
 
 def whole_run_rules(
@@ -2145,7 +2319,7 @@ def whole_run_rules(
         rule("get deployment itgraph-bot ", "deployment.apps/itgraph-bot"),
         rule("get pods -l app=itgraph-watch -o name", ""),
         rule("get pods -l app=itgraph-bot -o name", ""),
-        rule("get pods -l app=itgraph", running_collector()),
+        rule(PODS_READ, settled()),
         rule("logs deployment/itgraph-watch", ROUTE),
         rule("startedAt", "2026-11-06T09:00:00Z"),
         rule("count\\(\\*\\) FROM tg_poll_state", "3\n"),
@@ -2185,11 +2359,18 @@ def assert_no_secret_anywhere(run: Run, name: str = "a") -> None:
 def test_a_first_run_on_a_live_namespace_stops_writers_first(
     tmp_path: Path,
 ) -> None:
+    left_by_the_previous_path = (
+        "deployment.apps/itgraph-console",
+        "cronjob.batch/itgraph-alerts",
+        "cronjob.batch/itgraph-score",
+        "secret/itgraph-env",
+    )
     run = run_role(
         tmp_path,
         "main",
         rules=[
             rule("^diff ", rc=1),
+            standing(*left_by_the_previous_path),
             *whole_run_rules(version=OLD),
         ],
         extra={"__itgraph_now_hour": 12},
@@ -2230,17 +2411,15 @@ def test_a_first_run_on_a_live_namespace_stops_writers_first(
     assert report_of(run).endswith("put back: 0")
 
     # By name, and never a claim.
-    deleted = [call for call in joined if " delete " in f" {call} "]
     assert not [
-        call for call in deleted if "pvc" in call or "persistent" in call
+        call for call in joined if " delete " in f" {call} " and "pvc" in call
     ]
-    for gone in (
-        "deployment itgraph-console",
-        "cronjob itgraph-alerts",
-        "cronjob itgraph-score",
-        "secret itgraph-env",
-    ):
-        assert [call for call in deleted if gone in call], gone
+    # Exactly what stands, and nothing else: read in one call, deleted each.
+    assert [
+        name
+        for name in deleted(run)
+        if "/" in name and not name.startswith("pod/")
+    ] == list(left_by_the_previous_path)
     assert_no_secret_anywhere(run)
     assert "migration:" in run.output
 
@@ -2261,11 +2440,67 @@ def test_a_run_with_nothing_to_change_stops_and_restarts_nothing(
     assert run.called("patch") == []
     # None of a password's handling touches psql's write path.
     assert [call for call in run.calls if "ALTER" in call["stdin"]] == []
+    # Nothing is as it should not be, and so nothing is written: no mark is put
+    # on or taken off, and nothing left over is deleted.
+    assert run.called("annotate") == []
+    assert leftovers_deleted(run) == []
+    assert [name for name in deleted(run) if "/" in name] == []
+    # And each read of a list is the one call: what has left the templates, the
+    # pods before and after settling, and the Secret's marks for four roles.
+    assert len(run.called("get", "deployment/itgraph-console")) == 1
+    assert (
+        sum(
+            "app in (" in " ".join(c["args"])
+            for c in run.called("get", "pods")
+        )
+        == 2
+    )
+    assert len(run.called("get", "secret", "itgraph-postgres")) == 1
     assert "migration: none needed" in run.output
     assert "restarted: none" in run.output
     # Nothing was left for it, and it says so: the line is said only of some.
     assert "puts back when it ends" not in run.output
     assert report_of(run).endswith("put back: 0")
+
+
+def test_what_a_killed_run_left_is_cleared_under_the_lock(
+    tmp_path: Path,
+) -> None:
+    """The pods a run that was killed left, found by the label every pod the
+    role runs once carries: they would refuse the next run's of the same name."""
+    left = rule(
+        "get pod -l itgraph/one-shot=true -o name",
+        "pod/itgraph-check-session\npod/itgraph-trial-backup\n",
+    )
+    run = run_role(
+        tmp_path,
+        "main",
+        rules=[left, *whole_run_rules(version=HEAD, marks=marks_set())],
+        extra={"__itgraph_now_hour": 12},
+    )
+
+    assert not run.failed, run.output
+    joined = run.joined()
+
+    def first(word: str) -> int:
+        return next(i for i, call in enumerate(joined) if word in call)
+
+    # Read once the lock is this run's — the lease is taken right after its
+    # reading — and cleared before any pod of this run's own is started.
+    assert (
+        first("get lease")
+        < first("get pod -l itgraph/one-shot=true")
+        < first("delete pod/itgraph-trial-backup")
+        < first("get pod itgraph-check-revisions -o jsonpath")
+    )
+    assert leftovers_deleted(run) == [
+        "pod/itgraph-check-session",
+        "pod/itgraph-trial-backup",
+    ]
+    # And what this run ran once, it read and deleted as before.
+    assert run.called(
+        "delete", "pod", "itgraph-check-session", "--ignore-not-found"
+    )
 
 
 # What a run that was interrupted left: the refresh and the subtitles suspended
@@ -2484,14 +2719,10 @@ def test_only_a_workload_with_a_new_template_is_put_back(
             rule("get deployment itgraph-watch itgraph-bot", at("1"), times=1),
             rule("get deployment itgraph-watch itgraph-bot", at("2")),
             # Both restart while settling, and only the bot has a new template.
+            rule(PODS_READ, settled(), times=1),
             rule(
-                "get pods -l app=itgraph-(watch|bot) -o json",
-                pods_json(("p", 0, True)),
-                times=2,
-            ),
-            rule(
-                "get pods -l app=itgraph-(watch|bot) -o json",
-                pods_json(("p", 1, True)),
+                PODS_READ,
+                settled(restarted={"itgraph-watch": 1, "itgraph-bot": 1}),
             ),
             *whole_run_rules(version=HEAD, marks=marks_set()),
         ],
@@ -2499,7 +2730,7 @@ def test_only_a_workload_with_a_new_template_is_put_back(
     )
 
     assert run.failed
-    assert "p restarted" in run.output
+    assert "itgraph-bot-0 restarted" in run.output
     undone = [" ".join(c["args"]) for c in run.called("undo")]
     assert len(undone) == 1
     assert "deployment/itgraph-bot" in undone[0]
@@ -2512,21 +2743,15 @@ def test_a_database_that_restarts_while_settling_fails_and_stays(
         tmp_path,
         "main",
         rules=[
-            rule(
-                "get pods -l app=itgraph-postgres",
-                pods_json(("db", 0, True)),
-                times=1,
-            ),
-            rule(
-                "get pods -l app=itgraph-postgres", pods_json(("db", 1, True))
-            ),
+            rule(PODS_READ, settled(), times=1),
+            rule(PODS_READ, settled(restarted={"itgraph-postgres": 1})),
             *whole_run_rules(version=HEAD, marks=marks_set()),
         ],
         extra={"__itgraph_now_hour": 12},
     )
 
     assert run.failed
-    assert "db restarted" in run.output
+    assert "itgraph-postgres-0 restarted" in run.output
     assert run.called("undo") == []
 
 
@@ -2570,6 +2795,13 @@ def test_a_collector_a_dead_run_stopped_is_taken_up_again(
 
     assert not run.failed, run.output
     assert "scaled to zero by hand" not in run.output
+    # Started again, and the marks that told of the stop taken off both: read
+    # among the workloads as they now are, and from nowhere else.
+    cleared = [
+        call["args"][call["args"].index("deployment") + 1]
+        for call in run.called("annotate", "itgraph/stopped-by-run-")
+    ]
+    assert sorted(cleared) == ["itgraph-bot", "itgraph-watch"]
 
 
 def test_a_class_that_deletes_its_volume_is_refused_before_any_claim(
@@ -2661,7 +2893,9 @@ def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
     tmp_path: Path,
 ) -> None:
     """Each old CronJob would go on launching the previous release's image and
-    arguments beside `itgraph-tg-*`: deleted by name, in the run that applies."""
+    arguments beside `itgraph-tg-*`: what stands of them is read in one call
+    and deleted by name, in the run that applies."""
+    retired = ("itgraph-baselines", "itgraph-weekly", "itgraph-offer")
     run = run_role(
         tmp_path,
         "main",
@@ -2669,6 +2903,7 @@ def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
         rules=[
             rule("^diff ", rc=1),
             rule("get namespace itgraph-b", "namespace/itgraph-b"),
+            standing(*[f"cronjob.batch/{name}" for name in retired]),
             *pod_answers("itgraph-check-proxied", phase="Failed"),
             *pod_answers(
                 "itgraph-check-collector", phase="Failed", logs=ROUTE
@@ -2678,8 +2913,9 @@ def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
     )
 
     assert not run.failed, run.output
-    for name in ("itgraph-baselines", "itgraph-weekly", "itgraph-offer"):
-        assert run.called("delete", "cronjob", name, "--ignore-not-found")
+    assert [name for name in deleted(run) if name.startswith("cronjob.")] == [
+        f"cronjob.batch/{name}" for name in retired
+    ]
 
 
 DUMP = "/tmp/fake-dump.dump"
@@ -3140,31 +3376,24 @@ def test_trials_with_both_waits_to_spare_are_run(tmp_path: Path) -> None:
 
 # --- the bot's public route, taken away ----------------------------------------
 
-# What a route renders, as `kind name`. The first three are of kinds every
-# cluster has. The rest are of kinds not every cluster does — the end-to-end
-# cluster has neither — and a delete naming a kind the server lacks fails: they
-# go only where the cluster says it has the kind.
+# What a route renders, as `kubectl get -o name` names what stands of it. The
+# first three are of kinds every cluster has. The rest are of kinds not every
+# cluster does — the end-to-end cluster has neither — and a call naming a kind
+# the server lacks fails whole, a read with `--ignore-not-found` as much as a
+# delete: they go only where the cluster says it has the kind.
 BUILT_IN_OF_THE_ROUTE = (
-    "ingress itgraph-bot",
-    "networkpolicy itgraph-bot-ingress",
-    "networkpolicy itgraph-acme-solver",
+    "ingress.networking.k8s.io/itgraph-bot",
+    "networkpolicy.networking.k8s.io/itgraph-bot-ingress",
+    "networkpolicy.networking.k8s.io/itgraph-acme-solver",
 )
 OF_OTHER_KINDS = (
-    "middleware strip-prefix",
-    "certificate itgraph-bot-tls",
-    "secret itgraph-bot-tls",
+    "middleware.traefik.io/strip-prefix",
+    "certificate.cert-manager.io/itgraph-bot-tls",
+    "secret/itgraph-bot-tls",
 )
+# Those kinds as `kubectl api-resources -o name` names them.
 TRAEFIK = "middlewares.traefik.io"
 CERT_MANAGER = "certificates.cert-manager.io"
-
-
-def deleted(run: Run) -> list[str]:
-    """Each delete a run made, as `kind name`."""
-    return [
-        " ".join(call["args"][call["args"].index("delete") + 1 :][:2])
-        for call in run.calls
-        if "delete" in call["args"]
-    ]
 
 
 @contextmanager
@@ -3204,16 +3433,18 @@ def _fake_telegram_webhook() -> Iterator[str]:
 
 
 @pytest.mark.parametrize(
-    ("route", "has", "gone"),
+    ("route", "has", "stands"),
     [
         # No route, on a cluster with neither kind: what a test environment and
-        # the end-to-end cluster are given, and what such a cluster can delete.
+        # the end-to-end cluster are given, and all of the route that stands is
+        # of kinds every cluster has.
         ({}, (), BUILT_IN_OF_THE_ROUTE),
         # No route, on a cluster with both kinds: nothing of it is left behind.
         ({}, (TRAEFIK, CERT_MANAGER), BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS),
-        # No route, with Traefik's kind alone: what that kind holds, and no more.
+        # No route, with Traefik's kind alone: what stands of it is taken, and
+        # the certificate's kind is in no call.
         ({}, (TRAEFIK,), BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS[:1]),
-        # A route: nothing of it is deleted.
+        # A route: none of it is to go, and the cluster is not asked what it has.
         (
             PUBLIC_ROUTE | {"itgraph_cluster_issuer": "letsencrypt"},
             (TRAEFIK, CERT_MANAGER),
@@ -3226,8 +3457,10 @@ def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
     tmp_path: Path,
     route: dict[str, Any],
     has: tuple[str, ...],
-    gone: tuple[str, ...],
+    stands: tuple[str, ...],
 ) -> None:
+    """What stands of the route is read in one call and deleted, each by name:
+    only what stands, and a kind the cluster has not is in no call."""
     with _fake_telegram_webhook() if route else nullcontext() as api_base:
         extra: dict[str, Any] = {**route, "__itgraph_now_hour": 12}
         if api_base is not None:
@@ -3236,6 +3469,7 @@ def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
             tmp_path,
             "main",
             rules=[
+                standing(*stands),
                 *whole_run_rules(version=HEAD, marks=marks_set()),
                 *(
                     [rule("api-resources", "\n".join(has) + "\n")]
@@ -3248,9 +3482,15 @@ def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
 
     assert not run.failed, run.output
     of_the_route = BUILT_IN_OF_THE_ROUTE + OF_OTHER_KINDS
-    assert [call for call in deleted(run) if call in of_the_route] == list(
-        gone
+    assert [name for name in deleted(run) if name in of_the_route] == list(
+        stands
     )
+    [read] = run.called("get", "deployment/itgraph-console")
+    asked = " ".join(read["args"])
+    for kind in (TRAEFIK, CERT_MANAGER):
+        assert (f"{kind}/" in asked) == (kind in has and not route)
+    # Only a run that takes a route away has a use for the cluster's kinds.
+    assert bool(run.called("api-resources")) == (not route)
     assert WEBHOOK_SECRET not in run.output
     assert not [
         call for call in run.calls if WEBHOOK_SECRET in " ".join(call["args"])

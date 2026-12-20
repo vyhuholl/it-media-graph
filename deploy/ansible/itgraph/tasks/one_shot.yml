@@ -3,11 +3,9 @@
 # __itgraph_shot_result. Given __itgraph_shot: a name, a deadline, the containers
 # and any volumes; pod.yaml.j2 fills the envelope. The deadline bounds the wait
 # below, so it always ends.
-
-- name: "Clear what a killed run left - {{ __itgraph_shot.name }}"
-  ansible.builtin.command:
-    argv: "{{ __itgraph_in_namespace + ['delete', 'pod', __itgraph_shot.name, '--ignore-not-found'] }}"
-  changed_when: false
+#
+# A pod of the same name left by a run that was killed is none of this file's to
+# clear: under the lock there is none (tasks/leftovers.yml).
 
 - name: "Start the pod - {{ __itgraph_shot.name }}"
   ansible.builtin.command:

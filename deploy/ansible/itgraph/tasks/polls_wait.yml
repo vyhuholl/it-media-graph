@@ -1,0 +1,35 @@
+---
+# The wait for a poll newer than the collector's start, outside quiet hours.
+# Included by polls.yml where the wait can mean something.
+
+- name: Read when the collector started
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_in_namespace + ['get', 'pods', '-l', 'app=itgraph-watch',
+         '-o', 'jsonpath={.items[0].status.containerStatuses[0].state.running.startedAt}'] }}
+  register: __itgraph_tg_watch_started
+  changed_when: false
+
+- name: Wait for a poll newer than its start
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_psql_query + ["SELECT count(*) FROM tg_poll_state WHERE last_polled_at > '"
+         ~ __itgraph_tg_watch_started.stdout | trim ~ "'::timestamptz"] }}
+  register: __itgraph_tg_polls_newer
+  until: __itgraph_tg_polls_newer.stdout | trim | int > 0
+  retries: "{{ __itgraph_tg_polls_retries | default(30) }}"
+  delay: "{{ __itgraph_tg_polls_delay | default(10) }}"
+  changed_when: false
+  failed_when: false
+
+- name: Assert polls advance
+  ansible.builtin.assert:
+    that: __itgraph_tg_polls_newer.stdout | trim | int > 0
+    fail_msg: >-
+      The collector has concluded no poll since it started, five minutes ago, outside quiet hours. Its log:
+      `kubectl -n {{ itgraph_namespace }} logs deployment/itgraph-watch`.
+    quiet: true
+
+- name: Note that polls advance
+  ansible.builtin.set_fact:
+    __itgraph_tg_polls_report: advancing

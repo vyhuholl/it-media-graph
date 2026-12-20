@@ -5,7 +5,9 @@
     this fills the rest of the envelope every one-shot pod carries, so
     INFRASTRUCTURE.md's requirement 7 is stated here and nowhere else. A
     container that carries no security context gets the standard one; the
-    collector's trial passes the whole watch container, which has its own.
+    collector's trial passes the whole watch container, which has its own. Every one
+    carries the one-shot label, by which the pods a killed run left are found
+    (tasks/leftovers.yml).
 
     It waits a moment before it does anything. The cluster's network policies reach a
     new pod a fraction of a second after it starts, and until then the database and
@@ -46,5 +48,5 @@ kind: Pod
 metadata:
   name: {{ __itgraph_shot.name }}
   namespace: {{ itgraph_namespace | to_json }}
-  labels: {{ ({'app': __itgraph_shot.name} | combine(__itgraph_shot.labels | default({}))) | to_json }}
+  labels: {{ ({'app': __itgraph_shot.name, 'itgraph/one-shot': 'true'} | combine(__itgraph_shot.labels | default({}))) | to_json }}
 spec: {{ spec | to_json }}

@@ -1,0 +1,21 @@
+---
+# What a run that did not finish left: the pods it ran once and never deleted,
+# having been killed between starting one and reading it. Every pod the role runs
+# once carries the one label (templates/pod.yaml.j2), and none is at work a moment
+# after the lock changes hands — so under the lock each of them is a leftover, by
+# definition. Read in one call and taken away in a call each: on a namespace with
+# none, the one call. Without it the pod a killed run left would refuse the next
+# run's of the same name.
+
+- name: Read the pods a killed run left
+  ansible.builtin.command:
+    argv: >-
+      {{ __itgraph_in_namespace + ['get', 'pod', '-l', __itgraph_one_shot_label, '-o', 'name'] }}
+  register: __itgraph_left_running
+  changed_when: false
+
+- name: Delete the pods a killed run left
+  ansible.builtin.command:
+    argv: "{{ __itgraph_in_namespace + ['delete', item] }}"
+  loop: "{{ __itgraph_left_running.stdout_lines }}"
+  changed_when: false
