@@ -644,7 +644,7 @@ Where a video is summarized from its English track, the same request SHALL also 
 
 ### Requirement: An Answer Is Split And Its Russian Part Cannot Refuse The Video
 
-An answer SHALL be split at its divider lines: its first part is the English summary, read as every answer was before, and its second the Russian text, stored beside it. An answer with no divider SHALL be stored as the English summary alone. A Russian text longer than three times the word limit SHALL NOT be stored and SHALL NOT refuse the video. A summary made again SHALL be replaced whole, its Russian text with it.
+An answer SHALL be split at its divider lines: its first part is the English summary, read as every answer was before, and its second the Russian text, stored beside it. With no divider, it SHALL be split at the first blank line that parts Latin letters from Cyrillic, and is the English summary alone where none does. A Russian text longer than three times the word limit SHALL NOT be stored and SHALL NOT refuse the video. A summary made again SHALL be replaced whole, its Russian text with it.
 
 #### Scenario: Two texts
 
@@ -652,7 +652,13 @@ An answer SHALL be split at its divider lines: its first part is the English sum
 - **WHEN** it arrives
 - **THEN** the English summary is stored with the Russian text beside it
 
-#### Scenario: No divider
+#### Scenario: No divider, two texts
+
+- **GIVEN** an answer holding an English summary, a blank line and a text in Russian, and no divider
+- **WHEN** it arrives
+- **THEN** the English summary is stored with the Russian text beside it
+
+#### Scenario: No divider, English alone
 
 - **GIVEN** an answer holding an English summary and no divider
 - **WHEN** it arrives

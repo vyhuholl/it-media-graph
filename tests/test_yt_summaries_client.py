@@ -380,11 +380,11 @@ async def test_an_answer_in_two_texts_gives_the_summary_and_its_russian(
     )
 
 
-async def test_an_answer_with_no_divider_is_the_summary_alone(
+async def test_an_answer_in_english_alone_with_no_divider_is_the_summary_alone(
     provider: Provider, spent: Spent
 ) -> None:
-    """As every answer was read before there were two: stored as the
-    summary, refused for nothing."""
+    """One text, and no divider to part it by: stored as the summary,
+    refused for nothing."""
     provider.answers.append(answered("An invented summary."))
 
     answer = await _ask(video(), spent)
@@ -392,6 +392,51 @@ async def test_an_answer_with_no_divider_is_the_summary_alone(
     assert answer == Answer(
         text="An invented summary.", input_tokens=400, output_tokens=60
     )
+
+
+async def test_english_paragraphs_before_the_russian_keep_their_place(
+    provider: Provider, spent: Spent
+) -> None:
+    """The blank line that parts the languages is found past the English
+    text's own: every English paragraph stays in the summary, as written."""
+    provider.answers.append(
+        answered(f"An invented summary.\n\nMore of it.\n\n{RUSSIAN}")
+    )
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.\n\nMore of it.",
+        input_tokens=400,
+        output_tokens=60,
+        text_ru=RUSSIAN,
+    )
+
+
+async def test_an_english_summary_naming_a_thing_in_cyrillic_is_not_parted(
+    provider: Provider, spent: Spent
+) -> None:
+    """A Cyrillic name in an English paragraph is no Russian text: the
+    answer is the summary, whole."""
+    text = "An invented summary about Яндекс.\n\nMore of it."
+    provider.answers.append(answered(text))
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(text=text, input_tokens=400, output_tokens=60)
+
+
+async def test_an_answer_written_in_russian_alone_is_not_parted(
+    provider: Provider, spent: Spent
+) -> None:
+    """No English before the blank line, so no two texts to part: stored
+    as it came, as every answer was."""
+    text = f"{RUSSIAN}\n\nЕщё одно предложение."
+    provider.answers.append(answered(text))
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(text=text, input_tokens=400, output_tokens=60)
 
 
 async def test_dividers_around_the_texts_are_no_piece(

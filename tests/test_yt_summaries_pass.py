@@ -200,11 +200,30 @@ async def test_a_video_answered_in_two_texts_stores_both(
     assert (row.text, row.text_ru) == ("An invented summary.", RUSSIAN)
 
 
+async def test_an_answer_with_no_divider_stores_both_texts_where_they_part(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """The shape the model gives a third of its answers: the English
+    summary, a blank line, the Russian text. Stored as two texts, and not
+    counted among the videos stored in English alone."""
+    video = await _videos(database, 1)
+    provider.answers = [answered(f"An invented summary.\n\n{RUSSIAN}")]
+
+    summary_ = await _run(database, pace)
+
+    assert summary_.line() == (
+        f"due 1, summarized 1, refused 0, requests 1, tokens {TOKENS}, complete"
+    )
+    row = await summary(database, video)
+    assert row is not None
+    assert (row.text, row.text_ru) == ("An invented summary.", RUSSIAN)
+
+
 async def test_the_line_counts_the_videos_stored_in_english_alone(
     database: Database, provider: Provider, ceilings: None, pace: Pace
 ) -> None:
-    """An answer with no divider: the video is summarized all the same,
-    and counted for the line to say."""
+    """An answer in English alone, with no divider: the video is
+    summarized all the same, and counted for the line to say."""
     videos = await _videos(database, 1, 2, 3)
     provider.answers = [
         answered(),

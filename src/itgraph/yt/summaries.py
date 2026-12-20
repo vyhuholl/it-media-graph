@@ -15,11 +15,11 @@ The instruction's wording lives here, and is what the pilot calibrates.
 An English track is asked for two texts in one answer: the summary in
 English, a line holding a divider alone, and the same in Russian —
 written for readers who write in Russian, and shown to them alone. The
-answer is parted at its divider lines, and what cannot be parted is the
-English summary's: an answer with no divider is the summary alone, as
-every answer was, and a Russian text that cannot be stored is left out
-and never refuses the video. A Russian track is asked for its summary
-alone.
+answer is parted at its divider lines; with no divider, at the blank line
+that parts an English text from a Russian one. What cannot be parted is
+the English summary's, as every answer was, and a Russian text that
+cannot be stored is left out and never refuses the video. A Russian
+track is asked for its summary alone.
 
 What an answer is, is read from its status and its body. A 429 is how a
 provider says a cap is reached: it ends the run, which waits — unless
@@ -37,6 +37,7 @@ run's error and a log line as a mark.
 """
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -384,16 +385,53 @@ def _count(value: Any) -> int:
     )
 
 
+# A blank line: what parts one paragraph of an answer from the next.
+_BLANK_LINES = re.compile(r"\n\s*\n")
+# What a paragraph with no divider above it is judged by: the Russian text
+# is written in Cyrillic, whatever things it names in Latin letters.
+_LATIN = re.compile(r"[A-Za-z]")
+_CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+
+
+def _letters(text: str) -> tuple[int, int]:
+    """How many letters a text holds in the Latin alphabet, and in Cyrillic."""
+    return len(_LATIN.findall(text)), len(_CYRILLIC.findall(text))
+
+
+def _parted(text: str) -> tuple[str, str | None]:
+    """An answer with no divider line, in its two texts.
+
+    Cut at the first blank line that parts a paragraph written in Cyrillic
+    from a text before it written in Latin letters: the shape the model
+    gives a third of its two-text answers — the English summary, a blank
+    line, the Russian text, and no divider. An answer with no such line is
+    the English summary alone, as every answer was read before there were
+    two: one in English alone, or one written in another order, which no
+    rule here can part.
+    """
+    for blank in _BLANK_LINES.finditer(text):
+        after = text[blank.end() :]
+        paragraph = _BLANK_LINES.split(after, maxsplit=1)[0]
+        latin, cyrillic = _letters(paragraph)
+        if cyrillic <= latin:
+            continue
+        before = text[: blank.start()]
+        latin, cyrillic = _letters(before)
+        if latin <= cyrillic:
+            break
+        return before.strip(), after.strip()
+    return text, None
+
+
 def _in_two(text: str) -> tuple[str, str | None]:
     """An answer to an English track in its two texts: the English summary,
-    and the Russian text where the answer holds one after a divider.
+    and the Russian text where the answer holds one.
 
-    Cut at its divider lines, and the empty pieces dropped. One piece is
-    the summary alone, as every answer was read before there were two;
-    two are the summary and the Russian text; three or more give the
-    summary and no Russian text — a divider used as a rule inside a text
-    is an answer that cannot be parted, and the English side is not made
-    to pay for it.
+    Cut at its divider lines, and the empty pieces dropped. Two pieces are
+    the summary and the Russian text; three or more give the summary and no
+    Russian text — a divider used as a rule inside a text is an answer that
+    cannot be parted, and the English side is not made to pay for it. One
+    piece is an answer with no divider, parted by ``_parted``.
     """
     pieces: list[str] = []
     held: list[str] = []
@@ -407,7 +445,9 @@ def _in_two(text: str) -> tuple[str, str | None]:
     kept = [piece for piece in pieces if piece]
     if len(kept) == 2:
         return kept[0], kept[1]
-    return (kept[0] if kept else ""), None
+    if len(kept) > 2 or not kept:
+        return (kept[0] if kept else ""), None
+    return _parted(kept[0])
 
 
 def _answer(payload: Any, words: int, spent: Spent, *, in_two: bool) -> Answer:
