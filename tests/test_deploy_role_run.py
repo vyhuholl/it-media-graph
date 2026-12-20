@@ -2014,25 +2014,25 @@ def test_a_pod_not_ready_fails_and_what_this_run_did_not_change_stays(
     assert run.called("undo") == []
 
 
-@pytest.mark.parametrize("workload", LONG_RUNNING)
 def test_a_pod_of_any_long_running_workload_is_read_in_the_one_call(
-    tmp_path: Path, workload: str
+    tmp_path: Path,
 ) -> None:
-    """Every workload's pods in one call, each known by its own label: a restart of
-    the last of them is found no less than one of the first, and named as its
-    workload's."""
+    """Every workload's pods in one call, each known by its own label: a restart
+    of any of them is found and named as its workload's, the last no less than
+    the first."""
     run = run_role(
         tmp_path,
         "settle",
         rules=[
             rule(PODS_READ, settled(), times=1),
-            rule(PODS_READ, settled(restarted={workload: 1})),
+            rule(PODS_READ, settled(restarted=dict.fromkeys(LONG_RUNNING, 1))),
         ],
         extra={**SETTLE, "__itgraph_long_running": list(LONG_RUNNING)},
     )
 
     assert run.failed
-    assert f"{workload}-0 restarted, last exit Error 1" in run.output
+    for workload in LONG_RUNNING:
+        assert f"{workload}-0 restarted, last exit Error 1" in run.output
     # One call a reading, whatever the workloads.
     assert len(run.called("get", "pods")) == 2
 
@@ -2356,74 +2356,6 @@ def assert_no_secret_anywhere(run: Run, name: str = "a") -> None:
             assert secret not in " ".join(call["args"]), secret
 
 
-def test_a_first_run_on_a_live_namespace_stops_writers_first(
-    tmp_path: Path,
-) -> None:
-    left_by_the_previous_path = (
-        "deployment.apps/itgraph-console",
-        "cronjob.batch/itgraph-alerts",
-        "cronjob.batch/itgraph-score",
-        "secret/itgraph-env",
-    )
-    run = run_role(
-        tmp_path,
-        "main",
-        rules=[
-            rule("^diff ", rc=1),
-            standing(*left_by_the_previous_path),
-            *whole_run_rules(version=OLD),
-        ],
-        extra={"__itgraph_now_hour": 12},
-    )
-
-    assert not run.failed, run.output
-    joined = run.joined()
-
-    def first(word: str) -> int:
-        return next(i for i, call in enumerate(joined) if word in call)
-
-    # Stopped, then the database, then the migration, then the workloads.
-    assert first("scale deployment itgraph-watch --replicas=0") < first(
-        "rollout status statefulset/itgraph-postgres"
-    )
-    assert first("patch cronjob") < first(
-        "rollout status statefulset/itgraph-postgres"
-    )
-    assert first("rollout status statefulset/itgraph-postgres") < first(
-        "get pod itgraph-migrate"
-    )
-    assert first("get pod itgraph-migrate") < first(
-        "rollout status deployment/itgraph-bot"
-    )
-    assert first("get pod itgraph-check-session") < first(
-        "rollout status deployment/itgraph-watch"
-    )
-    # The label comes last of everything.
-    assert first("label namespace") > first(
-        "rollout status deployment/itgraph-watch"
-    )
-    # The schedules go back at the end, and the operator's suspended one is
-    # never touched.
-    assert PUTTING_BACK in " ".join(joined)
-    assert not [
-        call for call in joined if "patch cronjob itgraph-tg-baselines" in call
-    ]
-    assert report_of(run).endswith("put back: 0")
-
-    # By name, and never a claim.
-    assert not [
-        call for call in joined if " delete " in f" {call} " and "pvc" in call
-    ]
-    # Exactly what stands, and nothing else: read in one call, deleted each.
-    assert [
-        name
-        for name in deleted(run)
-        if "/" in name and not name.startswith("pod/")
-    ] == list(left_by_the_previous_path)
-    assert_no_secret_anywhere(run)
-    assert "migration:" in run.output
-
-
 def test_a_run_with_nothing_to_change_stops_and_restarts_nothing(
     tmp_path: Path,
 ) -> None:
@@ -2520,6 +2452,15 @@ SAID = (
 )
 
 
+# What the run sends for a reader whose password was taken away: the logins
+# ended, and the role unable to log in again.
+READERS_TAKEN_AWAY = (
+    "ALTER ROLE itgraph_reader NOLOGIN PASSWORD NULL;"
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+    "WHERE usename = 'itgraph_reader' AND pid <> pg_backend_pid();\n"
+)
+
+
 def patched_schedules(run: Run) -> list[tuple[str, str]]:
     """Each patch of a schedule, in order: which, and with what."""
     return [
@@ -2537,39 +2478,21 @@ def report_of(run: Run) -> str:
     return report.rstrip('"')
 
 
-def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_nothing(
+def test_a_first_run_stops_writers_first_and_puts_back_what_a_run_left(
     tmp_path: Path,
 ) -> None:
-    run = run_role(
-        tmp_path,
-        "main",
-        rules=[
-            rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
-            *whole_run_rules(version=HEAD, marks=marks_set()),
-        ],
-        extra={"__itgraph_now_hour": 12},
+    left_by_the_previous_path = (
+        "deployment.apps/itgraph-console",
+        "cronjob.batch/itgraph-alerts",
+        "cronjob.batch/itgraph-score",
+        "secret/itgraph-env",
     )
-
-    assert not run.failed, run.output
-    # Their mark made them this run's, though it suspended none of its own. The
-    # one the interrupted run had already put back is not found, and the
-    # operator's is left as it was.
-    assert sorted(patched_schedules(run)) == [
-        ("itgraph-yt-refresh", PUTTING_BACK),
-        ("itgraph-yt-subtitles", PUTTING_BACK),
-    ]
-    assert run.output.count(SAID) == 1
-    assert report_of(run).endswith("put back: 2")
-
-
-def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_writers(
-    tmp_path: Path,
-) -> None:
     run = run_role(
         tmp_path,
         "main",
         rules=[
             rule("^diff ", rc=1),
+            standing(*left_by_the_previous_path),
             rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
             *whole_run_rules(version=OLD),
         ],
@@ -2577,9 +2500,34 @@ def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_writers
     )
 
     assert not run.failed, run.output
-    # Its own three suspended and marked, the two left ones never suspended
-    # again, the operator's never touched; and all five put back at the end.
-    # A loop over a difference goes in no order of its own.
+    joined = run.joined()
+
+    def first(word: str) -> int:
+        return next(i for i, call in enumerate(joined) if word in call)
+
+    # Stopped, then the database, then the migration, then the workloads.
+    assert first("scale deployment itgraph-watch --replicas=0") < first(
+        "rollout status statefulset/itgraph-postgres"
+    )
+    assert first("patch cronjob") < first(
+        "rollout status statefulset/itgraph-postgres"
+    )
+    assert first("rollout status statefulset/itgraph-postgres") < first(
+        "get pod itgraph-migrate"
+    )
+    assert first("get pod itgraph-migrate") < first(
+        "rollout status deployment/itgraph-bot"
+    )
+    assert first("get pod itgraph-check-session") < first(
+        "rollout status deployment/itgraph-watch"
+    )
+    # The label comes last of everything.
+    assert first("label namespace") > first(
+        "rollout status deployment/itgraph-watch"
+    )
+    # The schedules: its own three suspended and marked, the two left ones
+    # never suspended again, the operator's never touched; and all five put
+    # back at the end. A loop over a difference goes in no order of its own.
     patches = patched_schedules(run)
     assert sorted(patches) == sorted(
         [
@@ -2600,14 +2548,28 @@ def test_schedules_a_run_left_suspended_are_put_back_by_a_run_that_stops_writers
     assert run.output.count(SAID) == 1
     assert report_of(run).endswith("put back: 2")
 
+    # By name, and never a claim.
+    assert not [
+        call for call in joined if " delete " in f" {call} " and "pvc" in call
+    ]
+    # Exactly what stands, and nothing else: read in one call, deleted each.
+    assert [
+        name
+        for name in deleted(run)
+        if "/" in name and not name.startswith("pod/")
+    ] == list(left_by_the_previous_path)
+    assert_no_secret_anywhere(run)
+    assert "migration:" in run.output
 
-def test_schedules_a_run_left_suspended_are_put_back_when_the_run_fails(
+
+def test_a_failure_midway_puts_the_schedules_back_and_what_a_run_left(
     tmp_path: Path,
 ) -> None:
     run = run_role(
         tmp_path,
         "main",
         rules=[
+            rule("^diff ", rc=1),
             rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
             rule("rollout status statefulset/itgraph-postgres", rc=1),
             *whole_run_rules(version=OLD),
@@ -2616,6 +2578,12 @@ def test_schedules_a_run_left_suspended_are_put_back_when_the_run_fails(
     )
 
     assert run.failed
+    assert "next run of this role starts them" in run.output
+    assert run.called("delete", "lease")
+    # The database is for a person to read, and the message says where.
+    assert "this run does not put it back" in run.output
+    assert "deploy/runbook.md" in run.output
+    assert run.called("undo") == []
     # What it suspended and what it found left are put back all the same.
     assert sorted(
         name for name, put in patched_schedules(run) if put == PUTTING_BACK
@@ -2629,34 +2597,21 @@ def test_schedules_a_run_left_suspended_are_put_back_when_the_run_fails(
     assert run.output.count(SAID) == 1
 
 
-def test_a_new_password_for_another_role_stops_nothing(tmp_path: Path) -> None:
+def test_what_a_run_left_and_the_passwords_given_stop_no_writer(
+    tmp_path: Path,
+) -> None:
+    """Nothing of it is a reason to stop a writer: schedules a run that did
+    not finish left suspended, new passwords for three roles, and the
+    reader's taken away."""
     marks = json.loads(marks_set())
     for key in ("bot", "metrics", "reader"):
         marks["metadata"]["annotations"][f"itgraph/password-{key}"] = "other"
     run = run_role(
         tmp_path,
         "main",
-        rules=whole_run_rules(version=HEAD, marks=json.dumps(marks)),
-        extra={"__itgraph_now_hour": 12},
-    )
-
-    assert not run.failed, run.output
-    assert run.called("scale") == []
-    assert run.called("patch") == []
-    altered = [c["stdin"] for c in run.calls if "ALTER" in c["stdin"]]
-    assert len(altered) == 3
-    assert not [role for role in altered if "ROLE itgraph " in role]
-    assert_no_secret_anywhere(run)
-
-
-def test_taking_the_readers_password_away_stops_nothing(
-    tmp_path: Path,
-) -> None:
-    run = run_role(
-        tmp_path,
-        "main",
         rules=[
-            *whole_run_rules(version=HEAD, marks=marks_set()),
+            rule("get cronjobs", json.dumps(LEFT_BY_A_RUN)),
+            *whole_run_rules(version=HEAD, marks=json.dumps(marks)),
             rule("rolcanlogin", "t"),
         ],
         extra={
@@ -2667,16 +2622,21 @@ def test_taking_the_readers_password_away_stops_nothing(
 
     assert not run.failed, run.output
     assert run.called("scale") == []
-    assert run.called("patch") == []
-    altered = [c["stdin"] for c in run.calls if "ALTER" in c["stdin"]]
-    assert altered == [
-        (
-            "ALTER ROLE itgraph_reader NOLOGIN PASSWORD NULL;"
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE usename = 'itgraph_reader' AND pid <> pg_backend_pid();\n"
-        )
-    ]
     assert "restarted: none" in run.output
+    # The two left ones put back, though it suspended none of its own, and the
+    # operator's left as it was.
+    assert sorted(patched_schedules(run)) == [
+        ("itgraph-yt-refresh", PUTTING_BACK),
+        ("itgraph-yt-subtitles", PUTTING_BACK),
+    ]
+    assert run.output.count(SAID) == 1
+    assert report_of(run).endswith("put back: 2")
+    # Each role given a password has it set, the owner is not among them, and
+    # the reader's, taken away, ends its logins.
+    altered = [c["stdin"] for c in run.calls if "ALTER" in c["stdin"]]
+    assert len(altered) == 3
+    assert not [role for role in altered if "ROLE itgraph " in role]
+    assert READERS_TAKEN_AWAY in altered
     assert_no_secret_anywhere(run)
 
 
@@ -2840,56 +2800,7 @@ def test_a_warning_from_the_label_fails_the_run(tmp_path: Path) -> None:
     assert run.called("delete", "lease")
 
 
-def test_a_failure_midway_puts_the_schedules_back(tmp_path: Path) -> None:
-    run = run_role(
-        tmp_path,
-        "main",
-        rules=[
-            rule("^diff ", rc=1),
-            rule("rollout status statefulset/itgraph-postgres", rc=1),
-            *whole_run_rules(version=OLD),
-        ],
-        extra={"__itgraph_now_hour": 12},
-    )
-
-    assert run.failed
-    assert PUTTING_BACK in " ".join(run.joined())
-    assert "next run of this role starts them" in run.output
-    assert run.called("delete", "lease")
-    # The database is for a person to read, and the message says where.
-    assert "this run does not put it back" in run.output
-    assert "deploy/runbook.md" in run.output
-    assert run.called("undo") == []
-
-
-def test_a_run_where_collection_is_off(tmp_path: Path) -> None:
-    run = run_role(
-        tmp_path,
-        "main",
-        inputs="b",
-        rules=[
-            rule("^diff ", rc=1),
-            rule("get namespace itgraph-b", "namespace/itgraph-b"),
-            *pod_answers("itgraph-check-proxied", phase="Failed"),
-            *pod_answers(
-                "itgraph-check-collector", phase="Failed", logs=ROUTE
-            ),
-            *whole_run_rules(version=OLD),
-        ],
-    )
-
-    assert not run.failed, run.output
-    joined = " | ".join(run.joined())
-    # The collector is applied, at zero replicas, and never waited for.
-    assert "rollout status deployment/itgraph-watch" not in joined
-    assert "itgraph-check-session" not in joined
-    assert "itgraph-check-direct" not in joined
-    assert "get pod itgraph-check-collector" in joined
-    assert "polls: not collecting here" in run.output
-    assert_no_secret_anywhere(run, "b")
-
-
-def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
+def test_where_collection_is_off_a_run_deletes_the_schedules_their_new_names_replaced(
     tmp_path: Path,
 ) -> None:
     """Each old CronJob would go on launching the previous release's image and
@@ -2913,6 +2824,14 @@ def test_a_deploy_deletes_the_schedules_their_new_names_replaced(
     )
 
     assert not run.failed, run.output
+    joined = " | ".join(run.joined())
+    # The collector is applied, at zero replicas, and never waited for.
+    assert "rollout status deployment/itgraph-watch" not in joined
+    assert "itgraph-check-session" not in joined
+    assert "itgraph-check-direct" not in joined
+    assert "get pod itgraph-check-collector" in joined
+    assert "polls: not collecting here" in run.output
+    assert_no_secret_anywhere(run, "b")
     assert [name for name in deleted(run) if name.startswith("cronjob.")] == [
         f"cronjob.batch/{name}" for name in retired
     ]
@@ -3009,14 +2928,21 @@ def test_a_file_that_is_no_dump_touches_nothing(tmp_path: Path) -> None:
     assert run.changing() == []
 
 
-def test_a_restore_in_order(tmp_path: Path) -> None:
+def test_a_restore_in_order_puts_back_what_a_run_left_suspended(
+    tmp_path: Path,
+) -> None:
     dump = tmp_path / "real.dump"
     dump.write_bytes(b"fake dump bytes\n")
+    left = cronjobs(
+        ("itgraph-detect", False, False),
+        ("itgraph-tg-baselines", True, False),
+        ("itgraph-yt-refresh", True, True),
+    )
     run = run_role(
         tmp_path,
         "restore",
         inputs="b",
-        rules=restore_rules(),
+        rules=[rule("get cronjobs", json.dumps(left)), *restore_rules()],
         extra={**RESTORE, "itgraph_restore_from": str(dump)},
     )
 
@@ -3075,7 +3001,6 @@ def test_a_restore_in_order(tmp_path: Path) -> None:
     assert "session" not in " ".join(joined)
     [replace] = [call for call in joined if "dropdb --force itgraph" in call]
     assert "pg_restore --exit-on-error --no-owner -d itgraph" in replace
-    assert PUTTING_BACK in " ".join(joined)
     assert run.called("delete", "lease")
     assert "Delivered through the bot: an alert" in run.output
     # A synthetic video per language after Telegram's, delivered to both
@@ -3088,27 +3013,8 @@ def test_a_restore_in_order(tmp_path: Path) -> None:
     )
     assert "YouTube: to the topics en,ru" in run.output
     assert_no_secret_anywhere(run, "b")
-
-
-def test_a_restore_puts_back_what_a_run_left_suspended(tmp_path: Path) -> None:
-    dump = tmp_path / "real.dump"
-    dump.write_bytes(b"fake dump bytes\n")
-    left = cronjobs(
-        ("itgraph-detect", False, False),
-        ("itgraph-tg-baselines", True, False),
-        ("itgraph-yt-refresh", True, True),
-    )
-    run = run_role(
-        tmp_path,
-        "restore",
-        inputs="b",
-        rules=[rule("get cronjobs", json.dumps(left)), *restore_rules()],
-        extra={**RESTORE, "itgraph_restore_from": str(dump)},
-    )
-
-    assert not run.failed, run.output
-    # Its own, suspended and put back; the left one put back; the operator's
-    # as it was found.
+    # The schedules: its own, suspended and put back; the left one put back;
+    # the operator's as it was found.
     assert sorted(patched_schedules(run)) == sorted(
         [
             ("itgraph-detect", SUSPENDING),
