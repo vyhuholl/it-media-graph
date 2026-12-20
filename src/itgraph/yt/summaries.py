@@ -12,6 +12,15 @@ another provider is a change of inputs and not of code. One JSON object
 of settings is added to the body, for a switch of the provider's own.
 The instruction's wording lives here, and is what the pilot calibrates.
 
+An English track is asked for two texts in one answer: the summary in
+English, a line holding a divider alone, and the same in Russian —
+written for readers who write in Russian, and shown to them alone. The
+answer is parted at its divider lines, and what cannot be parted is the
+English summary's: an answer with no divider is the summary alone, as
+every answer was, and a Russian text that cannot be stored is left out
+and never refuses the video. A Russian track is asked for its summary
+alone.
+
 What an answer is, is read from its status and its body. A 429 is how a
 provider says a cap is reached: it ends the run, which waits — unless
 its code names an overload, a moment that a short wait mends, and then
@@ -40,6 +49,7 @@ from itgraph.config import Settings, settings
 from itgraph.db.models import YtSubtitleLang
 
 __all__ = [
+    "DIVIDER",
     "ERROR_CHARS",
     "TEMPERATURE",
     "TIMEOUT_SECONDS",
@@ -87,13 +97,40 @@ ERROR_CHARS = 200
 
 LANGUAGES = {YtSubtitleLang.EN: "English", YtSubtitleLang.RU: "Russian"}
 
-INSTRUCTION = (
+# How many texts a track's answer holds, and so what its limit of tokens has
+# to hold: an English track's the summary and its Russian, one a track.
+TEXTS = {YtSubtitleLang.EN: 2, YtSubtitleLang.RU: 1}
+
+# What parts the two texts of an answer to an English track: a line holding
+# this alone, between them.
+DIVIDER = "---"
+
+_ABOUT = (
     "You are given a video's title, its description and the lines of its "
     "subtitles, in order. Write what the video is about: its subject and its "
-    "conclusion, naming things as the text names them. Write three to five "
-    "connected sentences in {language}, of at most {words} words. Prose "
-    "only: no list, no heading, no greeting, no restating of the title, and "
-    "no verdict on the video. Answer with the summary alone."
+    "conclusion, naming things as the text names them. "
+)
+_PROSE = (
+    "Prose only: no list, no heading, no greeting, no restating of the "
+    "title, and no verdict on the video. "
+)
+
+INSTRUCTION = (
+    _ABOUT
+    + "Write three to five connected sentences in {language}, of at most "
+    "{words} words. " + _PROSE + "Answer with the summary alone."
+)
+
+# An English track's: the summary, and then the same in Russian for a reader
+# who writes in Russian — things named as the English text names them.
+INSTRUCTION_IN_TWO = (
+    _ABOUT
+    + "Write it twice: three to five connected sentences in English, of at "
+    "most {words} words; then a line holding only {divider}; then the same "
+    "in three to five connected sentences in Russian, of at most {words} "
+    "words, naming things as the English text names them. "
+    + _PROSE
+    + "Answer with the two texts alone."
 )
 
 # Where an OpenAI-compatible provider answers a chat completion, joined on
@@ -208,11 +245,16 @@ class Video:
 
 @dataclass(frozen=True, slots=True)
 class Answer:
-    """A summary as the model wrote it, and what it cost."""
+    """A summary as the model wrote it, and what it cost.
+
+    ``text_ru`` is the same in Russian, where an English track's answer
+    held one that could be stored; ``None`` for every other answer.
+    """
 
     text: str
     input_tokens: int
     output_tokens: int
+    text_ru: str | None = None
 
 
 @dataclass(slots=True)
@@ -231,6 +273,15 @@ def transcript(lines: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
+def instruction(video: Video, config: Settings) -> str:
+    """What the model is asked for: the summary in the track's language —
+    and, where the track is English, the same in Russian after a divider."""
+    words = config.youtube_summaries_max_words
+    if TEXTS[video.lang] == 2:
+        return INSTRUCTION_IN_TWO.format(words=words, divider=DIVIDER)
+    return INSTRUCTION.format(language=LANGUAGES[video.lang], words=words)
+
+
 def messages(video: Video, config: Settings) -> list[dict[str, str]]:
     """One instruction, and one message holding the title, the description
     and the track's lines: nothing else of the database."""
@@ -239,24 +290,27 @@ def messages(video: Video, config: Settings) -> list[dict[str, str]]:
         sent += ["", "Description:", video.description]
     sent += ["", "Subtitles:", transcript(video.lines)]
     return [
-        {
-            "role": "system",
-            "content": INSTRUCTION.format(
-                language=LANGUAGES[video.lang],
-                words=config.youtube_summaries_max_words,
-            ),
-        },
+        {"role": "system", "content": instruction(video, config)},
         {"role": "user", "content": "\n".join(sent)},
     ]
 
 
 def body(video: Video, config: Settings) -> dict[str, Any]:
-    """The request's body: the model, the messages, and the rest beside."""
+    """The request's body: the model, the messages, and the rest beside.
+
+    The limit of tokens holds every text the track is asked for: the
+    longest answer to one text comes near what one text's limit allows, and
+    an answer cut off by its limit refuses the video.
+    """
     return {
         "model": config.youtube_summaries_model,
         "messages": messages(video, config),
         "temperature": TEMPERATURE,
-        "max_tokens": TOKENS_A_WORD * config.youtube_summaries_max_words,
+        "max_tokens": (
+            TOKENS_A_WORD
+            * config.youtube_summaries_max_words
+            * TEXTS[video.lang]
+        ),
         **config.youtube_summaries_request_extra,
     }
 
@@ -330,10 +384,39 @@ def _count(value: Any) -> int:
     )
 
 
-def _answer(payload: Any, words: int, spent: Spent) -> Answer:
+def _in_two(text: str) -> tuple[str, str | None]:
+    """An answer to an English track in its two texts: the English summary,
+    and the Russian text where the answer holds one after a divider.
+
+    Cut at its divider lines, and the empty pieces dropped. One piece is
+    the summary alone, as every answer was read before there were two;
+    two are the summary and the Russian text; three or more give the
+    summary and no Russian text — a divider used as a rule inside a text
+    is an answer that cannot be parted, and the English side is not made
+    to pay for it.
+    """
+    pieces: list[str] = []
+    held: list[str] = []
+    for line in text.split("\n"):
+        if line.strip() == DIVIDER:
+            pieces.append("\n".join(held).strip())
+            held = []
+        else:
+            held.append(line)
+    pieces.append("\n".join(held).strip())
+    kept = [piece for piece in pieces if piece]
+    if len(kept) == 2:
+        return kept[0], kept[1]
+    return (kept[0] if kept else ""), None
+
+
+def _answer(payload: Any, words: int, spent: Spent, *, in_two: bool) -> Answer:
     """A 200 as a summary, or the refusal that says why it is not one.
 
     The tokens are the run's whatever comes of the answer: they were spent.
+    Where ``in_two`` is, an English track's answer is parted first, and
+    the English summary is judged as every answer was: a Russian text too
+    long to store is left out, and refuses nothing.
     """
     usage = payload.get("usage") if isinstance(payload, dict) else None
     input_tokens = (
@@ -357,14 +440,20 @@ def _answer(payload: Any, words: int, spent: Spent) -> Answer:
         raise Refusal("the answer was cut off by its limit of tokens")
     if not text:
         raise Refusal("the answer is empty")
-    length = len(text.split())
+    english, russian = _in_two(text) if in_two else (text, None)
+    length = len(english.split())
     if length > TOO_LONG * words:
         raise Refusal(
             f"the answer is {length} words, over three times the limit "
             f"of {words}"
         )
+    if russian is not None and len(russian.split()) > TOO_LONG * words:
+        russian = None
     return Answer(
-        text=text, input_tokens=input_tokens, output_tokens=output_tokens
+        text=english,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        text_ru=russian,
     )
 
 
@@ -434,7 +523,12 @@ async def ask(
             f"the provider answered {status}: {_said(response, payload)}", key
         )
         if status == 200:
-            return _answer(payload, config.youtube_summaries_max_words, spent)
+            return _answer(
+                payload,
+                config.youtube_summaries_max_words,
+                spent,
+                in_two=TEXTS[video.lang] == 2,
+            )
         if status == 429:
             code = _code(payload)
             if code is not None:

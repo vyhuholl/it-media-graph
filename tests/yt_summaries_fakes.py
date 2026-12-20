@@ -63,13 +63,26 @@ class Provider:
         return [json.loads(request.content) for request in self.requests]
 
 
+# The same in Russian, as a provider that follows the instruction answers
+# an English track: the English summary, a line holding the divider alone,
+# then this.
+RUSSIAN = "Выдуманная аннотация."
+
+
+def in_two(english: str, russian: str = RUSSIAN) -> str:
+    """An answer to an English track as the instruction asks for it: the
+    English summary, the divider, the Russian text that says the same."""
+    return f"{english}\n---\n{russian}"
+
+
 def answered(
-    text: str = "An invented summary.",
+    text: str = in_two("An invented summary."),
     *,
     finish: str = "stop",
     usage: dict[str, int] | None = USAGE,
 ) -> httpx.Response:
-    """A summary as a chat completion answers one."""
+    """A summary as a chat completion answers one: an English track's in
+    two texts, and whatever text a test names otherwise."""
     return httpx.Response(
         200,
         json={

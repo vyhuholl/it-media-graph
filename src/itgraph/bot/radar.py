@@ -95,12 +95,16 @@ async def deliver_radar(
             alert = await session.get(YtAlert, copy.alert_id)
         if alert is None:
             continue
+        # The summary in Russian where one is stored: the radar writes to
+        # readers who write in Russian, and its destination is a chat's
+        # and no topic's, so it says so where a topic is told by its route.
         text = await queue.render(
             database,
             pending(alert),
             destination,
             now=now,
             heading=RADAR_HEADING,
+            russian=True,
         )
         if text is None:
             async with database.session() as session:

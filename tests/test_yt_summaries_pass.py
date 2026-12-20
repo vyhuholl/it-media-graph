@@ -19,6 +19,7 @@ from yt_summaries_fakes import (
     KEY,
     MODEL,
     NOW,
+    RUSSIAN,
     Pace,
     Provider,
     answered,
@@ -66,6 +67,7 @@ HALTED = YtSummaryRunOutcome.HALTED
 FAILED = YtSummaryRunOutcome.FAILED
 
 EN = YtSubtitleLang.EN
+RU = YtSubtitleLang.RU
 MINUTE = timedelta(minutes=1)
 
 # What one answer names: the tokens the stand-in's answer carries.
@@ -178,6 +180,64 @@ async def test_a_run_asks_for_what_is_due_one_video_at_a_time(
     ) == (3, 3, 0, 3, 3 * 400, 3 * 60)
     assert (run.error, run.wait_until, run.resumed_at) == (None, None, None)
     assert (run.started_at, run.finished_at) == (NOW, NOW)
+
+
+async def test_a_video_answered_in_two_texts_stores_both(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """The English summary as every answer's, and its Russian beside it;
+    the line says nothing of a video stored in English alone."""
+    video = await _videos(database, 1)
+    provider.answers = [answered()]
+
+    summary_ = await _run(database, pace)
+
+    assert summary_.line() == (
+        f"due 1, summarized 1, refused 0, requests 1, tokens {TOKENS}, complete"
+    )
+    row = await summary(database, video)
+    assert row is not None
+    assert (row.text, row.text_ru) == ("An invented summary.", RUSSIAN)
+
+
+async def test_the_line_counts_the_videos_stored_in_english_alone(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """An answer with no divider: the video is summarized all the same,
+    and counted for the line to say."""
+    videos = await _videos(database, 1, 2, 3)
+    provider.answers = [
+        answered(),
+        answered("An invented summary."),
+        answered(),
+    ]
+
+    summary_ = await _run(database, pace)
+
+    assert summary_.line() == (
+        f"due 3, summarized 3, refused 0, requests 3, tokens {3 * TOKENS}, "
+        "complete; 1 in english only"
+    )
+    stored = [await summary(database, video) for video in videos]
+    assert [row.text_ru if row else None for row in stored] == [
+        RUSSIAN,
+        None,
+        RUSSIAN,
+    ]
+
+
+async def test_a_summary_made_from_a_russian_track_is_not_one_in_english_alone(
+    database: Database, provider: Provider, ceilings: None, pace: Pace
+) -> None:
+    """A Russian track's answer holds no second text, and is not counted."""
+    await seed(database, 1, lang=RU)
+    provider.answers = [answered("Выдуманная аннотация.")]
+
+    summary_ = await _run(database, pace)
+
+    assert summary_.line() == (
+        f"due 1, summarized 1, refused 0, requests 1, tokens {TOKENS}, complete"
+    )
 
 
 async def test_a_request_carries_the_video_s_title_its_description_and_its_lines(

@@ -34,6 +34,7 @@ from test_alert_summaries_db import (
 )
 from test_bot_tg import Recorder
 from yt_alert_seed import CHAPTERS, describe, fake_video
+from yt_summaries_fakes import RUSSIAN
 from yt_summaries_seed import store_track, written
 
 from itgraph.bot.app import BATCH, BotStats, Edit, configured_queues
@@ -158,11 +159,15 @@ def claimed(alert: int, number: int) -> yt.YtPendingAlert:
     )
 
 
-def topic(number: int) -> Destination:
-    """One of the configured YouTube topics: the English, or the Russian
-    where ``number`` is the second."""
-    destinations = [d for _, ds in configured_queues() for d in ds]
-    return destinations[number - 1]
+def topic(route: YtAlertRoute) -> Destination:
+    """One of the chat's configured YouTube topics, by its route. (Telegram's
+    destination is among the configured ones too, and first.)"""
+    return next(
+        destination
+        for _, destinations in configured_queues()
+        for destination in destinations
+        if destination.route is route
+    )
 
 
 async def alerted_video(
@@ -230,7 +235,7 @@ async def test_only_the_summary_is_added(database: Database) -> None:
         database, delivered_at=DELIVERED, summarized_at=None
     )
     sent = await YoutubeQueue().render(
-        database, claimed(alert, 1), topic(1), now=DELIVERED
+        database, claimed(alert, 1), topic(EN), now=DELIVERED
     )
     assert sent == message(1, summary=None)
 
@@ -244,6 +249,100 @@ async def test_only_the_summary_is_added(database: Database) -> None:
     assert text == sent.replace(
         "\n\nhttps://", "\n\n📝 <i>An invented summary.</i>\n\nhttps://"
     )
+
+
+# A Russian channel's video, its summary made from an English track as
+# most of them are, and the same in Russian beside it where said.
+async def a_russian_video(
+    database: Database, *, in_russian: str | None = RUSSIAN
+) -> int:
+    """A `ru` channel's video with an alert about it, delivered to the
+    Russian topic without a summary, and a summary of the video stored
+    since — with the same in Russian beside it where ``in_russian`` is
+    given. Returns the alert's id."""
+    alert = await alerted_video(
+        database, 1, lang=YtLang.RU, route=RU, summarized_at=None
+    )
+    await store_track(database, fake_video(1))
+    await written(
+        database,
+        fake_video(1),
+        text=SUMMARY,
+        in_russian=in_russian,
+        at=SUMMARIZED,
+    )
+    return alert
+
+
+async def test_the_russian_topic_is_sent_the_russian_text(
+    database: Database,
+) -> None:
+    """Where one is stored beside the summary, it is what the Russian
+    topic quotes, and the English summary is not in the message."""
+    alert = await a_russian_video(database)
+
+    sent = await YoutubeQueue().render(
+        database, claimed(alert, 1), topic(RU), now=DELIVERED
+    )
+
+    assert sent == message(1, summary=RUSSIAN)
+
+
+async def test_the_english_topic_is_sent_the_english_summary(
+    database: Database,
+) -> None:
+    """The same stored summary, to the topic that reads English."""
+    alert = await a_russian_video(database)
+
+    sent = await YoutubeQueue().render(
+        database, claimed(alert, 1), topic(EN), now=DELIVERED
+    )
+
+    assert sent == message(1, summary=SUMMARY)
+
+
+async def test_the_russian_topic_is_sent_the_english_summary_alone(
+    database: Database,
+) -> None:
+    """A summary stored with no Russian text beside it, as every one was
+    before there were two: the Russian topic carries it as it is."""
+    alert = await a_russian_video(database, in_russian=None)
+
+    sent = await YoutubeQueue().render(
+        database, claimed(alert, 1), topic(RU), now=DELIVERED
+    )
+
+    assert sent == message(1, summary=SUMMARY)
+
+
+async def test_a_russian_text_is_written_into_the_russian_topic_s_message(
+    database: Database,
+) -> None:
+    """Stored after the alert went: the edit that writes the summary in
+    writes the Russian text, and not the English summary."""
+    await alerted_video(
+        database, 1, lang=YtLang.RU, route=RU, summarized_at=None
+    )
+    sender = EditRecorder()
+
+    await deliver(database, sender, BotStats())
+    assert sender.texts == []
+
+    await store_track(database, fake_video(1))
+    await written(
+        database,
+        fake_video(1),
+        text=SUMMARY,
+        in_russian=RUSSIAN,
+        at=SUMMARIZED,
+    )
+
+    await deliver(database, sender, BotStats())
+
+    ((where, message_id, text),) = sender.texts
+    assert (message_id, text) == (MESSAGE, message(1, summary=RUSSIAN))
+    assert (where.chat_id, where.topic_id) == (CHAT, TOPIC_RU)
+    assert sender.messages == []
 
 
 # The chapter list of the first video's description, as its alert carries it.
@@ -269,7 +368,7 @@ async def test_a_list_added_after_the_message_was_sent(
         database, delivered_at=DELIVERED, summarized_at=None
     )
     sent = await YoutubeQueue().render(
-        database, claimed(alert, 1), topic(1), now=DELIVERED
+        database, claimed(alert, 1), topic(EN), now=DELIVERED
     )
     assert sent == message(1, summary=None)
 
@@ -651,7 +750,7 @@ async def test_an_entry_of_a_daily_summary_carries_no_chapter(
     async with database.session() as session:
         await describe(session, 1, CHAPTERS)
     sent = await YoutubeQueue().render(
-        database, claimed(alert, 1), topic(1), now=DELIVERED
+        database, claimed(alert, 1), topic(EN), now=DELIVERED
     )
     assert sent == message(1, summary=None) + "\n\n" + CHAPTER_LIST
 

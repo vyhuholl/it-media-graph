@@ -9,19 +9,27 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
+from yt_summaries_fakes import RUSSIAN
 
 from itgraph.bot.app import Blocked, BotStats, Edit, Sender
 from itgraph.bot.destinations import Destination
 from itgraph.bot.radar import RADAR_HEADING, deliver_radar, subscriber_key
 from itgraph.bot.tg_review import Keyboard
 from itgraph.config import settings
-from itgraph.db.models import BotSubscriber
+from itgraph.db.models import (
+    BotSubscriber,
+    YtRawSubtitle,
+    YtSubtitleKind,
+    YtSubtitleLang,
+    YtVideoSummary,
+)
 from itgraph.db.session import Database
 from itgraph.db.yt_radar import start_subscriber
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 CHAT_A = 1_000_000_001
 CHAT_B = 1_000_000_002
+SUMMARY = "An invented summary."
 
 
 class Recorder(Sender):
@@ -243,6 +251,77 @@ async def test_three_in_an_hour_are_three_messages(
 
     assert len(sender.messages) == 3
     assert all(text.startswith(RADAR_HEADING) for text, _ in sender.messages)
+
+
+async def store_summary(
+    database: Database, number: int = 101, *, in_russian: str | None = None
+) -> None:
+    """A track of the video and a summary of it, as the passes leave
+    them: the English summary, and the same in Russian beside it where
+    ``in_russian`` is given."""
+    video = f"fakevid{number:04d}"
+    async with database.session() as session:
+        session.add(
+            YtRawSubtitle(
+                video_id=video,
+                lang=YtSubtitleLang.EN,
+                language="en",
+                kind=YtSubtitleKind.ASR,
+                lines=[{"start": 0, "duration": 1000, "text": "A line."}],
+                fetched_at=NOW,
+            )
+        )
+        session.add(
+            YtVideoSummary(
+                video_id=video,
+                lang=YtSubtitleLang.EN,
+                track_read_at=NOW,
+                summarizer_key="fake-summarizer",
+                text=SUMMARY,
+                text_ru=in_russian,
+                input_tokens=400,
+                output_tokens=60,
+                summarized_at=NOW,
+            )
+        )
+
+
+async def _the_message(database: Database) -> str:
+    """The one message the radar sends the subscriber started for it."""
+    await start(database, CHAT_A)
+    sender = Recorder()
+
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+
+    ((text, _),) = sender.messages
+    return text
+
+
+async def test_the_message_quotes_the_russian_text(database: Database) -> None:
+    """A Russian text stored beside the passed video's summary: it is what
+    the subscriber reads, and the English summary is not in the message."""
+    alert = await seed_video(database)
+    await store_summary(database, in_russian=RUSSIAN)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+
+    text = await _the_message(database)
+
+    assert text.startswith(RADAR_HEADING)
+    assert f"\n\n📝 <i>{RUSSIAN}</i>\n\n" in text
+    assert SUMMARY not in text
+
+
+async def test_the_message_quotes_the_english_summary_where_no_russian_text_is(
+    database: Database,
+) -> None:
+    """A summary stored alone, as every one was before there were two."""
+    alert = await seed_video(database)
+    await store_summary(database)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+
+    text = await _the_message(database)
+
+    assert f"\n\n📝 <i>{SUMMARY}</i>\n\n" in text
 
 
 async def test_a_block_stops_the_subscriber_and_a_start_restarts(

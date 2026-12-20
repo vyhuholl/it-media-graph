@@ -639,18 +639,41 @@ async def video_evidence(
     )
 
 
-async def summary_text(session: AsyncSession, *, video_id: str) -> str | None:
+async def summary_text(
+    session: AsyncSession, *, video_id: str, russian: bool = False
+) -> str | None:
     """The summary stored of a video, for an alert to quote; ``None``
     where none is stored.
 
-    The text alone, by the video's id — the two columns of the table the
-    bot's role reads. One row a video, so the row that is there is the
-    row quoted, of whatever track or model.
+    The text alone, by the video's id — columns of the table the bot's
+    role reads. One row a video, so the row that is there is the row
+    quoted, of whatever track or model.
+
+    With ``russian``, what a reader who writes in Russian reads best: the
+    summary's Russian text where one is stored beside it, and the English
+    summary otherwise. The Russian topic's and the radar's messages quote
+    so.
     """
-    text = await session.scalar(
-        select(YtVideoSummary.text).where(YtVideoSummary.video_id == video_id)
-    )
-    return text if isinstance(text, str) else None
+    if not russian:
+        text = await session.scalar(
+            select(YtVideoSummary.text).where(
+                YtVideoSummary.video_id == video_id
+            )
+        )
+        return text if isinstance(text, str) else None
+    found = (
+        await session.execute(
+            select(YtVideoSummary.text_ru, YtVideoSummary.text).where(
+                YtVideoSummary.video_id == video_id
+            )
+        )
+    ).first()
+    if found is None:
+        return None
+    in_russian, english = found
+    if isinstance(in_russian, str):
+        return in_russian
+    return english if isinstance(english, str) else None
 
 
 def _kind(spike: Spike[str, str]) -> YtAlertKind:

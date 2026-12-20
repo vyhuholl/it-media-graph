@@ -5365,6 +5365,13 @@ class YtVideoSummary(Base):
     and the model that wrote it in ``summarizer_key``: the pass compares
     the three, and a video is summarized again where they disagree.
 
+    ``text`` is the summary, in the language of the track. ``text_ru`` is
+    the same in Russian, where the track was English and the model gave
+    it: written for readers who write in Russian and shown to them alone —
+    it has no vector, and every vector and every comparison of the
+    summary is made from ``text``. A summary made from a Russian track
+    has none.
+
     The vector is the row's own, and absent until ``itgraph embed`` makes
     it. A summary changes only by being replaced, whole, in one write,
     and that write clears the vector with it; so the embedding job selects
@@ -5391,6 +5398,9 @@ class YtVideoSummary(Base):
     track_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     summarizer_key: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
+    # The same in Russian where the track was English: shown and never
+    # embedded, so it has no vector, no model key and no moment of its own.
+    text_ru: Mapped[str | None] = mapped_column(Text)
     input_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
     summarized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

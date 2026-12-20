@@ -232,7 +232,7 @@ Every YouTube alert, sent alone or as an entry of a digest, SHALL open with its 
 
 ### Requirement: An Alert Carries The Video's Summary Where One Is Stored
 
-Where the video has a summary stored at the moment an alert is sent, alone or as an entry of a digest, the message SHALL quote it between the video and the link: after «📝», in italics, whole where it is short and cut with «…» where it is long. Where none is stored the message SHALL be the alert alone when it is sent. No summary SHALL be sent after an alert, and no entry of a daily summary SHALL carry one.
+Where the video has a summary stored at the moment an alert is sent, alone or as an entry of a digest, the message SHALL quote it between the video and the link: after «📝», in italics, whole where it is short and cut with «…» where it is long, in the Russian topic its Russian text where one is stored. Where none is stored the message SHALL be the alert alone when it is sent. No summary SHALL be sent after an alert, and no entry of a daily summary SHALL carry one.
 
 #### Scenario: A video with a summary
 
@@ -272,9 +272,21 @@ Where the video has a summary stored at the moment an alert is sent, alone or as
 
 #### Scenario: A Russian video summarized in English
 
-- **GIVEN** an alert about a video of a channel labelled `ru`, whose stored summary was made from an English track
+- **GIVEN** an alert about a video of a channel labelled `ru`, whose stored summary was made from an English track and has no Russian text beside it
 - **WHEN** it is sent to the Russian topic
 - **THEN** the message carries that summary
+
+#### Scenario: A Russian text beside the summary
+
+- **GIVEN** an alert about a video whose stored summary has a Russian text beside it
+- **WHEN** it is sent to the Russian topic
+- **THEN** the message carries the Russian text in italics after «📝», and not the English summary
+
+#### Scenario: The same summary to the English topic
+
+- **GIVEN** an alert about a video whose stored summary has a Russian text beside it
+- **WHEN** it is sent to the English topic
+- **THEN** the message carries the English summary
 
 #### Scenario: An entry of a daily summary
 
@@ -334,6 +346,12 @@ Where a summary of the video is stored after an alert about it was sent on its o
 - **GIVEN** a day in which an alert's message was edited for a summary
 - **WHEN** the topic's daily summary is sent
 - **THEN** its entry carries the signal, the video with its channel and the link, and no summary
+
+#### Scenario: A Russian text, in the Russian topic
+
+- **GIVEN** an alert the Russian topic was sent on its own while its video had no summary
+- **WHEN** a summary with a Russian text beside it is stored and the bot looks for work
+- **THEN** the message is made to carry the Russian text, and not the English summary
 
 ### Requirement: An Alert Is Edited For A Summary Once
 

@@ -1,8 +1,9 @@
 """Which videos' subtitles are to be summarized, what was written, and what a run recorded.
 
 The summaries' counterpart of ``db/yt_subtitles.py``: the summary a
-``YtVideoSummary`` — one a video, of its searchable track — the record of
-a video's attempts a ``YtSummaryRead``, and a run a ``YtSummaryRun``. A
+``YtVideoSummary`` — one a video, of its searchable track, and beside an
+English one the same in Russian, written by the same request — the record
+of a video's attempts a ``YtSummaryRead``, and a run a ``YtSummaryRun``. A
 video's ages count as the subtitles pass counts them: from when a
 broadcast ended, where it had one, and from its publication otherwise.
 
@@ -561,9 +562,15 @@ async def store_summary(
     input_tokens: int,
     output_tokens: int,
     at: datetime,
+    text_ru: str | None = None,
 ) -> None:
     """Write the summary over the video's row, and the video's record
     beside it, in one transaction.
+
+    ``text_ru`` is the same in Russian, where an English track's answer
+    held one that could be stored: written with the summary and replaced
+    with it, so that no Russian text stays beside a summary it does not
+    say. A summary made from a Russian track carries none.
 
     The vector goes with the row it was made from — written as absent,
     with the model's name and the moment — so the embedding job selects
@@ -576,6 +583,7 @@ async def store_summary(
         "track_read_at": track.track_read_at,
         "summarizer_key": summarizer(),
         "text": text,
+        "text_ru": text_ru,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "summarized_at": at,

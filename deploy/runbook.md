@@ -341,7 +341,7 @@ If restoring a dump older than the Telegram table rename (`e4df494b6fc4`), `--cl
 
 ## Summaries
 
-`yt summarize` sends public titles, descriptions, and stored subtitle tracks directly over HTTPS (no proxy) to an OpenAI-compatible chat model ([CLI docs](../src/itgraph/README.md#summaries)). No personal or curated data is sent.
+`yt summarize` sends public titles, descriptions, and stored subtitle tracks directly over HTTPS (no proxy) to an OpenAI-compatible chat model ([CLI docs](../src/itgraph/README.md#summaries)). No personal or curated data is sent. Where the track is English, the same request asks for the summary and the same in Russian: the Russian text is stored beside the summary and quoted by the [topic radar](#topic-radar)'s messages and by the alert chat's Russian topic; it is not embedded.
 
 | Input | Purpose & default | Where |
 |---|---|---|
@@ -372,7 +372,7 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 
 ## Topic radar
 
-A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each started subscriber, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)). The subscriber ids are the bot's alone and the database keeps a hash of each.
+A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each started subscriber, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. The subscriber ids are the bot's alone and the database keeps a hash of each.
 
 | Input | Purpose & default | Where |
 |---|---|---|

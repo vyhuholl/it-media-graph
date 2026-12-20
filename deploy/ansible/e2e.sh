@@ -2042,11 +2042,15 @@ ok 'a listed private chat is answered and recorded'
 # radar's is the one message the stand-in is asked for below.
 telegram_control reset
 
-# Two long English videos that alerted, with no summary: judged by their titles,
-# their subjects far apart. Two Russian channels of the suite's, of no family of
-# their own, each post the covered video's title exactly: two families, where one
-# alone would still pass. A Cyrillic text of each channel's own stands beside it,
+# Two long English videos that alerted: judged by their titles, their subjects
+# far apart. Two Russian channels of the suite's, of no family of their own,
+# each post the covered video's title exactly: two families, where one alone
+# would still pass. A Cyrillic text of each channel's own stands beside it,
 # since a channel is compared once half its texts are Cyrillic.
+# The passed video has a summary stored with its Russian text beside it — under
+# a summarizer that is not the configured one, so the candidate is still judged
+# by its title — for the message to quote: the bot reads the column under its
+# grant here and nowhere else.
 psql_in "$namespace" "
 	INSERT INTO yt_channels (channel_id, status, kind, lang, discovered_via)
 	VALUES ('UCfakeSeedRadar000000000', 'seed', 'personal', 'en', 'manual');
@@ -2057,6 +2061,12 @@ psql_in "$namespace" "
 	         'contentDetails', jsonb_build_object('duration', 'PT12M30S')), now(), now(), 'count'
 	FROM (VALUES ('e2eRadarP01', 'Cooking sourdough bread at home'),
 	             ('e2eRadarC01', 'Quantum computing explained')) v(video, title);
+	INSERT INTO yt_raw_subtitles (video_id, lang, language, kind, lines, fetched_at)
+	VALUES ('e2eRadarP01', 'en', 'en', 'asr',
+	        jsonb_build_array(jsonb_build_object('start', 0, 'duration', 1000, 'text', 'an invented line')), now());
+	INSERT INTO yt_video_summaries (video_id, lang, track_read_at, summarizer_key, text, text_ru, input_tokens, output_tokens, summarized_at)
+	VALUES ('e2eRadarP01', 'en', now(), 'e2e-synthetic', 'An invented summary, in English.',
+	        'Выдуманная аннотация на русском.', 1, 1, now());
 	INSERT INTO yt_raw_video_stats (video_id, observed_at, views)
 	SELECT video_id, date_trunc('second', now() - interval '2 hours'), 1000
 	FROM yt_raw_videos WHERE video_id LIKE 'e2eRadar%';
@@ -2101,6 +2111,9 @@ until_true 120 'the radar alert did not reach the subscriber' radar_sent
 	fail 'the subscriber was sent other than one message'
 telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001")][0].fields.text
 	| startswith("🔥")' >/dev/null || fail 'the radar message does not open with its heading'
+telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001")][0].fields.text
+	| contains("📝 <i>Выдуманная аннотация на русском.</i>") and (contains("An invented summary, in English.") | not)' >/dev/null ||
+	fail 'the radar message does not quote the Russian text beside the summary, and the English summary alone'
 
 # A reading stored after the message: the button goes under it on a later pass,
 # by an edit alone. (The comments job needs a YouTube key, which this cluster
@@ -2118,7 +2131,7 @@ buttoned() {
 until_true 120 'the top-comments button was not put under the radar message' buttoned
 [ "$(read_rows 'SELECT count(*) FROM yt_radar_deliveries WHERE comments_button_at IS NOT NULL')" = 1 ] ||
 	fail 'the copy whose message got the button is not marked'
-ok "one direct message reaches the subscriber, opening with the heading and with no thread, the covered twin reaches nobody, and the button goes under it once its reading is stored"
+ok "one direct message reaches the subscriber, opening with the heading, quoting the summary in Russian and with no thread, the covered twin reaches nobody, and the button goes under it once its reading is stored"
 
 psql_in "$namespace" "
 	DELETE FROM tg_raw_messages WHERE channel_id IN (9900000001, 9900000002);

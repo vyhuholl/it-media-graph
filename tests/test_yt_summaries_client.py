@@ -18,9 +18,11 @@ from yt_summaries_fakes import (
     KEY,
     MODEL,
     NOW,
+    RUSSIAN,
     Pace,
     Provider,
     answered,
+    in_two,
     refused,
     use_provider,
 )
@@ -142,13 +144,31 @@ async def test_a_track_of_600_lines_is_sent_as_its_texts_in_order(
 async def test_a_russian_track_is_asked_for_in_russian(
     provider: Provider, spent: Spent
 ) -> None:
+    """A Russian track's request is the one there was: its summary alone,
+    in Russian, with the one text's room to answer."""
     provider.answers.append(answered("Выдуманная аннотация."))
 
     answer = await _ask(video(YtSubtitleLang.RU), spent)
 
     system = _sent(provider)[0]["messages"][0]["content"]
     assert "Russian" in system
+    assert "---" not in system
+    assert _sent(provider)[0]["max_tokens"] == 480
     assert answer.text == "Выдуманная аннотация."
+    assert answer.text_ru is None
+
+
+async def test_a_russian_track_s_answer_is_never_parted(
+    provider: Provider, spent: Spent
+) -> None:
+    """A line holding the divider in a Russian summary is the summary's:
+    only an English track's answer is read as two texts."""
+    text = "Первая аннотация.\n---\nВторая, того же видео."
+    provider.answers.append(answered(text))
+
+    answer = await _ask(video(YtSubtitleLang.RU), spent)
+
+    assert answer == Answer(text=text, input_tokens=400, output_tokens=60)
 
 
 async def test_a_video_without_a_description_sends_its_title_and_track(
@@ -180,7 +200,9 @@ async def test_the_extra_body_is_beside_the_model_and_the_rest(
     sent = _sent(provider)[0]
     assert sent["thinking"] == {"type": "disabled"}
     assert sent["temperature"] == 0.2
-    assert sent["max_tokens"] == 480
+    # Two texts' room: an answer cut off by its limit refuses the video,
+    # and the longest answer to one text comes near what one text's allows.
+    assert sent["max_tokens"] == 960
 
 
 async def test_the_key_is_in_the_header_and_nowhere_in_the_body(
@@ -321,6 +343,115 @@ async def test_an_answer_that_holds_no_summary_is_refused(
         await _ask(video(), spent)
 
 
+# --- an English track's two texts ------------------------------------------
+
+
+async def test_an_english_track_is_asked_for_the_summary_and_its_russian(
+    provider: Provider, spent: Spent
+) -> None:
+    """What the request asks of an English track: the summary, a line
+    holding the divider alone, and the same in Russian, each within the
+    word limit — in one request."""
+    provider.answers.append(answered())
+
+    await _ask(video(), spent)
+
+    system = _sent(provider)[0]["messages"][0]["content"]
+    assert (
+        "three to five connected sentences in English, of at most 120 words; "
+        "then a line holding only ---; then the same in three to five "
+        "connected sentences in Russian, of at most 120 words"
+    ) in system
+    assert len(provider.requests) == 1
+
+
+async def test_an_answer_in_two_texts_gives_the_summary_and_its_russian(
+    provider: Provider, spent: Spent
+) -> None:
+    provider.answers.append(answered())
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.",
+        input_tokens=400,
+        output_tokens=60,
+        text_ru=RUSSIAN,
+    )
+
+
+async def test_an_answer_with_no_divider_is_the_summary_alone(
+    provider: Provider, spent: Spent
+) -> None:
+    """As every answer was read before there were two: stored as the
+    summary, refused for nothing."""
+    provider.answers.append(answered("An invented summary."))
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.", input_tokens=400, output_tokens=60
+    )
+
+
+async def test_dividers_around_the_texts_are_no_piece(
+    provider: Provider, spent: Spent
+) -> None:
+    """The empty pieces are dropped: a rule above the first text and one
+    under the last are no piece."""
+    provider.answers.append(answered(f"---\n{in_two('An invented summary.')}"))
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.",
+        input_tokens=400,
+        output_tokens=60,
+        text_ru=RUSSIAN,
+    )
+
+
+async def test_a_divider_inside_a_text_gives_the_summary_and_no_russian(
+    provider: Provider, spent: Spent
+) -> None:
+    """Three or more pieces: an answer that cannot be parted. The first is
+    the summary, as it was written, and the English side pays for nothing."""
+    text = in_two("An invented summary.") + "\n---\nAnd a third piece."
+    provider.answers.append(answered(text))
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.", input_tokens=400, output_tokens=60
+    )
+
+
+async def test_a_russian_text_past_the_limit_is_left_out(
+    provider: Provider, spent: Spent
+) -> None:
+    """Too long to be the text that was asked for: not stored, and the
+    video is not refused for it."""
+    provider.answers.append(
+        answered(in_two("An invented summary.", " ".join(["слово"] * 400)))
+    )
+
+    answer = await _ask(video(), spent)
+
+    assert answer == Answer(
+        text="An invented summary.", input_tokens=400, output_tokens=60
+    )
+
+
+async def test_an_english_summary_past_the_limit_refuses_beside_a_russian(
+    provider: Provider, spent: Spent
+) -> None:
+    """The English text keeps its rule whoever came with it."""
+    provider.answers.append(answered(in_two(" ".join(["word"] * 400))))
+
+    with pytest.raises(Refusal, match="400 words.*limit of 120"):
+        await _ask(video(), spent)
+
+
 # --- a 429 -----------------------------------------------------------------
 
 
@@ -384,7 +515,10 @@ async def test_an_overload_that_clears_gives_the_answer_after_a_pause(
 ) -> None:
     """An overload is a moment, which a short wait mends: the same request
     again twenty seconds later, and each try a request."""
-    provider.answers += [refused(429, "1305"), answered()]
+    provider.answers += [
+        refused(429, "1305"),
+        answered("An invented summary."),
+    ]
     pace = Pace()
 
     answer = await _ask(video(), spent, pace)
@@ -666,7 +800,7 @@ async def test_a_5xx_that_clears_gives_the_answer_after_a_pause(
     """The provider's own failure is a moment too: the same request again
     twenty seconds later, each try a request, the try logged by its status
     alone."""
-    provider.answers += [refused(500), answered()]
+    provider.answers += [refused(500), answered("An invented summary.")]
     pace = Pace()
 
     with caplog.at_level(logging.INFO, logger="itgraph.yt.summaries"):

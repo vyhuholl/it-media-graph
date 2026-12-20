@@ -582,16 +582,28 @@ class YoutubeQueue(Queue[yt.YtPendingAlert, DueVideo]):
         *,
         now: datetime,
         heading: str | None = None,
+        russian: bool = False,
     ) -> str | None:
         """The video's evidence, its stored summary and the chapters its
         description lists, read in one session: the message describes a
         single moment, the summary of the video included — where one is
         stored when it is rendered, and the list as the description
-        holds it then. ``heading`` opens it, as a radar alert's does."""
+        holds it then. ``heading`` opens it, as a radar alert's does.
+
+        The summary is quoted in Russian where a Russian text is stored
+        beside it, and in English otherwise, for the Russian topic — by
+        its route — and wherever ``russian`` is given, as a radar
+        message's destination has no route. The English topic quotes the
+        English summary.
+        """
         async with database.session() as session:
             evidence = await yt.yt_alert_evidence(session, alert)
             folded = await yt.folded_videos(session, head=alert)
-            summary = await yt.summary_text(session, video_id=alert.video_id)
+            summary = await yt.summary_text(
+                session,
+                video_id=alert.video_id,
+                russian=russian or destination.route is YtAlertRoute.RU,
+            )
         if evidence is None:
             return None
         return render_youtube(

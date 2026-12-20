@@ -664,6 +664,50 @@ async def test_a_summary_replaces_the_row_and_clears_its_vector(
     assert read.last_attempt_at == at
 
 
+async def test_a_russian_text_is_stored_beside_the_summary_and_goes_with_it(
+    database: Database, configured: None
+) -> None:
+    """Written with the summary, and replaced with it: none stays beside
+    a summary it does not say."""
+    video = await seed(database, 1)
+    track = await _track(database, video)
+    async with database.session() as session:
+        await store_summary(
+            session,
+            track=track,
+            text="An invented summary.",
+            input_tokens=400,
+            output_tokens=60,
+            at=NOW,
+            text_ru="Выдуманная аннотация.",
+        )
+
+    row = await summary(database, video)
+    assert row is not None
+    assert (row.text, row.text_ru) == (
+        "An invented summary.",
+        "Выдуманная аннотация.",
+    )
+
+    # The track replaced, and the video summarized again from an answer
+    # that gave no Russian text.
+    await reread(database, video, at=LATER, kind=MANUAL)
+    track = await _track(database, video)
+    async with database.session() as session:
+        await store_summary(
+            session,
+            track=track,
+            text="Made again.",
+            input_tokens=1,
+            output_tokens=1,
+            at=NOW + HOUR,
+        )
+
+    row = await summary(database, video)
+    assert row is not None
+    assert (row.text, row.text_ru) == ("Made again.", None)
+
+
 async def test_a_failure_is_counted_under_one_track_and_model(
     database: Database, configured: None
 ) -> None:

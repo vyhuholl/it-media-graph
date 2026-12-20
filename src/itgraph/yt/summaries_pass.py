@@ -27,6 +27,12 @@ failure of the route is counted, and from the second on one video the
 video is refused and the run reads on. Whatever ends a run on a video,
 its error names the video.
 
+An English track's answer holds the summary and its Russian. The Russian
+is stored where the answer gave one that could be stored, and nothing is
+marked where it did not: the video is summarized all the same, and the
+run counts it among those stored in English alone, which its line says
+where there are any — how a wording the model stops following shows.
+
 While a run is halted and not resumed, every run records itself as
 halted having made no request, and ends well: the schedule raises
 nothing, and the monitoring says it. So does a run that starts inside
@@ -58,7 +64,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from itgraph.config import settings
-from itgraph.db.models import YtSummaryRunOutcome
+from itgraph.db.models import YtSubtitleLang, YtSummaryRunOutcome
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import dequeue_urgent
 from itgraph.db.yt_summaries import (
@@ -129,11 +135,14 @@ class RunSummary:
     """What one run did, and how it ended.
 
     ``note`` says why a run that completed asked for less than was due.
+    ``english_only`` counts the videos it summarized from an English track
+    by an answer that gave no Russian text.
     """
 
     due: int = 0
     summarized: int = 0
     refused: int = 0
+    english_only: int = 0
     spent: Spent | None = None
     outcome: YtSummaryRunOutcome = YtSummaryRunOutcome.COMPLETE
     error: str | None = None
@@ -155,6 +164,8 @@ class RunSummary:
             f"refused {self.refused}, requests {self.requests}, "
             f"tokens {self.tokens}, {self.outcome.value}"
         )
+        if self.english_only:
+            line += f"; {self.english_only} in english only"
         if self.wait_until is not None:
             line += "; waiting until "
             line += f"{self.wait_until.isoformat(timespec='seconds')}"
@@ -192,10 +203,10 @@ async def _summarize(
     spent: Spent,
     clock: Clock,
     sleep: Sleep,
-) -> bool:
+) -> summaries.Answer | None:
     """One video's summary, committed before the pass goes on.
 
-    False where its track is no longer stored: nothing was sent and
+    ``None`` where its track is no longer stored: nothing was sent and
     nothing recorded. A track too long, or with nothing to say, is
     refused without a request. Everything else the request ended with is
     raised for the run to answer, of the class it came as.
@@ -204,7 +215,7 @@ async def _summarize(
         track = await load_track(session, video)
     if track is None:
         logger.debug("summaries: the track of %s is gone", video.video_id)
-        return False
+        return None
     sent = summaries.transcript(track.lines)
     if not sent:
         raise Refusal("the track has nothing to say", asked=False)
@@ -235,16 +246,23 @@ async def _summarize(
             input_tokens=answer.input_tokens,
             output_tokens=answer.output_tokens,
             at=clock(),
+            text_ru=answer.text_ru,
         )
         # A summary is the last the queue wanted of the video.
         await dequeue_urgent(session, video_id=video.video_id)
+    russian = (
+        f" and {len(answer.text_ru.split())} in Russian"
+        if answer.text_ru is not None
+        else ""
+    )
     logger.debug(
-        "summaries of %s: %d words, %d tokens",
+        "summaries of %s: %d words%s, %d tokens",
         video.video_id,
         len(answer.text.split()),
+        russian,
         answer.input_tokens + answer.output_tokens,
     )
-    return True
+    return answer
 
 
 async def _refuse(
@@ -367,7 +385,7 @@ async def _one_run(
             # request and the start of the next.
             await sleep(settings.youtube_summaries_gap_seconds)
         try:
-            done = await _summarize(
+            answer = await _summarize(
                 database,
                 video,
                 client=client,
@@ -431,8 +449,12 @@ async def _one_run(
             summary.refused += 1
             refused.clear()
             continue
-        if done:
+        if answer is not None:
             summary.summarized += 1
+            if answer.text_ru is None and video.lang is YtSubtitleLang.EN:
+                # An English track answered without a Russian text: stored
+                # all the same, and counted for the run's line.
+                summary.english_only += 1
             refused.clear()
             overloaded.clear()
 

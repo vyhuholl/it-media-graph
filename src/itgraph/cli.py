@@ -3518,8 +3518,9 @@ def yt_summarize(
 
     Given a link or a video id, prints what is stored of that video — its
     summary with the track it was made from, the model that wrote it and
-    its tokens, or its refusal and the reason — and reaches nothing
-    beyond the database.
+    its tokens, and the same in Russian where one is stored beside it —
+    or its refusal and the reason — and reaches nothing beyond the
+    database.
 
     With --fetch and a link or a video id, one stored video is
     summarized now, whatever the day's ceiling, the month's budget and
@@ -3552,6 +3553,8 @@ def yt_summarize(
                 f" - summarized {_when(kept.summarized_at)}"
             )
             typer.echo(kept.text)
+            if kept.text_ru is not None:
+                typer.echo(f"In Russian: {kept.text_ru}")
         if read is not None and read.refused_at is not None:
             typer.echo(
                 f"{video_id}: refused {_when(read.refused_at)} - {read.reason}"

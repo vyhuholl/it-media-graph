@@ -171,10 +171,12 @@ async def written(
     read_at: datetime = READ_AT,
     summarizer: str = SUMMARIZER,
     text: str = "An invented summary.",
+    in_russian: str | None = None,
     at: datetime = NOW,
 ) -> None:
     """A summary stored for the video as the pass stores one, without the
-    pass: made from the track of ``lang`` read at ``read_at``."""
+    pass: made from the track of ``lang`` read at ``read_at``, with the
+    same in Russian beside it where ``in_russian`` is given."""
     async with database.session() as session:
         session.add(
             YtVideoSummary(
@@ -183,6 +185,7 @@ async def written(
                 track_read_at=read_at,
                 summarizer_key=summarizer,
                 text=text,
+                text_ru=in_russian,
                 input_tokens=400,
                 output_tokens=60,
                 summarized_at=at,

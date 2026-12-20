@@ -130,6 +130,39 @@ def test_by_link_prints_the_summary_with_its_track_its_model_and_its_moment(
     assert provider.requests == []
 
 
+def test_by_link_prints_the_russian_text_beside_the_summary(
+    cli_database: str, provider: Provider
+) -> None:
+    """A summary written since the Russian text was asked for: the same
+    in Russian, printed after it."""
+    video = _seeded(cli_database, 1)[0]
+
+    async def body(database: Database) -> None:
+        await written(
+            database,
+            video,
+            lang=YtSubtitleLang.EN,
+            read_at=READ_AT,
+            in_russian="Выдуманная аннотация.",
+            at=NOW,
+        )
+
+    _seeding(cli_database, body)
+
+    result = runner.invoke(app, ["yt", "summarize", LINK])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        (
+            f"{video} - English track read 2026-12-05 12:27 UTC - {MODEL}"
+            " - 400 + 60 tokens - summarized 2026-12-06 12:27 UTC"
+        ),
+        "An invented summary.",
+        "In Russian: Выдуманная аннотация.",
+    ]
+    assert provider.requests == []
+
+
 def test_by_id_prints_a_refusal_and_its_reason(
     cli_database: str, provider: Provider
 ) -> None:
