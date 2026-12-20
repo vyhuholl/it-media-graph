@@ -1250,23 +1250,9 @@ The role's route inputs SHALL be optional, defaulting to `/itgraph` and polling,
 - **WHEN** the role runs with the route omitted
 - **THEN** `Ingress/itgraph-bot`, `Middleware/strip-prefix`, `Certificate/itgraph-bot-tls`, `Secret/itgraph-bot-tls` and `NetworkPolicy/itgraph-bot-ingress` are deleted
 
-### Requirement: Registering The Webhook On Deploy And By Hand
+### Requirement: Registering The Webhook On Deploy
 
-The role SHALL ensure the webhook during a `main` deploy when webhook routing is configured (not in check mode) after `itgraph-bot` rolls out and settles: it SHALL query Bot API `getWebhookInfo` without reporting a change, and SHALL POST `setWebhook` (without calling `deleteWebhook` and without `drop_pending_updates`) for `https://<host><path>/webhook` with `secret_token` and `allowed_updates: ["message", "callback_query"]` whenever `url` or `allowed_updates` differs or the `bot` stream changed in that deploy, scrubbing `itgraph_bot_token` and `itgraph_webhook_secret` from any failure message. A `main` deploy taking the route away SHALL still call `deleteWebhook` first; one in check mode SHALL call none of these. The role SHALL also keep the standalone `webhook` entry point (`tasks/webhook.yml`) as a manual fallback that validates inputs, calls `deleteWebhook` then `setWebhook`, and supports optional `itgraph_webhook_drop_pending` without check mode.
-
-#### Scenario: Webhook registration succeeds without leaking secrets
-
-- **GIVEN** non-empty `itgraph_public_host`, `itgraph_public_path`, `itgraph_bot_token` and `itgraph_webhook_secret`
-- **WHEN** the role's `webhook` entry point runs
-- **THEN** it POSTs `deleteWebhook`, and then `setWebhook` with `url = https://<host><path>/webhook`, `secret_token` and `allowed_updates = ["message", "callback_query"]`
-- **AND** logs neither `itgraph_bot_token` nor `itgraph_webhook_secret`
-
-#### Scenario: Telegram refuses the deletion
-
-- **GIVEN** a Bot API that refuses `deleteWebhook`
-- **WHEN** the role's `webhook` entry point runs
-- **THEN** it fails saying what Telegram said, with the token and the secret cut out of it
-- **AND** `setWebhook` is not sent
+After `itgraph-bot` rolls out and settles in a `main` deploy with a webhook route (not check mode), the role SHALL query `getWebhookInfo` (no change reported) and, if `url` or `allowed_updates` differs or the `bot` stream changed, POST `setWebhook` (no `deleteWebhook`, no `drop_pending_updates`) for `https://<host><path>/webhook` with `secret_token` and `allowed_updates: ["message", "callback_query"]`, scrubbing `itgraph_bot_token` and `itgraph_webhook_secret` on failure.
 
 #### Scenario: Deploy with a route ensures the webhook once settled
 
@@ -1281,6 +1267,10 @@ The role SHALL ensure the webhook during a `main` deploy when webhook routing is
 - **THEN** it queries `getWebhookInfo` and sends no `setWebhook`
 - **AND** reports zero changed tasks for webhook synchronization
 
+### Requirement: A Deploy Taking The Route Away Deletes The Webhook
+
+A `main` deploy taking an existing webhook route away (not check mode) SHALL call `deleteWebhook` first, before applying the bot's new template, and SHALL call neither `getWebhookInfo` nor `setWebhook`. A `main` deploy in check mode, or with the route omitted and none on the cluster, SHALL make no webhook request to Telegram.
+
 #### Scenario: A deploy that takes the route away tells Telegram first
 
 - **GIVEN** `Ingress/itgraph-bot` on the cluster
@@ -1292,6 +1282,24 @@ The role SHALL ensure the webhook during a `main` deploy when webhook routing is
 
 - **WHEN** the role's `main` entry point runs in check mode, or with the route omitted and no `Ingress/itgraph-bot` on the cluster
 - **THEN** no request about a webhook is sent to Telegram
+
+### Requirement: Registering The Webhook By Hand
+
+The role SHALL keep the standalone `webhook` entry point (`tasks/webhook.yml`) as a manual fallback without check mode. It SHALL validate inputs, call `deleteWebhook` then `setWebhook`, and support optional `itgraph_webhook_drop_pending`, scrubbing `itgraph_bot_token` and `itgraph_webhook_secret` from any failure message.
+
+#### Scenario: Webhook registration succeeds without leaking secrets
+
+- **GIVEN** non-empty `itgraph_public_host`, `itgraph_public_path`, `itgraph_bot_token` and `itgraph_webhook_secret`
+- **WHEN** the role's `webhook` entry point runs
+- **THEN** it POSTs `deleteWebhook`, and then `setWebhook` with `url = https://<host><path>/webhook`, `secret_token` and `allowed_updates = ["message", "callback_query"]`
+- **AND** logs neither `itgraph_bot_token` nor `itgraph_webhook_secret`
+
+#### Scenario: Telegram refuses the deletion
+
+- **GIVEN** a Bot API that refuses `deleteWebhook`
+- **WHEN** the role's `webhook` entry point runs
+- **THEN** it fails saying what Telegram said, with the token and the secret cut out of it
+- **AND** `setWebhook` is not sent
 
 ### Requirement: The Radar Jobs Run Where A YouTube Key Is Configured
 
