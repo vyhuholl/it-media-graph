@@ -379,8 +379,8 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_bot_subscribers` | Private chat ids the radar writes to (`[]` = off for the bot) | inventory |
 | `itgraph_yt_radar_window_days` | Days of Russian Telegram compared (`14`) | inventory |
 | `itgraph_yt_radar_max_families` | Families that may hold a close post and still pass (`1`) | inventory |
-| `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.85`) | inventory |
-| `itgraph_yt_radar_fallback_threshold` | Cosine for a title judged alone (`0.86`; below the other is refused) | inventory |
+| `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.87`) | inventory |
+| `itgraph_yt_radar_fallback_threshold` | Cosine for a title judged alone (`0.9`; below the other is refused) | inventory |
 | `itgraph_yt_radar_max_age_hours` | Hours a queued candidate waits for its summary (`48`) | inventory |
 | `itgraph_yt_radar_replay_days` | Days a replay judges (`30`) | inventory |
 

@@ -2026,7 +2026,7 @@ def test_the_radar_settings_reach_the_pods_and_restart_nothing(
         config(rendered["a"])["YOUTUBE_RADAR_THRESHOLD"],
         config(rendered["a"])["YOUTUBE_RADAR_FALLBACK_THRESHOLD"],
         config(rendered["a"])["YOUTUBE_RADAR_MAX_AGE_HOURS"],
-    ) == ("14", "1", "0.85", "0.86", "48")
+    ) == ("14", "1", "0.87", "0.9", "48")
     # No subscriber listed: the bot holds an empty list.
     assert (
         named(everything(rendered["a"]), "Secret", "itgraph-bot")[

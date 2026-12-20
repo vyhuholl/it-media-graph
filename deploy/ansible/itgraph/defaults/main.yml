@@ -44,8 +44,8 @@ itgraph_bot_subscribers: []
 # are moved after `itgraph yt radar --replay` says what another would cost.
 itgraph_yt_radar_window_days: 14
 itgraph_yt_radar_max_families: 1
-itgraph_yt_radar_threshold: 0.85
-itgraph_yt_radar_fallback_threshold: 0.86
+itgraph_yt_radar_threshold: 0.87
+itgraph_yt_radar_fallback_threshold: 0.9
 itgraph_yt_radar_max_age_hours: 48
 itgraph_yt_radar_replay_days: 30
 

@@ -681,9 +681,9 @@ class Settings(BaseSettings):
     # title alone count as closer than the summary.
     youtube_radar_window_days: int = Field(default=14, ge=1)
     youtube_radar_max_families: int = Field(default=1, ge=0)
-    youtube_radar_threshold: float = Field(default=0.85, gt=0.0, le=1.0)
+    youtube_radar_threshold: float = Field(default=0.87, gt=0.0, le=1.0)
     youtube_radar_fallback_threshold: float = Field(
-        default=0.86, gt=0.0, le=1.0
+        default=0.9, gt=0.0, le=1.0
     )
     youtube_radar_max_age_hours: float = Field(default=48.0, gt=0)
     youtube_radar_replay_days: float = Field(default=30.0, gt=0)

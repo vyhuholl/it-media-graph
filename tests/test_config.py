@@ -1225,7 +1225,7 @@ def test_the_radar_s_defaults(env: pytest.MonkeyPatch) -> None:
         settings.youtube_radar_fallback_threshold,
         settings.youtube_radar_max_age_hours,
         settings.youtube_radar_replay_days,
-    ) == (14, 1, 0.85, 0.86, 48.0, 30.0)
+    ) == (14, 1, 0.87, 0.9, 48.0, 30.0)
     assert (
         settings.youtube_radar_quiet_from_hour,
         settings.youtube_radar_quiet_to_hour,
