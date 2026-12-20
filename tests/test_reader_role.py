@@ -11,12 +11,10 @@ How a session that logs in behaves is the end-to-end suite's.
 """
 
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic
-from conftest import test_database_url as the_test_database_url
+from conftest import alembic
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
@@ -34,44 +32,9 @@ GUARDS = {
 }
 
 
-async def _admin(statement: str) -> None:
-    base = the_test_database_url()
-    admin = create_async_engine(
-        base.set(database=MAINTENANCE_DATABASE), isolation_level="AUTOCOMMIT"
-    )
-    try:
-        async with admin.connect() as conn:
-            await conn.execute(text(statement))
-    finally:
-        await admin.dispose()
-
-
-@contextmanager
-def database_at_head(suffix: str) -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + f"_{suffix}_test"
-    assert name.endswith("_test")
-    url = base.set(database=name)
-    drop = f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
-
-    try:
-        asyncio.run(_admin(drop))
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
-    asyncio.run(_admin(f'CREATE DATABASE "{name}"'))
-    try:
-        done = alembic(url, "upgrade", "head")
-        assert done.returncode == 0, done.stdout + done.stderr
-        yield url
-    finally:
-        asyncio.run(_admin(drop))
-
-
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    with database_at_head("reader_role") as url:
-        yield url
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    yield migrated_database("reader_role")
 
 
 async def _rows(url: URL, statement: str) -> list[tuple[object, ...]]:
@@ -284,20 +247,21 @@ REFERENCES = (
 )
 
 
-def test_a_downgrade_leaves_nothing_and_keeps_a_role_still_used() -> None:
-    with (
-        database_at_head("reader_down") as down,
-        database_at_head("reader_kept") as kept,
-    ):
-        done = alembic(down, "downgrade", BEFORE_READER)
-        assert done.returncode == 0, done.stdout + done.stderr
+def test_a_downgrade_leaves_nothing_and_keeps_a_role_still_used(
+    migrated_database: Callable[..., URL],
+) -> None:
+    down = migrated_database("reader_down")
+    kept = migrated_database("reader_kept")
 
-        assert [rows(down, query) for query in REFERENCES] == [[(0,)]] * len(
-            REFERENCES
-        )
-        assert rows(
-            down, f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'"
-        ) == [(1,)]
-        assert as_reader(kept, ["SELECT * FROM tg_channels"]) == {
-            "SELECT * FROM tg_channels": None
-        }
+    done = alembic(down, "downgrade", BEFORE_READER)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    assert [rows(down, query) for query in REFERENCES] == [[(0,)]] * len(
+        REFERENCES
+    )
+    assert rows(down, f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'") == [
+        (1,)
+    ]
+    assert as_reader(kept, ["SELECT * FROM tg_channels"]) == {
+        "SELECT * FROM tg_channels": None
+    }

@@ -3,22 +3,19 @@
 Production's schema is built by the Alembic revisions; the suite's by
 `Base.metadata.create_all`. Nothing else compares the two, and a rename is
 exactly where they could part without anyone seeing it: production would
-run one set of names and every other test another. So this builds a
-database of its own with `alembic upgrade head` and compares what it holds
-in `public` with the suite's schema, by name: tables, views, constraints,
-indexes, enum types and sequences.
+run one set of names and every other test another. So this takes a
+database the migrations built and compares what it holds in `public` with
+the suite's schema, by name: tables, views, constraints, indexes, enum
+types and sequences.
 
 Names, not the full DDL: what a revision can get wrong while every other
-test stays green is what something is called. Every Alembic run goes
-through `conftest.alembic`, which holds the cluster-wide migration lock.
+test stays green is what something is called.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic
-from conftest import test_database_url as the_test_database_url
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -63,36 +60,8 @@ NAMES = text(
 
 
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + "_schema_names_test"
-    url = base.set(database=name)
-    assert name.endswith("_test")
-    admin_url = base.set(database=MAINTENANCE_DATABASE)
-
-    async def recreate(*, build: bool) -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                if build:
-                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
-
-    try:
-        asyncio.run(recreate(build=True))
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
-    done = alembic(url, "upgrade", "head")
-    assert done.returncode == 0, done.stdout + done.stderr
-    try:
-        yield url
-    finally:
-        asyncio.run(recreate(build=False))
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    yield migrated_database("schema_names")
 
 
 async def names_in(url: URL) -> set[tuple[str, str, str]]:

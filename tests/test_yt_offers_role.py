@@ -7,11 +7,10 @@ comes from `create_all`, which grants nothing.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic
-from conftest import test_database_url as the_test_database_url
+from conftest import alembic
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
@@ -36,37 +35,8 @@ VALUES ('2026-11-19', '{CHANNEL}', 2, 0, 'telegram', 'en',
 
 
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + "_yt_offers_test"
-    url = base.set(database=name)
-    assert name.endswith("_test")
-    admin_url = base.set(database=MAINTENANCE_DATABASE)
-
-    async def recreate(create: bool) -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                if create:
-                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
-
-    try:
-        asyncio.run(recreate(create=True))
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
-    done = alembic(url, "upgrade", "head")
-    assert done.returncode == 0, done.stdout + done.stderr
-    asyncio.run(run(url, SEED))
-    try:
-        yield url
-    finally:
-        asyncio.run(recreate(create=False))
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    yield migrated_database("yt_offers", SEED)
 
 
 async def run(url: URL, script: str, *, role: str | None = None) -> None:

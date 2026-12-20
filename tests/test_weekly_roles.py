@@ -6,11 +6,10 @@ comes from `create_all`, which grants nothing.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic
-from conftest import test_database_url as the_test_database_url
+from conftest import alembic
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
@@ -31,6 +30,11 @@ INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discove
 VALUES ('{VIDEO}', '{{"snippet": {{"channelId": "{CHANNEL}"}}}}', now(), now(), 'count');
 INSERT INTO yt_raw_video_stats (video_id, observed_at, views)
 VALUES ('{VIDEO}', '{READ_AT}', 100);
+"""
+
+# The revision's own tables, apart from the rest of the seed: they are the
+# ones its downgrade takes and its upgrade makes anew, empty.
+LISTS = f"""
 INSERT INTO yt_weekly_lists
     (week_start, route, computed_at, threshold, size, comments_min,
      videos_scored, channels_above)
@@ -44,37 +48,8 @@ FROM yt_weekly_lists WHERE week_start = '2026-11-16';
 
 
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + "_weekly_roles_test"
-    url = base.set(database=name)
-    assert name.endswith("_test")
-    admin_url = base.set(database=MAINTENANCE_DATABASE)
-
-    async def recreate(create: bool) -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                if create:
-                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
-
-    try:
-        asyncio.run(recreate(create=True))
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
-    done = alembic(url, "upgrade", "head")
-    assert done.returncode == 0, done.stdout + done.stderr
-    asyncio.run(run(url, SEED))
-    try:
-        yield url
-    finally:
-        asyncio.run(recreate(create=False))
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    yield migrated_database("weekly_roles", SEED + LISTS)
 
 
 async def run(url: URL, script: str, *, role: str | None = None) -> None:
@@ -278,3 +253,7 @@ def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
     up = alembic(migrated, "upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     asyncio.run(run(migrated, "SELECT * FROM yt_weekly_entries", role=BOT))
+
+    # The tables are new, and empty: sown again, for the tests that read
+    # the seed and may run after this one.
+    asyncio.run(run(migrated, LISTS))

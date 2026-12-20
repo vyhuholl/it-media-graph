@@ -1,14 +1,14 @@
 """The revision that reads again the tracks kept in a wrong language, on a database the migrations built.
 
-A database of its own, brought to the revision before it and sown with
-tracks as the pass stored them: the wrong ones — generated, and in a
-language the video does not speak — beside the right ones. The revision
-is then what a deploy runs, once: what the mended pass stores after it is
-not a later deploy's to touch.
+A database of each test's own, brought to the revision before it and
+sown by the test with tracks as the pass stored them: the wrong ones —
+generated, and in a language the video does not speak — beside the right
+ones. The revision is then what a deploy runs, once: what the mended pass
+stores after it is not a later deploy's to touch.
 """
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import pytest
 from conftest import alembic, run_as, scalar_at
@@ -55,12 +55,13 @@ def _stored_ids(url: URL, table: str) -> object:
     )
 
 
-@pytest.fixture(scope="module")
-def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
-    # The revision before the one under test, so that this one is what the
-    # upgrade runs — and no later one: the next revision keeps English and
-    # Russian only, by hand or not.
-    yield migrated_database("subtitles_reread", to=BEFORE)
+@pytest.fixture
+def migrated(migrated_database: Callable[..., URL]) -> URL:
+    """A database of the test's own, at the revision before the one under
+    test — so that this one is what the upgrade runs — and no later one:
+    the next revision keeps English and Russian only, by hand or not. The
+    tests may come in any order, and each sows what it reads."""
+    return migrated_database("subtitles_reread", to=BEFORE, own=True)
 
 
 def test_the_wrong_tracks_go_once_and_what_comes_after_stays(

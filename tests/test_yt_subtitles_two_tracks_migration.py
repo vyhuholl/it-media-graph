@@ -1,13 +1,13 @@
 """The revision that makes two tracks a video, on a database the migrations built.
 
-A database of its own, brought to the revision before it and sown as the
-pass stored tracks under the old rule — one track a video, in the video's
-own language. The revision is then what a deploy runs, once: what the new
-pass stores after it is not a later deploy's to touch.
+A database of each test's own, brought to the revision before it. The
+revision is then what a deploy runs, once, on tracks as the pass stored
+them under the old rule — one track a video, in the video's own language;
+and what the new pass stores after it is not a later deploy's to touch.
 """
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import pytest
 from conftest import alembic, run_as, scalar_at
@@ -170,12 +170,28 @@ def _at(url: URL) -> object:
     )
 
 
-@pytest.fixture(scope="module")
-def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
-    # The revision before the one under test, so that this one is what the
-    # upgrade runs: the kinds it adds and the rows that use them, in one
-    # upgrade — named, not `head`, since revisions follow it.
-    yield migrated_database("subtitles_two_tracks", to=BEFORE)
+@pytest.fixture
+def migrated(migrated_database: Callable[..., URL]) -> URL:
+    """A database of the test's own, at the revision before the one under
+    test — so that this one is what the upgrade runs: the kinds it adds
+    and the rows that use them, in one upgrade — named, not `head`, since
+    revisions follow it. The tests may come in any order, and each brings
+    the database to where it starts."""
+    return migrated_database("subtitles_two_tracks", to=BEFORE, own=True)
+
+
+def _put_right(migrated: URL) -> None:
+    """The revision run on what the old rule left, and what the new pass
+    stored after it: what the way back starts from."""
+    asyncio.run(run_as(migrated, SOWN))
+    up = alembic(migrated, "upgrade", REVISION)
+    assert up.returncode == 0, up.stdout + up.stderr
+    asyncio.run(
+        run_as(
+            migrated,
+            _video(10, RUSSIAN) + _two_tracks(10) + _read(10, "found"),
+        )
+    )
 
 
 def test_what_the_old_rule_left_is_put_right_once(migrated: URL) -> None:
@@ -232,6 +248,8 @@ def test_what_the_old_rule_left_is_put_right_once(migrated: URL) -> None:
 
 
 def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:
+    _put_right(migrated)
+
     down = alembic(migrated, "downgrade", BEFORE)
     assert down.returncode == 0, down.stdout + down.stderr
 

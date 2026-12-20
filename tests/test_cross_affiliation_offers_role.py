@@ -160,6 +160,13 @@ def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     yield migrated_database("cross_offers", SEED)
 
 
+@pytest.fixture(scope="module")
+def as_sown(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    """The seed on a database no other test here writes to: a whole way is
+    read off the cards' ids, and the tests between decide on them."""
+    yield migrated_database("cross_offers_as_sown", SEED)
+
+
 def test_the_bot_reads_what_a_card_shows(migrated: URL) -> None:
     for statement in reads():
         asyncio.run(run_as(migrated, statement, role=BOT))
@@ -371,8 +378,8 @@ async def _pass(session: AsyncSession) -> tuple[object, ...]:
     )
 
 
-def test_the_bot_makes_the_whole_way(migrated: URL) -> None:
-    assert asyncio.run(as_role(migrated, BOT, _pass)) == (
+def test_the_bot_makes_the_whole_way(as_sown: URL) -> None:
+    assert asyncio.run(as_role(as_sown, BOT, _pass)) == (
         [3],
         UNDECIDED,
         (

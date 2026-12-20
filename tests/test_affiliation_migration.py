@@ -13,7 +13,7 @@ Ids are small and patterned: no real channel has them.
 """
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
@@ -118,17 +118,19 @@ async def _create_under_affiliation(url: URL, channel: str) -> str:
         await engine.dispose()
 
 
-@pytest.fixture(scope="module")
-def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
-    # The revision before the one under test, so that this one is what the
-    # upgrade runs; sown with a family of each platform's own.
-    yield migrated_database("channel_families", SEED, to=BEFORE)
+@pytest.fixture
+def migrated(migrated_database: Callable[..., URL]) -> URL:
+    """A database of the test's own, at the revision before the one under
+    test — so that this one is what the upgrade runs — and sown with a
+    family of each platform's own. Each test upgrades it itself, and one
+    adds a channel that stays: neither is anything for another to find."""
+    return migrated_database("channel_families", SEED, to=BEFORE, own=True)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def first(migrated: URL) -> First:
     """The two views as the revision before this one left them, read
-    before any test here upgrades."""
+    before the test upgrades."""
     return First(
         definitions={
             view: _definition(migrated, view) for view in PLATFORM_VIEWS

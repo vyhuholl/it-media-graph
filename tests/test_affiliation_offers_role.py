@@ -256,6 +256,13 @@ def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
     yield migrated_database("affiliation_offers", SEED)
 
 
+@pytest.fixture(scope="module")
+def as_sown(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    """The seed on a database no other test here writes to: a whole way is
+    read off the cards' ids, and the tests between decide on them."""
+    yield migrated_database("affiliation_offers_as_sown", SEED)
+
+
 @SIDES
 def test_the_bot_reads_what_a_card_shows(migrated: URL, side: Side) -> None:
     for statement in side.reads():
@@ -455,8 +462,8 @@ async def _youtube_pass(session: AsyncSession) -> tuple[object, ...]:
     )
 
 
-def test_the_bot_makes_telegram_s_whole_way(migrated: URL) -> None:
-    assert asyncio.run(as_role(migrated, BOT, _telegram_pass)) == (
+def test_the_bot_makes_telegram_s_whole_way(as_sown: URL) -> None:
+    assert asyncio.run(as_role(as_sown, BOT, _telegram_pass)) == (
         [3],
         _undecided(tg_families.OfferState),
         (
@@ -477,8 +484,8 @@ def test_the_bot_makes_telegram_s_whole_way(migrated: URL) -> None:
     )
 
 
-def test_the_bot_makes_youtube_s_whole_way(migrated: URL) -> None:
-    assert asyncio.run(as_role(migrated, BOT, _youtube_pass)) == (
+def test_the_bot_makes_youtube_s_whole_way(as_sown: URL) -> None:
+    assert asyncio.run(as_role(as_sown, BOT, _youtube_pass)) == (
         [],
         [3],
         _undecided(yt_families.OfferState, review_language=None),

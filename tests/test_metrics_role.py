@@ -9,12 +9,11 @@ migration lock: the revisions create and alter roles.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 
 import pytest
-from conftest import MAINTENANCE_DATABASE, alembic
-from conftest import test_database_url as the_test_database_url
+from conftest import alembic
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
@@ -26,45 +25,8 @@ ROLE = "itgraph_metrics"
 
 
 @pytest.fixture(scope="module")
-def migrated() -> Iterator[URL]:
-    base = the_test_database_url()
-    assert base.database is not None
-    name = base.database.removesuffix("_test") + "_metrics_role_test"
-    url = base.set(database=name)
-    assert name.endswith("_test")
-    admin_url = base.set(database=MAINTENANCE_DATABASE)
-
-    async def build() -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
-
-    async def drop() -> None:
-        admin = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-        finally:
-            await admin.dispose()
-
-    try:
-        asyncio.run(build())
-    except OSError as exc:
-        pytest.skip(f"Postgres is not reachable: {exc}")
-    done = alembic(url, "upgrade", "head")
-    assert done.returncode == 0, done.stdout + done.stderr
-    try:
-        yield url
-    finally:
-        asyncio.run(drop())
+def migrated(migrated_database: Callable[..., URL]) -> Iterator[URL]:
+    yield migrated_database("metrics_role")
 
 
 async def as_role(url: URL, statement: str) -> None:

@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,154 @@ def alembic(
     return asyncio.run(locked())
 
 
+def quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+async def as_admin(url: URL, *statements: str) -> None:
+    """Statements on the maintenance database, each its own transaction."""
+    engine = create_async_engine(
+        url.set(database=MAINTENANCE_DATABASE), isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as conn:
+            for statement in statements:
+                await conn.execute(text(statement))
+    finally:
+        await engine.dispose()
+
+
+def drop_database(url: URL) -> None:
+    name = url.database
+    assert name is not None and name.endswith("_test")
+    asyncio.run(
+        as_admin(url, f"DROP DATABASE IF EXISTS {quoted(name)} WITH (FORCE)")
+    )
+
+
+# The databases this process ran the revisions on, by the revision each
+# stops at: every database a module builds is a copy of one, so the
+# revisions run once per process for each revision asked for and not once
+# per module (in one run of the suite, 2026-12-20, 45 builds were made for
+# six revisions, 13 after), and where a build is a second and more under
+# the lock above, a copy is 70 ms. One per process, not one for the run: a
+# worker's templates are named after its own databases, so a run started
+# beside another, or a single file run beside the suite, touches none of
+# another run's.
+_TEMPLATES: dict[str, str] = {}
+# The name the templates are under, once this process has asked for any.
+_STEM: str | None = None
+
+
+async def drop_templates(stem: str) -> None:
+    """Every template under ``stem``'s name: this process's own, or the
+    ones a run that was killed left behind."""
+    pattern = stem.replace("_", r"\_") + r"\_tpl\_%\_test"
+    url = test_database_url()
+    engine = create_async_engine(
+        url.set(database=MAINTENANCE_DATABASE), isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as conn:
+            names = await conn.execute(
+                text(
+                    "SELECT datname FROM pg_database WHERE datname LIKE :pattern"
+                ),
+                {"pattern": pattern},
+            )
+            for (name,) in names:
+                await conn.execute(
+                    text(
+                        f"DROP DATABASE IF EXISTS {quoted(name)} WITH (FORCE)"
+                    )
+                )
+    finally:
+        await engine.dispose()
+
+
+async def copy(url: URL, template: str) -> None:
+    """``url`` as a copy of ``template``, whatever was at ``url`` gone.
+
+    A copy carries the tables, their grants and the revision table; what
+    is granted on the database itself it does not, that being the
+    cluster's one row for the database, so it is granted again, as the
+    template has it.
+    """
+    name = url.database
+    assert name is not None
+    name = quoted(name)
+    engine = create_async_engine(
+        url.set(database=MAINTENANCE_DATABASE), isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            )
+            await conn.execute(
+                text(f"CREATE DATABASE {name} TEMPLATE {quoted(template)}")
+            )
+            granted = await conn.execute(
+                text(
+                    "SELECT r.rolname, a.privilege_type, a.is_grantable"
+                    " FROM pg_database d, aclexplode(d.datacl) a"
+                    " LEFT JOIN pg_roles r ON r.oid = a.grantee"
+                    " WHERE d.datname = :template"
+                ),
+                {"template": template},
+            )
+            for role, privilege, grantable in granted:
+                await conn.execute(
+                    text(
+                        f"GRANT {privilege} ON DATABASE {name} TO"
+                        f" {quoted(role) if role is not None else 'PUBLIC'}"
+                        + (" WITH GRANT OPTION" if grantable else "")
+                    )
+                )
+    finally:
+        await engine.dispose()
+
+
+def from_template(url: URL, to: str = "head") -> None:
+    """Make ``url`` a database the migrations built up to ``to``.
+
+    A copy of the template for ``to``, which the first to ask for it in
+    this process builds — the revisions run for real, on a database of
+    their own — and a failed build leaves nothing for the next to copy.
+    """
+    database = url.database
+    assert database is not None and database.endswith("_test")
+    assert to.replace("_", "").isalnum(), to
+    stem = test_database_url().database
+    assert stem is not None
+    stem = stem.removesuffix("_test")
+    global _STEM
+    if _STEM is None:
+        try:
+            asyncio.run(drop_templates(stem))
+        except (OSError, SQLAlchemyError) as exc:
+            pytest.skip(f"Postgres is not reachable: {exc}")
+        _STEM = stem
+    if to not in _TEMPLATES:
+        template = f"{stem}_tpl_{to}_test"
+        drop_database(url.set(database=template))
+        asyncio.run(as_admin(url, f"CREATE DATABASE {quoted(template)}"))
+        done = alembic(url.set(database=template), "upgrade", to)
+        assert done.returncode == 0, done.stdout + done.stderr
+        _TEMPLATES[to] = template
+    asyncio.run(copy(url, _TEMPLATES[to]))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def templates_dropped() -> Iterator[None]:
+    """The templates a process built go with its session: by name, that the
+    one a failed build left behind goes with them, though it was never
+    kept in the count."""
+    yield
+    if _STEM is not None:
+        asyncio.run(drop_templates(_STEM))
+
+
 def test_database_url() -> URL:
     """The configured URL, redirected at the ``_test`` database.
 
@@ -150,26 +299,14 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
     module that puts the one after it under test. One database per
     suffix, dropped when the module ends. Module-scoped, as the copies it
     replaces were.
+
+    ``own=True`` gives the calling test a database of its own all the
+    same, sown the same: for a test that starts from where the module
+    starts, which the tests before it may have upgraded or written to.
     """
 
     built: dict[str, URL] = {}
-
-    async def recreate(url: URL, create: bool) -> None:
-        name = url.database
-        assert name is not None and name.endswith("_test")
-        admin = create_async_engine(
-            url.set(database=MAINTENANCE_DATABASE),
-            isolation_level="AUTOCOMMIT",
-        )
-        try:
-            async with admin.connect() as conn:
-                await conn.execute(
-                    text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-                )
-                if create:
-                    await conn.execute(text(f'CREATE DATABASE "{name}"'))
-        finally:
-            await admin.dispose()
+    serial = count()
 
     async def sow(url: URL, script: str) -> None:
         engine = create_async_engine(url)
@@ -182,28 +319,28 @@ def migrated_database() -> Iterator[Callable[..., URL]]:
         finally:
             await engine.dispose()
 
-    def build(suffix: str, seed: str = "", *, to: str = "head") -> URL:
+    def build(
+        suffix: str, seed: str = "", *, to: str = "head", own: bool = False
+    ) -> URL:
+        if own:
+            suffix = f"{suffix}_{next(serial)}"
         if suffix not in built:
             base = test_database_url()
             assert base.database is not None
             url = base.set(
                 database=f"{base.database.removesuffix('_test')}_{suffix}_test"
             )
-            try:
-                asyncio.run(recreate(url, create=True))
-            except (OSError, SQLAlchemyError) as exc:
-                pytest.skip(f"Postgres is not reachable: {exc}")
-            done = alembic(url, "upgrade", to)
-            assert done.returncode == 0, done.stdout + done.stderr
+            from_template(url, to)
             if seed:
                 asyncio.run(sow(url, seed))
             built[suffix] = url
         return built[suffix]
 
-    yield build
-
-    for url in built.values():
-        asyncio.run(recreate(url, create=False))
+    try:
+        yield build
+    finally:
+        for url in built.values():
+            drop_database(url)
 
 
 async def run_as(url: URL, script: str, *, role: str | None = None) -> None:
