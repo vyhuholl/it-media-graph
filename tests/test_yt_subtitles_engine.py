@@ -31,6 +31,10 @@ from itgraph.yt import subtitles
 PASSWORD = "test-proxy-password"
 PROXY = f"socks5h://collector:{PASSWORD}@proxy.invalid:1080"
 VIDEO = "fakevideo00"
+# YouTube's phrase for its bot check, written as YouTube writes it and
+# apart from what the pass reads it by: its apostrophe is the typographic
+# one, U+2019, and not the keyboard's.
+SAID = "Sign in to confirm you’re not a bot"
 AGENT = "invented-agent/1.0"
 # The same invented lines under the two roots a track comes with:
 # `timedtext`, the answer to an address asked bare on a probe, and
@@ -244,15 +248,31 @@ def test_a_client_without_a_route_has_no_url(
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        (
+        # As the engine raises YouTube's answer: the cause named with the
+        # video's id, and the hint for a signed-out caller after the phrase.
+        pytest.param(
             _wrapped(
                 ExtractorError(
-                    f"{VIDEO}: {subtitles.BOT_CHECK}. This may be a bot",
+                    f"{SAID}. This helps protect our community. Use "
+                    "--cookies-from-browser or --cookies for the "
+                    "authentication.",
                     expected=True,
+                    video_id=VIDEO,
                 ),
-                f"ERROR: [youtube] {VIDEO}: {subtitles.BOT_CHECK}",
+                f"ERROR: [youtube] {VIDEO}: {SAID}",
             ),
             subtitles.BotCheck,
+            id="as YouTube writes it",
+        ),
+        pytest.param(
+            _wrapped(
+                ExtractorError(
+                    f"{VIDEO}: {SAID.replace('’', "'")}", expected=True
+                ),
+                f"ERROR: [youtube] {VIDEO}: the keyboard's apostrophe",
+            ),
+            subtitles.BotCheck,
+            id="with the keyboard's apostrophe",
         ),
         (
             _wrapped(

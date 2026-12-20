@@ -57,6 +57,7 @@ from itgraph.db.yt_subtitles import (
     stored_kinds,
 )
 from itgraph.db.yt_videos import YtVideoLookupError
+from itgraph.yt.subtitles import BOT_CHECK
 
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
@@ -674,7 +675,7 @@ async def test_a_run_halted_keeps_the_next_one_from_starting_until_resumed(
             unreadable=0,
             requests=8,
             bytes=10**7,
-            error="Sign in to confirm you're not a bot",
+            error=BOT_CHECK,
         )
         await session.commit()
 

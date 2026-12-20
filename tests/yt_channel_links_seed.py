@@ -124,8 +124,9 @@ CONSENT = (
 )
 
 # YouTube's bot check as a page: the phrase the pass reads the engine's
-# error by, in a body with no channel.
-BOT_PAGE = "<html><body>Sign in to confirm you're not a bot</body></html>"
+# error by, with the apostrophe YouTube writes it with, in a body with no
+# channel.
+BOT_PAGE = "<html><body>Sign in to confirm you’re not a bot</body></html>"
 
 
 class FakeEngine:

@@ -74,6 +74,7 @@ __all__ = [
     "SubtitlesError",
     "Track",
     "Verdict",
+    "bot_check_in",
     "budget_bytes",
     "build_engine",
     "classify",
@@ -89,10 +90,14 @@ __all__ = [
     "tracks_of",
 ]
 
-# YouTube's own phrase for its bot check, and the engine's reading of a
-# page every client of which was refused.
-BOT_CHECK = "Sign in to confirm you're not a bot"
+# YouTube's own phrase for its bot check, with the apostrophe YouTube
+# writes it with, and the engine's reading of a page every client of
+# which was refused.
+BOT_CHECK = "Sign in to confirm you’re not a bot"
 ENGINE_BLOCKED = "Your IP is likely being blocked"
+
+# YouTube's phrase by its words, whichever apostrophe writes them.
+_BOT_CHECK = re.compile("Sign in to confirm you['’]re not a bot")
 
 # A track's address that carries one of these marks a token as required:
 # the engine's own rule, read from where it builds the addresses.
@@ -485,6 +490,21 @@ def _reason(message: str, video_id: str) -> str:
     return reason[:REASON_CHARS]
 
 
+def bot_check_in(said: str) -> bool:
+    """Whether ``said`` — the texts of an error the engine raised, or a
+    page — carries YouTube's bot check.
+
+    The phrase is read by its words, with whichever apostrophe writes
+    them: YouTube's, the typographic one, and the keyboard's. Read by the
+    keyboard's alone it matched none of the 51 answers of 2026-12-04 to
+    2026-12-18 that said the caller is a bot: each was recorded as a
+    video YouTube will not serve, until three channels refused in a row
+    ended a run. The engine's reading of an exit every client of which
+    was refused is a bot check too.
+    """
+    return _BOT_CHECK.search(said) is not None or ENGINE_BLOCKED in said
+
+
 def classify(error: BaseException, video_id: str) -> SubtitlesError:
     """What an error from the engine is.
 
@@ -507,7 +527,7 @@ def classify(error: BaseException, video_id: str) -> SubtitlesError:
         return BotCheck(f"YouTube answered {status}")
     if refused:
         return BotCheck(f"YouTube answered {refused.group(1)}")
-    if BOT_CHECK in said or ENGINE_BLOCKED in said:
+    if bot_check_in(said):
         return BotCheck(BOT_CHECK)
     if isinstance(cause, ExtractorError) and cause.expected:
         return Refusal(_reason(str(cause), video_id))

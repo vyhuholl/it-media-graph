@@ -168,7 +168,7 @@ def read_page(engine: Any, channel_id: str) -> str:
         )
     except Exception as error:
         raise _classified(error, channel_id) from error
-    if subtitles.BOT_CHECK in html or subtitles.ENGINE_BLOCKED in html:
+    if subtitles.bot_check_in(html):
         raise BotCheck(subtitles.BOT_CHECK)
     return html
 
