@@ -304,10 +304,10 @@ def no_session_lease(monkeypatch: pytest.MonkeyPatch) -> None:
 def _test_schema() -> Iterator[URL]:
     """The throwaway database and its schema, built once for the run.
 
-    Once, not per test, because building it costs 417 ms against the
-    137 ms of emptying it — eighteen tables, their enums and the view,
-    rebuilt for each of the ~340 tests that touch Postgres, was two
-    thirds of the suite's wall clock.
+    Once, not per test: building it — its tables, their enums and the view —
+    costs far more than emptying it for the next test does, and rebuilt for
+    each of the ~340 tests that then touched Postgres (eighteen tables then),
+    it was two thirds of the suite's wall clock.
 
     A run that is killed leaves its databases behind. That is why the
     drop below runs before the create as well as after: the next run
@@ -359,6 +359,72 @@ def _test_schema() -> Iterator[URL]:
         asyncio.run(teardown())
 
 
+async def empty(url: URL) -> None:
+    """Take what the last test left in a ``*_test`` database: its rows, and the
+    place its sequences were left at. Nothing else is touched.
+
+    Only what is there: a table no test wrote to is left as it is. Truncating
+    every table was the whole cost of the clean — 360 ms of each test's setup
+    once the schema had eighty tables, where asking which of them holds a row,
+    or has moved a sequence, is 30 (2026-12-20, one process).
+    """
+    names = [table.name for table in Base.metadata.sorted_tables]
+    # A column a table, saying whether it holds a row; then the tables a moved
+    # sequence belongs to, since one a test emptied keeps its next id where the
+    # test left it, and the next test's first id must not depend on it.
+    used = text(
+        "SELECT "
+        + ", ".join(f'EXISTS (SELECT 1 FROM "{name}")' for name in names)
+        + ", (SELECT coalesce(array_agg(c.relname), '{}') FROM pg_class s"
+        " JOIN pg_namespace n ON n.oid = s.relnamespace AND n.nspname = 'public'"
+        " JOIN pg_depend d ON d.objid = s.oid AND d.deptype = 'a'"
+        " AND d.classid = 'pg_class'::regclass"
+        " JOIN pg_class c ON c.oid = d.refobjid"
+        " WHERE s.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_sequences q"
+        " WHERE q.schemaname = n.nspname AND q.sequencename = s.relname"
+        " AND q.last_value IS NOT NULL))"
+    )
+    # What DROP DATABASE ... WITH (FORCE) did implicitly, and had to: a CLI
+    # test can leave a connection behind, and a transaction it left open holds
+    # locks the waiting below would sit on until the suite gave up.
+    evict = text(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+    )
+    # No writer is left by the time this answers, as truncating every table
+    # once waited for them: one told to end may be committing, and what it
+    # writes is what the look below has to see. A share stands against a
+    # writer's lock, against nothing a test reads, and is gone with this
+    # transaction. The timeout is for what does not end: said, not hung on.
+    waited = text(
+        f"LOCK TABLE {', '.join(f'"{name}"' for name in names)} IN SHARE MODE"
+    )
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(evict)
+            await conn.execute(text("SET LOCAL lock_timeout = '30s'"))
+            await conn.execute(waited)
+            answer = (await conn.execute(used)).one()
+            held = [
+                name
+                for name, has in zip(names, answer[: len(names)], strict=True)
+                if has
+            ]
+            moved = [
+                name
+                for name in answer[-1]
+                if name in names and name not in held
+            ]
+            if held or moved:
+                tables = ", ".join(f'"{name}"' for name in held + moved)
+                await conn.execute(
+                    text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
+                )
+    finally:
+        await engine.dispose()
+
+
 @pytest.fixture
 def database_url(_test_schema: URL) -> Iterator[str]:
     """An empty ``*_test`` database: the project's schema, no rows.
@@ -371,28 +437,7 @@ def database_url(_test_schema: URL) -> Iterator[str]:
     leaves its rows behind to be looked at.
     """
     url = _test_schema
-    tables = ", ".join(
-        f'"{table.name}"' for table in Base.metadata.sorted_tables
-    )
-    empty = text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
-    # What DROP DATABASE ... WITH (FORCE) did implicitly, and had to: a
-    # CLI test can leave a connection behind, and it holds locks that
-    # TRUNCATE would then wait on until the suite gave up.
-    evict = text(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
-    )
-
-    async def clean() -> None:
-        engine = create_async_engine(url)
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(evict)
-                await conn.execute(empty)
-        finally:
-            await engine.dispose()
-
-    asyncio.run(clean())
+    asyncio.run(empty(url))
     yield url.render_as_string(hide_password=False)
 
 
