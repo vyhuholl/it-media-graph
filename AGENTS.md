@@ -125,9 +125,12 @@ When the prompt and the actual behaviour of a library or of the code disagree, d
 ### Bot texts
 - **Bot button text:** one to three words, with a leading emoji: `🔘 Да`. The leading emoji does not count as a word. No trailing punctuation.
 
-The rules below apply to texts meant for external users (direct messages, `/start`, search, About/Description, and other public bot surfaces). Messages sent only to the operator's private alert group are not held to them — the operator decides what reads best there.
+Bot messages fall into three categories:
+- **External users** (direct messages, `/start`, search, About/Description, and other public bot surfaces): address readers informally (`ты`, never mix `ты` and `вы`), and follow the tone and error-message rules below.
+- **Bot admins** (messages addressed to a bot admin): address readers formally (`вы`, never mix `вы` and `ты`).
+- **Operator's private alert group:** not held to these rules — the operator decides what reads best there.
 
-- **Address readers informally (`ты`),** consistently across all external-facing bot copy (never mix `ты` and `вы`).
+External-user rules:
 - **Plain, grounded tone — no internal jargon or promo fluff.** Do not expose terms like embeddings, vectors, `z-score`, chunks, or `UTC`; describe what the user sees instead (e.g. «поиск по смыслу», «фрагмент субтитров», «последние 7 дней»). Avoid hype and filler clichés.
 - **Limit and error messages name a clear next step,** not just a status (e.g. «расширь период», «нажми `🔍 Поиск`»).
 
