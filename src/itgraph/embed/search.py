@@ -124,7 +124,10 @@ class Hit:
     found by a chunk of its subtitles as much as by its title, where the
     text the hit carries is the chunk's; ``excerpt`` is that text as the
     bot quotes it, longer than ``body_head``; ``published_at`` is the
-    moment it was published, for a reader in another zone.
+    moment it was published, for a reader in another zone. ``fused`` is
+    the place the bot's search fused a row to, by meaning and by words
+    together (``embed.rank``), where words were found; none where the
+    list is by meaning alone, and always for the console's.
     """
 
     platform: str
@@ -137,6 +140,7 @@ class Hit:
     title: str | None = None
     excerpt: str = ""
     published_at: datetime | None = None
+    fused: float | None = None
 
 
 @dataclass(frozen=True)

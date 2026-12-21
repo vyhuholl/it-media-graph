@@ -4,11 +4,23 @@ Exercises the corpus coverage rules (seed only, no vacancies, username
 required), the 10-character caption floor, cross-block chunk carrying,
 the nine period x language lists, video deduplication by its best vector,
 chunk hit title and timestamp, and `rank_against` excluding the alert video.
+
+And that a search finds words as well as meaning, at `rank` — the seam
+where the ranker runs against the database and a faked model. A word held
+by more than one row in fifty of its kind is not searched for, so what a
+seed needs depends on how many rows the kind has: under fifty, a word held
+by two is common; at a hundred and twenty, the line is three; and whether
+a row ranks by the count of its words or by their weight alone can differ
+only where the line is some dozens — which is why one test sows 2,600
+posts. Every word that must be found is made up, and every id is small.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from embedfakes import FakeEmbeddingModel, vector
+from sqlalchemy import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from ytfakes import channel_id
 
 from itgraph.db.models import (
@@ -38,11 +50,22 @@ from itgraph.db.models import (
 from itgraph.db.session import Database
 from itgraph.embed.model import MODEL_KEY
 from itgraph.embed.rank import ONE, Period, rank, rank_against
-from itgraph.embed.search import _POSTS, Lang, _decode, blocks
+from itgraph.embed.search import _POSTS, Hit, Lang, _decode, blocks
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 YT_EN = channel_id(1)
 YT_RU = channel_id(2)
+
+# The lists the tests of words read, and the scores against the tests'
+# query — the first axis — that a seed is laid on.
+ALL = (Period.ALL, Lang.ALL)
+NEAR, MIDDLE, LOW, FAR, ASIDE = (
+    vector(0.95, 0.31),
+    vector(0.8, 0.6),
+    vector(0.5, 0.86),
+    vector(0.3, 0.95),
+    vector(0.0, 1.0),
+)
 
 
 def _msg(
@@ -482,4 +505,789 @@ async def test_video_once_by_best_vector_and_chunk_across_block_edge(
     )
     assert [hit.link for hit in similar.videos[ONE[0]]] == [
         "https://www.youtube.com/watch?v=fakevideo02"
+    ]
+
+
+# --- a search finds words as well as meaning ---------------------------------------
+
+
+def _links(hits: Sequence[Hit]) -> list[str]:
+    return [hit.link for hit in hits]
+
+
+def _post(tg_id: int, msg_id: int) -> str:
+    return f"https://t.me/fake_{tg_id}/{msg_id}"
+
+
+async def _channel(
+    session: AsyncSession,
+    tg_id: int,
+    *,
+    named: bool = True,
+    lang: TgChannelLang = TgChannelLang.RU,
+    kind: ChannelKind = ChannelKind.PERSONAL,
+) -> None:
+    """A seed channel, named ``fake_<id>`` unless ``named`` is false, of
+    the language and kind given."""
+    session.add(
+        Channel(
+            tg_id=tg_id,
+            username=f"fake_{tg_id}" if named else None,
+            title=f"Fake {tg_id}",
+            status=ChannelStatus.SEED,
+            kind=kind,
+            lang=lang,
+            discovered_via=DiscoverySource.MANUAL,
+        )
+    )
+    await session.flush()
+
+
+async def _sown(
+    session: AsyncSession,
+    tg_id: int,
+    posts: Sequence[tuple[int, str, bytes]],
+    *,
+    days_ago: int = 1,
+) -> None:
+    """A channel's posts with their vectors, written in bulk: each its
+    message id, its text and its vector."""
+    published = (NOW - timedelta(days=days_ago)).isoformat()
+    await session.execute(
+        insert(RawMessage),
+        [
+            {
+                "channel_id": tg_id,
+                "msg_id": msg_id,
+                "payload": {"id": msg_id, "message": body, "date": published},
+            }
+            for msg_id, body, _ in posts
+        ],
+    )
+    await session.execute(
+        insert(TgPostEmbedding),
+        [
+            {
+                "channel_id": tg_id,
+                "msg_id": msg_id,
+                "model_key": MODEL_KEY,
+                "vec": vec,
+            }
+            for msg_id, _, vec in posts
+        ],
+    )
+
+
+def _falling(count: int) -> list[bytes]:
+    """``count`` vectors, each scoring against the query a little under
+    the one before it."""
+    return [
+        vector(0.99 - 0.002 * step, 0.01 + 0.002 * step)
+        for step in range(count)
+    ]
+
+
+async def test_a_specific_word_is_not_drowned(database: Database) -> None:
+    """A common topic and one specific word. Thirty posts of the topic
+    rank first by meaning; the three naming the tool rank thirty-first;
+    and the tool is named by three posts, which a hundred and twenty
+    still let be searched."""
+    async with database.session() as session:
+        await _channel(session, 20)
+        await _sown(
+            session,
+            20,
+            [
+                *[
+                    (n, f"агенты уже здесь, заметка {n}", NEAR)
+                    for n in range(1, 31)
+                ],
+                *[(n, "Ansible в production", FAR) for n in range(900, 903)],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(31, 118)
+                ],
+            ],
+        )
+
+    model = FakeEmbeddingModel(query=vector(1.0))
+    lists = await rank(
+        database, model, "агенты Ansible", top=5, block=40, now=NOW
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(20, 900),
+        _post(20, 901),
+        _post(20, 902),
+        _post(20, 1),
+        _post(20, 2),
+    ]
+    # `🔎 Похожее` brings a vector and no text: by meaning alone, the
+    # posts naming the tool stay where they ranked.
+    similar = await rank_against(
+        database, _decode(vector(1.0)), top=5, block=40, now=NOW
+    )
+    assert _links(similar.posts[ONE[0]]) == [_post(20, n) for n in range(1, 6)]
+
+
+async def test_another_form_of_the_word_is_found(database: Database) -> None:
+    """The query asks for «zorbleks»; the post says «Zorblek» — another
+    number and case of the one stem."""
+    async with database.session() as session:
+        await _channel(session, 21)
+        await _sown(
+            session,
+            21,
+            [
+                *[
+                    (n, f"maintenance notes, item {n}", NEAR)
+                    for n in range(1, 26)
+                ],
+                (900, "Zorblek checklist for the night shift", FAR),
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "maintenance zorbleks",
+        top=5,
+        block=10,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL])[:2] == [_post(21, 900), _post(21, 1)]
+
+
+async def test_a_query_of_common_words_alone_ranks_by_meaning(
+    database: Database,
+) -> None:
+    """Both words are held by four posts and more of a hundred and ten:
+    neither is searched, and a post holding one of them, far by meaning,
+    stays where it ranked."""
+    async with database.session() as session:
+        await _channel(session, 22)
+        await _sown(
+            session,
+            22,
+            [
+                *[(n, "агенты и LLM", NEAR) for n in range(1, 5)],
+                (900, "LLM повсюду", LOW),
+                *[
+                    (n, f"просто заметка номер {n}", MIDDLE)
+                    for n in range(10, 20)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(20, 115)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "агенты LLM",
+        top=5,
+        block=50,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(22, 1),
+        _post(22, 2),
+        _post(22, 3),
+        _post(22, 4),
+        _post(22, 10),
+    ]
+    assert all(hit.fused is None for hit in lists.posts[ALL])
+
+
+async def test_more_words_first(database: Database) -> None:
+    """One post holds two words that fifty-two other posts hold each, and
+    another holds a word no other post holds — the rarer, heavier by
+    itself than the two together. It is the count that is looked at
+    first: the post holding both ranks above the other. Only where the
+    line is some dozens can the two disagree, so 2,600 posts are sown."""
+    async with database.session() as session:
+        await _channel(session, 23)
+        await _sown(
+            session,
+            23,
+            [
+                (1, "просто заметка", NEAR),
+                (2, "светоток и волноток", vector(0.9, 0.44)),
+                (3, "кварторий дома", vector(0.85, 0.53)),
+                *[(n, "светоток дома", MIDDLE) for n in range(101, 153)],
+                *[(n, "волноток дома", MIDDLE) for n in range(201, 253)],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(1000, 3493)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "светоток волноток кварторий",
+        top=5,
+        block=1000,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(23, 2),
+        _post(23, 3),
+        _post(23, 101),
+        _post(23, 102),
+        _post(23, 103),
+    ]
+
+
+async def test_a_filter_narrows_the_words_as_the_meaning(
+    database: Database,
+) -> None:
+    """Three posts name the tool: one two months ago, one in an English
+    channel, one recent and Russian. Each list holds the ones its period
+    and language hold, as it does for the meaning."""
+    async with database.session() as session:
+        await _channel(session, 24, lang=TgChannelLang.RU)
+        await _sown(
+            session,
+            24,
+            [
+                *[
+                    (n, f"агенты уже здесь, заметка {n}", NEAR)
+                    for n in range(1, 31)
+                ],
+                (900, "Ansible в production", FAR),
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(31, 59)
+                ],
+            ],
+        )
+        await _sown(
+            session, 24, [(901, "Ansible в production", FAR)], days_ago=60
+        )
+        await _channel(session, 25, lang=TgChannelLang.EN)
+        await _sown(
+            session,
+            25,
+            [
+                (900, "Ansible in production", FAR),
+                *[(n, f"just a note number {n}", ASIDE) for n in range(1, 60)],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "агенты Ansible",
+        top=5,
+        block=70,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL])[:3] == [
+        _post(24, 900),
+        _post(24, 901),
+        _post(25, 900),
+    ]
+
+    week = _links(lists.posts[Period.DAYS_7, Lang.RU])
+    assert week[0] == _post(24, 900)
+    assert _post(24, 901) not in week and _post(25, 900) not in week
+
+    month = _links(lists.posts[Period.DAYS_30, Lang.RU])
+    assert month[0] == _post(24, 900)
+    assert _post(24, 901) not in month and _post(25, 900) not in month
+
+    assert _links(lists.posts[Period.ALL, Lang.RU])[:3] == [
+        _post(24, 900),
+        _post(24, 901),
+        _post(24, 1),
+    ]
+
+    english = _links(lists.posts[Period.ALL, Lang.EN])
+    assert english[0] == _post(25, 900)
+    assert _post(24, 900) not in english and _post(24, 901) not in english
+
+
+async def test_a_word_said_in_the_subtitles_is_found(
+    database: Database,
+) -> None:
+    """The video's title and description do not hold the word; its track
+    does. The video is found, with the moment and the fragment its best
+    chunk by meaning gives — the chunk is not the one that says it."""
+    async with database.session() as session:
+        session.add(
+            YtChannel(
+                channel_id=YT_EN,
+                status=ChannelStatus.SEED,
+                kind=YtChannelKind.PERSONAL,
+                lang=YtLang.EN,
+                discovered_via=YtDiscoverySource.MANUAL,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtRawChannel(
+                channel_id=YT_EN,
+                payload={"snippet": {"title": "Quiet Chan"}},
+                fetched_at=NOW,
+            )
+        )
+        session.add_all(
+            [
+                _vid("fakevideoW1", YT_EN, "Quiet Video Title"),
+                _vid("fakevideoN1", YT_EN, "Near Video Title"),
+            ]
+        )
+        await session.flush()
+        session.add(
+            YtRawSubtitle(
+                video_id="fakevideoW1",
+                lang=YtSubtitleLang.EN,
+                language="en",
+                kind=YtSubtitleKind.ASR,
+                lines=[
+                    {
+                        "start": 0,
+                        "duration": 1000,
+                        "text": "an ordinary opening",
+                    },
+                    {
+                        "start": 754000,
+                        "duration": 1000,
+                        "text": "matching fragment about zorblek",
+                    },
+                ],
+                fetched_at=NOW,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtSubtitleEmbedding(
+                video_id="fakevideoW1",
+                lang=YtSubtitleLang.EN,
+                track_read_at=NOW,
+                model_key=MODEL_KEY,
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideoW1",
+                    chunk_no=1,
+                    first_line=0,
+                    last_line=0,
+                    vec=vector(0.3, 0.95),
+                ),
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideoW1",
+                    chunk_no=2,
+                    first_line=1,
+                    last_line=1,
+                    vec=vector(0.5, 0.86),
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideoW1",
+                    model_key=MODEL_KEY,
+                    content_hash="a" * 64,
+                    vec=vector(0.2, 0.98),
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideoN1",
+                    model_key=MODEL_KEY,
+                    content_hash="b" * 64,
+                    vec=NEAR,
+                ),
+            ]
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "maintenance zorbleks",
+        top=5,
+        block=2,
+        now=NOW,
+    )
+
+    found = lists.videos[ALL]
+    assert _links(found) == [
+        "https://www.youtube.com/watch?v=fakevideoW1&t=754s",
+        "https://www.youtube.com/watch?v=fakevideoN1",
+    ]
+    assert (found[0].at, found[0].excerpt, found[0].title) == (
+        "12:34",
+        "matching fragment about zorblek",
+        "Quiet Video Title",
+    )
+
+
+async def test_the_strangers_exclusions_hold_for_words(
+    database: Database,
+) -> None:
+    """The word is in a vacancy feed's post, in a channel without a
+    username, and in a post under ten characters: none is a result. The
+    kept channel holds fifty posts, so a word held by two of them is
+    still searched — were the excluded ones read too, it would not be."""
+    async with database.session() as session:
+        await _channel(session, 26)
+        await _channel(session, 27, kind=ChannelKind.VACANCIES)
+        await _channel(session, 28, named=False)
+        await _sown(
+            session,
+            26,
+            [
+                (900, "zorblek is on the checklist", FAR),
+                (901, "zorblek", FAR),
+                *[
+                    (n, f"просто заметка номер {n}", NEAR)
+                    for n in range(1, 49)
+                ],
+            ],
+        )
+        await _sown(
+            session,
+            27,
+            [(900, "zorblek vacancy post long enough", vector(1.0))],
+        )
+        await _sown(
+            session,
+            28,
+            [(900, "zorblek in a channel without a name", vector(1.0))],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "maintenance zorbleks",
+        top=5,
+        block=20,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [_post(26, 900)] + [
+        _post(26, n) for n in range(1, 5)
+    ]
+
+
+async def test_a_track_longer_than_a_million_characters(
+    database: Database,
+) -> None:
+    """The word stands in one track at its start, and in another only
+    after its millionth character. The first video is found by it; the
+    second, the nearer by meaning, is not."""
+    over = "an ordinary line " * 60_000  # 1,020,000 characters
+
+    async with database.session() as session:
+        session.add(
+            YtChannel(
+                channel_id=YT_EN,
+                status=ChannelStatus.SEED,
+                kind=YtChannelKind.PERSONAL,
+                lang=YtLang.EN,
+                discovered_via=YtDiscoverySource.MANUAL,
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                _vid("fakevideoC1", YT_EN, "Cut Video Title"),
+                _vid("fakevideoS1", YT_EN, "Said Video Title"),
+                _vid("fakevideoN2", YT_EN, "Near Video Title"),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtRawSubtitle(
+                    video_id="fakevideoC1",
+                    lang=YtSubtitleLang.EN,
+                    language="en",
+                    kind=YtSubtitleKind.ASR,
+                    lines=[
+                        {"start": 0, "duration": 1000, "text": over},
+                        {
+                            "start": 1000,
+                            "duration": 1000,
+                            "text": "here comes zorblek",
+                        },
+                    ],
+                    fetched_at=NOW,
+                ),
+                YtRawSubtitle(
+                    video_id="fakevideoS1",
+                    lang=YtSubtitleLang.EN,
+                    language="en",
+                    kind=YtSubtitleKind.ASR,
+                    lines=[
+                        {
+                            "start": 5000,
+                            "duration": 1000,
+                            "text": "zorblek said early",
+                        }
+                    ],
+                    fetched_at=NOW,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtSubtitleEmbedding(
+                    video_id="fakevideoC1",
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    model_key=MODEL_KEY,
+                ),
+                YtSubtitleEmbedding(
+                    video_id="fakevideoS1",
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    model_key=MODEL_KEY,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideoC1",
+                    chunk_no=1,
+                    first_line=0,
+                    last_line=1,
+                    vec=vector(0.5, 0.86),
+                ),
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideoS1",
+                    chunk_no=1,
+                    first_line=0,
+                    last_line=0,
+                    vec=FAR,
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideoC1",
+                    model_key=MODEL_KEY,
+                    content_hash="a" * 64,
+                    vec=vector(0.4, 0.92),
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideoS1",
+                    model_key=MODEL_KEY,
+                    content_hash="b" * 64,
+                    vec=vector(0.2, 0.98),
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideoN2",
+                    model_key=MODEL_KEY,
+                    content_hash="c" * 64,
+                    vec=NEAR,
+                ),
+            ]
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "maintenance zorbleks",
+        top=3,
+        block=5,
+        now=NOW,
+    )
+
+    assert _links(lists.videos[ALL])[:2] == [
+        "https://www.youtube.com/watch?v=fakevideoS1&t=5s",
+        "https://www.youtube.com/watch?v=fakevideoN2",
+    ]
+
+
+async def test_a_row_first_by_words_and_a_hundred_and_first_by_meaning_reaches_the_page(
+    database: Database,
+) -> None:
+    """A hundred posts rank by meaning ahead of the one holding the word:
+    it is outside the meaning's hundred, and reaches the page by the
+    words' alone. Its one term equals the meaning's first, and the tie
+    goes to the meaning's order; every row by meaning alone but that
+    first it comes before."""
+    async with database.session() as session:
+        await _channel(session, 29)
+        await _sown(
+            session,
+            29,
+            [
+                *[
+                    (n, f"просто заметка номер {n}", vec)
+                    for n, vec in enumerate(_falling(100), 1)
+                ],
+                (999, "кварторий дома", LOW),
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(800, 808)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "кварторий",
+        top=5,
+        block=64,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(29, 1),
+        _post(29, 999),
+        _post(29, 2),
+        _post(29, 3),
+        _post(29, 4),
+    ]
+
+
+async def test_a_row_in_one_ranking_alone_keeps_that_one_term(
+    database: Database,
+) -> None:
+    """Three posts hold the word: two among the meaning's first, one far
+    below. The two keep both terms; the far one keeps its term by words
+    alone, which places it above the meaning's fourth — keeping its own
+    term alone — and below the meaning's first."""
+    async with database.session() as session:
+        await _channel(session, 30)
+        await _sown(
+            session,
+            30,
+            [
+                *[
+                    (
+                        n,
+                        f"кварторий: заметка номер {n}"
+                        if n in (2, 3)
+                        else f"просто заметка номер {n}",
+                        vec,
+                    )
+                    for n, vec in enumerate(_falling(100), 1)
+                ],
+                (999, "кварторий дома", LOW),
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(800, 807)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "кварторий",
+        top=5,
+        block=64,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(30, 2),
+        _post(30, 3),
+        _post(30, 1),
+        _post(30, 999),
+        _post(30, 4),
+    ]
+
+
+async def test_the_first_eight_lexemes_alone_are_searched(
+    database: Database,
+) -> None:
+    """Nine made-up words, each in a post of its own. The first eight in
+    the query's order are searched; the ninth post stays where it ranks
+    by meaning, under twenty posts nearer the query. The ninth word is
+    not the last by spelling, so it is the query's order that is read."""
+    words = [
+        "iablex",
+        "aablex",
+        "cablex",
+        "hablex",
+        "bablex",
+        "gablex",
+        "dablex",
+        "fablex",
+        "eablex",
+    ]
+
+    async with database.session() as session:
+        await _channel(session, 31)
+        await _sown(
+            session,
+            31,
+            [
+                *[
+                    (n, f"{word} is here", LOW)
+                    for n, word in enumerate(words, 1)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", NEAR)
+                    for n in range(20, 40)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        " ".join(words),
+        top=10,
+        block=7,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [_post(31, n) for n in range(1, 9)] + [
+        _post(31, 20),
+        _post(31, 21),
+    ]
+
+
+async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
+    database: Database,
+) -> None:
+    """``AI-агенты`` is one lexeme and two: a post saying «AI-агенты»
+    holds all three and ranks above a post holding two rarer words of
+    its own, which ranks above the posts saying «агенты» and «AI» alone
+    — found each through a part."""
+    async with database.session() as session:
+        await _channel(session, 32)
+        await _sown(
+            session,
+            32,
+            [
+                (1, "AI-агенты уже здесь", LOW),
+                (2, "агенты приходят завтра", LOW),
+                (3, "новости про AI", LOW),
+                (4, "кварторий и светоток", LOW),
+                *[
+                    (n, f"просто заметка номер {n}", NEAR)
+                    for n in range(10, 106)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "AI-агенты кварторий светоток",
+        top=5,
+        block=64,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(32, 1),
+        _post(32, 4),
+        _post(32, 2),
+        _post(32, 3),
+        _post(32, 10),
     ]

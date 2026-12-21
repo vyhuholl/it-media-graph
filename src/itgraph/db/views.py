@@ -1,10 +1,11 @@
 """Views: schema objects that hold no data of their own.
 
-Three, and one subject: which channels share an author, as the connected
-components of the confirmed affiliation pairs — of both platforms' tables
-and of the pairs across them. They live here rather than in ``models.py``
-because a view is not a model — nothing maps to it, and it is read by
-explicit select.
+Three views, and one subject: which channels share an author, as the
+connected components of the confirmed affiliation pairs — of both
+platforms' tables and of the pairs across them. They live here rather
+than in ``models.py`` because a view is not a model — nothing maps to
+it, and it is read by explicit select. So does one function,
+``track_text``, which an index over a track's words is built on.
 
 Attached to ``Base.metadata`` through a DDL event so that
 ``create_all`` builds them, which is what the test fixture uses. The
@@ -125,7 +126,25 @@ def _create_view(_target: Any, connection: Connection, **_kw: Any) -> None:
     connection.execute(text(YT_CHANNEL_FAMILIES_VIEW))
 
 
+# A track's lines as one text. An index's expression cannot hold an
+# aggregate over the row, and `yt_raw_subtitles`' index over a track's
+# words (`TRACK_WORDS` in `models.py`) is built on this: the one home of
+# how a track's lines become a text. Immutable, as a function of an index
+# expression must be — its result is the row's alone — and parallel safe.
+TRACK_TEXT_FUNCTION = """
+CREATE OR REPLACE FUNCTION track_text(lines jsonb) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT string_agg(line ->> 'text', ' ') FROM jsonb_array_elements(lines) AS line $$
+"""
+
+
+def _create_function(_target: Any, connection: Connection, **_kw: Any) -> None:
+    connection.execute(text(TRACK_TEXT_FUNCTION))
+
+
 # Plain functions rather than `DDL(...)`: SQLAlchemy's `DDL` is untyped,
 # and silencing that would be a `# type: ignore` bought for nothing —
 # these say the same thing and check.
 event.listen(Base.metadata, "after_create", _create_view)
+# Before the tables, whose indexes are built with them.
+event.listen(Base.metadata, "before_create", _create_function)

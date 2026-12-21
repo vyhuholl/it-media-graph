@@ -71,6 +71,8 @@ The operator deploys by running the infrastructure repository's main playbook at
 5. applies manifests, checks egress and each proxy's exit, brings up the database, migrates, starts workloads, and watches them settle for a minute;
 6. last, applies the `restricted` label and writes the report.
 
+A migration that builds an index over the raw tables keeps the writers stopped for the length of its build. The four word indexes the bot's search reads (`ix_tg_raw_messages_words`, `ix_yt_raw_videos_words`, `ix_yt_raw_subtitles_words`, `ix_yt_video_summaries_words`) are estimated at about half an hour on the working database, so the run that deploys their release waits that long between stopping the writers and starting the workloads; the migration pod's hour covers it.
+
 The role never restores data, never writes a Telegram session, and never deletes volumes. Objects removed from templates are deleted by name.
 
 Preview changes without applying them via `--check --diff`.
@@ -256,7 +258,7 @@ A new secret is a new value and a deploy — the bot restarts, nothing else does
 Test-environment restore rehearsals run in one command from the infrastructure repository using the latest `weekly/` full dump (or its B2 copy; `premigration/` dumps stay on the host). The `restore` entry point refuses to run where collection is active or without `itgraph_restore_allowed`.
 
 What the role executes:
-1. **Load & migrate:** stops the bot and schedules, restores the dump, checks every table row count, and migrates the schema (pre-scrub dumps have personal fields stripped first).
+1. **Load & migrate:** stops the bot and schedules, restores the dump, checks every table row count, and migrates the schema (pre-scrub dumps have personal fields stripped first). A dump carries no index: `pg_restore` builds each one after the data, and the four word indexes over the raw tables (`ix_*_words`) take about half an hour of this step on the working database's dump.
 2. **Neutralise & verify:** runs `files/neutralise.sql` and `files/readback.sql`. This wipes operator notes/subscriptions, closes unsent alerts (TG & YT), weekly lists, second-wind items, daily summaries, and rising/family cards (keeping pending button clicks unapplied for production), and scans all payloads for personal data. If neutralisation fails before finishing, the test database is wiped; rerun restore to completion if killed mid-run.
 3. **Exercise live writes:** starts the bot, runs fresh baselines and a fresh dump, verifies weekly `--preview` outputs include second-wind sections, and sends synthetic alerts to all three test topics (deleted at the end). During quiet hours (midnight-spanning if start > end, disabled if equal), alert delivery cannot be proven and the report notes the quiet window instead.
 

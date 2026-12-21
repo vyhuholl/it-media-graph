@@ -22,10 +22,11 @@ See `proposal.md` for why. What shapes the how — read on 2026-12-21 unless dat
 
   One row in fifty is 4,402 of the posts, 1,463 of the videos, 271 of the summaries and 783 of the tracks. Below it stand a tool, a technology, a hyphenated coinage and a topic — in the tracks, `kafka` stands at the line — and above it, a word that says almost nothing about a text.
 - **An index over an expression**, measured on a scratch database (PostgreSQL 16.16; 1,000 synthetic tracks of 600 lines): a GIN index over `to_tsvector('russian'::regconfig, left(track_text(lines), 1000000))` serves the same expression in a predicate — a bitmap index scan, its heap blocks exact, nothing rechecked; 0.01 ms for a word no track holds and 0.04 ms for a word a fifth of them hold, against 1.5 ms a track for the predicate without the index. A track of no lines, and one whose lines carry no text, index without error.
+- **The same four probes on a synthetic corpus, after the apply began (2026-12-21; 20,000 posts in 500 channels, 2,000 videos, 1,500 tracks, 800 summaries, analyzed, sequential scans left on as in production):** each is a bitmap index scan on its index, `Heap Blocks: exact`, nothing rechecked — 0.02–0.10 ms for a rare word, about 1 ms for a common one, which stops at its bound. On four rows the planner walks the primary key and filters instead, whatever is switched off: so the migration test sows a few hundred rows and lets the planner see them. And `concat_ws` — with which two of these expressions were first written — is stable, not immutable, and no index is built on it: `coalesce` and `||` are immutable and read a missing text the same, as an empty one.
 - **What a lexicon would cost to store.** `to_tsvector` takes 0.2 ms a post (1,899 in 392 ms), 3.9 s for the titles and descriptions of 73,165 videos, and 19 ms a track on the scratch database's lines (40 in 772 ms) — 39 ms a track on the working database's server (426 tracks, a mean of 36,000 characters, in 16.7 s), so 43,220 stored tracks are twenty-eight minutes of the build. A track's lexemes are 37 KB with positions on average, 84 KB at most, over 1,843 distinct words: 1.45 GB for the 39,159 tracks a search ranks, and 0.42 GB for the posts. An index stores a lexeme's row ids alone.
-- **The longest track** holds 44,008 lines and 1.74 M characters; its lexemes as text are 85 kB. `to_tsvector` refuses a text past 1 MB of lexemes, and the expression of an index must never fail a write to the raw layer. The words are not only the query's: 32 posts on the working database hold a word of 2,048 characters or more, which PostgreSQL drops with a notice.
+- **The longest track** holds 44,008 lines and 1.74 M characters; its lexemes as text are 85 kB. `to_tsvector` refuses a lexicon past its limit, and the expression of an index must never fail a write to the raw layer. Measured after the apply began: the densest million characters — every two-character token of letters and digits, each repeated until it holds the most positions a lexeme keeps — make a lexicon of 42 KB, since PostgreSQL keeps a few positions a lexeme and no more; the cut leaves the limit far out of reach. The words are not only the query's: 32 posts on the working database hold a word of 2,048 characters or more, which PostgreSQL drops with a notice.
 - **Three counts a search would make**, timed on the working database: the videos with a vector in 0.2 s, the summaries in 0.09 s and the tracks in 0.07 s.
-- **The grants.** The bot selects `tg_post_embeddings`, `yt_video_embeddings` and `yt_subtitle_chunk_embeddings` whole; `yt_subtitle_embeddings` by `video_id`, `lang`, `model_key`; `yt_raw_subtitles` by `video_id`, `lang`, `lines`, `fetched_at`; `yt_video_summaries` by `lang`, `track_read_at`, `summarizer_key`, `model_key`, `vec`, `vec_ru`. It reads `payload` of `tg_raw_messages` and `yt_raw_videos` for the moments.
+- **The grants.** The bot selects `tg_post_embeddings`, `yt_video_embeddings` and `yt_subtitle_chunk_embeddings` whole; `yt_subtitle_embeddings` by `video_id`, `lang`, `model_key`; `yt_raw_subtitles` by `video_id`, `lang`, `lines`, `fetched_at`; `yt_video_summaries` by `lang`, `track_read_at`, `summarizer_key`, `model_key`, `vec`, `vec_ru` and — granted by earlier revisions, for an alert's quote and for the radar's — by `video_id`, `text`, `text_ru`, `summarized_at`. It reads `payload` of `tg_raw_messages` and `yt_raw_videos` for the moments. The probes need nothing more.
 - **The deploy.** A schema behind the image stops what writes (`deploy.yml`), and `alembic upgrade head` runs in a one-shot pod with an hour's deadline, a full dump taken first.
 - **The suite's search block** seeds four posts — three of quantum computing and one of consensus — runs `itgraph embed` in a probe pod, searches «Quantum computing» through the bot and expects a link of the first family.
 
@@ -64,19 +65,21 @@ $$ SELECT string_agg(line ->> 'text', ' ') FROM jsonb_array_elements(lines) AS l
 
 tg_raw_messages    to_tsvector('russian'::regconfig, payload ->> 'message')
 yt_raw_videos      to_tsvector('russian'::regconfig,
-                              concat_ws(' ', payload #>> '{snippet,title}',
-                                               payload #>> '{snippet,description}'))
-yt_video_summaries  to_tsvector('russian'::regconfig, concat_ws(' ', text, text_ru))
+                              (COALESCE(payload #>> '{snippet,title}'::text[], ''::text)
+                               || ' '::text)
+                              || COALESCE(payload #>> '{snippet,description}'::text[], ''::text))
+yt_video_summaries  to_tsvector('russian'::regconfig,
+                              (text || ' '::text) || COALESCE(text_ru, ''::text))
 yt_raw_subtitles   to_tsvector('russian'::regconfig, left(track_text(lines), 1000000))
 ```
 
-each under `USING gin (…)`. A search's probe names the same expression, which is what makes the planner use the index.
+each under `USING gin (…)`. A search's probe names the same expression, which is what makes the planner use the index. The expressions are written as PostgreSQL names them when it reads an index back — casts and parentheses included — because `alembic check` compares an index's expression with the model's as text; the models are the one home of each (`db/models.py`), the probes read them from there, and the revision keeps its own copy, as every revision does.
 
-*Why not a lexicon stored beside each vector:* 1.9 GB on the working database, in four columns four statements of the job would write and a backfill would fill, and every dump after it carrying them — where an index stores a lexeme's row ids, a dump stores none of it, and the text and its words can never disagree. *Why not the raw layer's own columns:* none is written; an index is derived from the row and rebuilt with it, as `text-embeddings` requires of everything the raw layer gives. *Why an expression is safe on a write:* every function in it is immutable, and `left` keeps the text inside `to_tsvector`'s limit — the longest track on the working database is 1.74 M characters, and nothing a collector writes is refused. *Why a function:* an index's expression cannot hold an aggregate over the row, and `track_text` is the one home of how a track's lines become a text. *Why not `CONCURRENTLY`:* the writers are already stopped for a schema change, and a plain build is the faster of the two and cannot be left invalid as a concurrent one can. *Why `concat_ws`:* a summary without its Russian text, and a video without a description, read the same as with an empty one.
+*Why not a lexicon stored beside each vector:* 1.9 GB on the working database, in four columns four statements of the job would write and a backfill would fill, and every dump after it carrying them — where an index stores a lexeme's row ids, a dump stores none of it, and the text and its words can never disagree. *Why not the raw layer's own columns:* none is written; an index is derived from the row and rebuilt with it, as `text-embeddings` requires of everything the raw layer gives. *Why an expression is safe on a write:* every function in it is immutable, and `left` keeps the text inside `to_tsvector`'s limit — the longest track on the working database is 1.74 M characters, and nothing a collector writes is refused. *Why a function:* an index's expression cannot hold an aggregate over the row, and `track_text` is the one home of how a track's lines become a text. *Why not `CONCURRENTLY`:* the writers are already stopped for a schema change, and a plain build is the faster of the two and cannot be left invalid as a concurrent one can. *Why `coalesce` and not `concat_ws`:* a summary without its Russian text, and a video without a description, read the same as with an empty one — and `concat_ws`, which does the same, is stable, not immutable, so no index is built on it.
 
-The index of the posts covers every stored post, and those of the subtitles every stored track; a probe joins the vectors, so only what a search may list is ever returned. The indexes are declared in `db/models.py` on their tables as the migration creates them, so that a later `--autogenerate` finds nothing to drop.
+The index of the posts covers every stored post, and those of the subtitles every stored track; a probe joins the vectors, so only what a search may list is ever returned. The indexes are declared in `db/models.py` on their tables as the migration creates them, so that a later `--autogenerate` finds nothing to drop; the function is created before the tables by a DDL event on the metadata (`db/views.py`), as the views are created after them, so that the suite's `create_all` builds it too.
 
-*Where it is proven:* in `tests/test_search_words_migration.py`, pinned to the revision: a track, a post, a video and a summary seeded at the revision before; the upgrade gives each an index the probe's plan uses — read with sequential scans put off for the session, since a seed of four rows would otherwise be read whole — a bitmap index scan and no rows removed by a recheck — and the bot a summary's two texts; the round trip down and up again brings them back.
+*Where it is proven:* in `tests/test_search_words_migration.py`, pinned to the revision: a track, a post, a video and a summary, each beside its vector and each holding a made-up word, seeded at the revision before, beside a few hundred rows that hold none — four rows alone the planner would rather read by the primary key and filter, whatever is switched off. After the upgrade, analyzed, with sequential scans put off for the session, each of the search's own probes — the statements `embed.words` issues — has a plan that names its index in a bitmap index scan, its heap blocks exact and no row removed by a recheck; the bot runs the probes under its grants; and `alembic check` finds the models and the schema alike. The round trip down and up again brings the indexes and the function back.
 
 ### 3. The `russian` configuration
 
@@ -84,7 +87,7 @@ One configuration for both scripts. It stems Latin words in English and Cyrillic
 
 ### 4. The query's words, and the bound
 
-The query's words are the lexemes of `to_tsvector('russian', :query)`, each once, at most the first `WORDS = 8` in its order. A hyphenated word gives two or three — `ai-агент`, `ai`, `агент` — and all are kept: a text saying «агенты» is found through `агент`.
+The query's words are the lexemes of `to_tsvector('russian', :query)`, each once, at most the first `WORDS = 8` in the query's order — by where each stands first, since a lexicon lists its words by spelling. A hyphenated word gives two or three — `ai-агент`, `ai`, `агент` — and all are kept: a text saying «агенты» is found through `агент`.
 
 Each lexeme is searched for in each of four kinds, under a bound: the kind's rows divided by fifty, rounded down, plus one.
 
@@ -123,7 +126,7 @@ with `:lexeme` the stem in single quotes. *Why a cast and not `to_tsquery`:* the
 
 ### 5. How the words rank
 
-A post holds the lexemes its text holds. A video holds those of its three texts together — a word in its title and another in its subtitles, both — and a word's weight for a video is that of the kind where it is rarest. Every word has a weight, `ln(1 + rows of its kind ÷ rows the probe returned)`: the rarer, the heavier. The ranking by words orders a kind's rows by the number of the query's words they hold, then by the sum of the words' weights, then by their place by meaning — a row the meaning's hundred does not keep last.
+A post holds the lexemes its text holds. A video holds those of its three texts together — a word in its title and another in its subtitles, both — and a word's weight for a video is that of the kind where it is rarest. Every word has a weight, `ln(1 + rows of its kind ÷ rows the probe returned)`: the rarer, the heavier. The ranking by words orders a kind's rows by the number of the query's words they hold, then by the sum of the words' weights, then by their score by meaning; a row holding the same words as another and scoring the same is read in the order the vectors come. The count is looked at first, before the weight: on the working database one very rare word weighs more than two that are merely under the line, and a row holding both of those is still the row that says more of the query.
 
 *Why not `ts_rank`:* where in forty minutes of speech a word stands says little, and with an index over an expression the function would read the track again — 39 ms a video — for every row it ranked.
 
@@ -143,6 +146,10 @@ A post holds the lexemes its text holds. A video holds those of its three texts 
 
 A list keeps its best hundred of each ranking, and its fused twenty are exact: a row outside both hundreds scores under 2/160, below the 1/80 that the twentieth of the meaning alone keeps. The lists answer a press as now — the nine are made once, by one ranking.
 
+A video is one row of both rankings: one candidate by the best of its four vectors, as today, and one holder of the words of its three texts. The videos' ranking by words is fused with the videos' by meaning, as the posts' two are.
+
+`All` sources merges the two lists of a pair by the place each row was fused to — a place is a place on either platform, which the meaning's cosines and the words' weights are not — and by the score, as today, where no word was found in either. A kind with no word left keeps the meaning's term alone, so its list comes out in the meaning's order still; only its merge against the other platform's list is by place. `Hit.fused` carries the place.
+
 *Why by rank and not by score:* the meaning's cosines lie within 0.02 of one another, and a word's weights have no scale to match them to; a place is a place. *Why 60:* the constant two search channels are usually fused with — it lets a row first by words and far by meaning reach the top, and keeps the meaning's own first rows there. *Why not a threshold on the words:* nothing measured separates a query's words that matter from those that do not, as nothing separated a relevant cosine from an irrelevant one on 2026-12-21.
 
 ### 7. What stays
@@ -155,13 +162,13 @@ A list keeps its best hundred of each ranking, and its fused twenty are exact: a
 - The restore's scripts: `files/neutralise.sql` and `files/readback.sql` are untouched — no column is added, nothing is stored, and an index acts on nothing that comes back.
 - The role: no setting, workload or label. The migration pod's hour holds the build.
 
-### 8. The grant
+### 8. No grant
 
-`GRANT SELECT (text, text_ru) ON yt_video_summaries TO itgraph_bot`, and the revoke in the downgrade: the probe of a summary reads the two texts, which the bot could not read before. The three raw tables it already reads for the moments and the fragments, and the two embedding tables come whole.
+The probe of a summary reads the two texts, and the bot already reads them: `b73148982163` gave `text` for an alert's quote, `e1bd3912ba37` `text_ru` for the radar's. The revision grants nothing and its downgrade revokes nothing — a grant written here would have added nothing, and revoking it would have taken from the bot what two earlier releases rely on. The three raw tables it already reads for the moments and the fragments, and the two embedding tables come whole.
 
 ### 9. The suite's search block
 
-Two more posts of quantum computing are seeded with the block's four, and after them «Zorblek maintenance checklist» — a word no channel uses, spelled so that nobody takes it for a real one. By meaning alone that post lies below the first page of five: six posts stand nearer the query than it. The search asks «Quantum zorblek». `quantum` is held by six of eight posts and is common in so small a corpus; `zorblek` by one, and the post is first by words — so the page the bot edits in place holds its link. With no fusion it is on the second page, and that is the assertion.
+Two more posts of quantum computing are seeded with the block's four, and after them «Zorblek maintenance checklist» — a word no channel uses, spelled so that nobody takes it for a real one. Measured with the suite's model on the eleven posts the two blocks sow, by meaning alone that post is the eighth for the query, on the second page of five: seven posts of quantum computing stand nearer. The search asks «Quantum computing zorblek». For «Quantum zorblek», the query this design first named, the post is third by meaning alone, and nothing would be proven. `quantum` and `computing` are held by seven and by four of the eleven posts, and in so small a corpus more than one post in fifty is two: neither is searched; `zorblek` by this post alone, and the post is first by words — so the page the bot edits in place holds its link, beside the radar's post found by meaning. With no fusion it is on the second page, and that is the assertion. On a kept cluster the radar block and this one pass together with the real model (2026-12-21). The full suite sows about a hundred more texts before them: its run reads whether the post still lies below the first page by meaning alone, where the check proves something.
 
 ### 10. What the documents say
 
@@ -169,7 +176,7 @@ Two more posts of quantum computing are seeded with the block's four, and after 
 
 ### 11. The search prompt's sentence **not covered by the requirements**
 
-`search_prompt` says «Бот ищет по смыслу, а не по точным словам: русским запросом найдутся и английские видео». The first half stops being true; the second waits for the translation of the query. Proposed: «Бот ищет и по смыслу, и по словам: название инструмента или технологии в запросе найдётся и точным совпадением. Русским запросом найдутся и английские видео.» The copy is the operator's.
+`search_prompt` says «Бот ищет по смыслу, а не по точным словам: русским запросом найдутся и английские видео». The first half stops being true; the second waits for the translation of the query. Proposed: «Бот ищет и по смыслу, и по словам: название инструмента или технологии в запросе найдётся и точным совпадением. Русским запросом найдутся и английские видео.» The copy is the operator's. The scenario of the prompt in `bot-search` — «the bot explains cross-lingual search by meaning» — is modified in the delta to say the prompt explains a search by meaning and by words, whatever her sentence; the main spec takes it at the archive.
 
 ## Risks / Trade-offs
 
@@ -207,3 +214,17 @@ Chosen after her word to capture, for her to confirm:
 - The `russian` configuration and a track's first million characters (Decisions 2 and 3).
 - The sentence of the search prompt (Decision 11).
 - The suite's search block and its made-up word (Decision 9).
+
+Chosen at the apply, for her to confirm with the rest:
+
+- The first eight lexemes are the query's first eight, in the query's order — a lexicon lists its words by spelling, and which word is the ninth depends on it (Decision 4).
+- `All` sources merges a pair by the place each row was fused to, where any word was found; by the score where none was. The two lists of a pair are fused each on its own platform, as the diagram has them, and the design said nothing of their merge (Decision 6).
+- A row holding the same words as another, at the same weight, is ordered by its score by meaning (Decision 5).
+
+Corrected at the apply, where the design was wrong:
+
+- Two of the four expressions were written with `concat_ws`, which is stable and cannot be indexed; they are written with `coalesce` and `||` (Decision 2).
+- The grant of a summary's two texts was already the bot's, and its revoke would have taken what earlier releases gave; there is none (Decision 8).
+- Four rows are not enough to show a probe's plan using its index; the migration test sows a few hundred (Decision 2).
+- The suite's search block asked «Quantum zorblek», for which the made-up word's post is third by meaning alone with the real model, on the first page. It asks «Quantum computing zorblek», for which the post is eighth (Decision 9).
+- The scenario of the search prompt in `bot-search` said the prompt explains search by meaning; the delta modifies it (Decision 11).

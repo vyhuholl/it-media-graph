@@ -47,9 +47,38 @@ NAMING_CONVENTION = {
 
 
 class Base(DeclarativeBase):
-    """Declarative base; ``Base.metadata`` is Alembic's target."""
+    """Declarative Base; ``Base.metadata`` is Alembic's target."""
 
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+# The words of a kind's texts, as an index over the text where it is
+# stored — one home of each expression, named by the index below and by
+# the search's probe of that kind (`embed.words`), which is what makes
+# the planner use the index. PostgreSQL's own text search makes the
+# lexemes, with the one `russian` configuration for both scripts. Every
+# function here is immutable, as an index's expression must be, and
+# nothing beside the texts is ever stored: an index holds a lexeme's row
+# ids alone. Written as PostgreSQL names an expression when it reads an
+# index back — `alembic check` compares the two as text.
+POST_WORDS = "to_tsvector('russian'::regconfig, payload ->> 'message')"
+# A video without a description reads as with an empty one.
+VIDEO_WORDS = (
+    "to_tsvector('russian'::regconfig,"
+    " (COALESCE(payload #>> '{snippet,title}'::text[], ''::text) || ' '::text)"
+    " || COALESCE(payload #>> '{snippet,description}'::text[], ''::text))"
+)
+# A summary with the Russian text beside it, where one is stored.
+SUMMARY_WORDS = (
+    "to_tsvector('russian'::regconfig,"
+    " (text || ' '::text) || COALESCE(text_ru, ''::text))"
+)
+# A track as one text, its first million characters: `track_text` joins
+# the lines, and the cut keeps the lexicon far under `to_tsvector`'s
+# limit, so a write of any track is never refused.
+TRACK_WORDS = (
+    "to_tsvector('russian'::regconfig, left(track_text(lines), 1000000))"
+)
 
 
 class ChannelStatus(enum.StrEnum):
@@ -972,6 +1001,13 @@ class RawMessage(Base):
     """
 
     __tablename__ = "tg_raw_messages"
+    __table_args__ = (
+        Index(
+            "ix_tg_raw_messages_words",
+            text(POST_WORDS),
+            postgresql_using="gin",
+        ),
+    )
 
     channel_id: Mapped[int] = mapped_column(
         ForeignKey("tg_channels.tg_id", ondelete="CASCADE"),
@@ -2797,6 +2833,9 @@ class YtRawVideo(Base):
         CheckConstraint("video_id ~ '^[0-9A-Za-z_-]{11}$'", name="id_shape"),
         Index("ix_yt_raw_videos_fetched_at", "fetched_at"),
         Index("ix_yt_raw_videos_channel_id", "channel_id"),
+        Index(
+            "ix_yt_raw_videos_words", text(VIDEO_WORDS), postgresql_using="gin"
+        ),
         # Finished videos stay and are never due; the index holds only
         # those still being read.
         Index(
@@ -2949,6 +2988,13 @@ class YtRawSubtitle(Base):
     """
 
     __tablename__ = "yt_raw_subtitles"
+    __table_args__ = (
+        Index(
+            "ix_yt_raw_subtitles_words",
+            text(TRACK_WORDS),
+            postgresql_using="gin",
+        ),
+    )
 
     video_id: Mapped[str] = mapped_column(
         ForeignKey("yt_raw_videos.video_id", ondelete="CASCADE"),
@@ -5443,6 +5489,11 @@ class YtVideoSummary(Base):
             ["video_id", "lang"],
             ["yt_raw_subtitles.video_id", "yt_raw_subtitles.lang"],
             ondelete="CASCADE",
+        ),
+        Index(
+            "ix_yt_video_summaries_words",
+            text(SUMMARY_WORDS),
+            postgresql_using="gin",
         ),
     )
 

@@ -2155,6 +2155,11 @@ ok "one direct message reaches the subscriber, opening with the heading, quoting
 # --- public bot search, onboarding, early access, and similar search ----------------
 
 say 'an unlisted chat onboards, searches with the real model, switches a filter, asks for early access, subscriber gets similar items, and operator opens access'
+# Two more posts of quantum computing beside the block's four, and after them one of a
+# made-up word no channel uses. Measured with this model, by meaning alone that post is
+# the eighth for the query below, on the second page; "quantum" and "computing" are held
+# by more than one post in fifty and are not searched, "zorblek" by this post alone, and
+# the ranking by the word puts it first.
 psql_in "$namespace" "
 	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
 	SELECT 9900000001, number, jsonb_build_object('_', 'Message', 'id', number, 'message', body,
@@ -2162,7 +2167,10 @@ psql_in "$namespace" "
 	FROM (VALUES (3, 'Quantum algorithms and qubits overview'),
 	             (4, 'Superconducting quantum processors guide'),
 	             (5, 'Quantum error correction fundamentals'),
-	             (6, 'Distributed systems consensus basics')) v(number, body)" >/dev/null
+	             (6, 'Distributed systems consensus basics'),
+	             (7, 'Quantum computing explained step by step'),
+	             (8, 'Quantum computing explained simply'),
+	             (9, 'Zorblek maintenance checklist')) v(number, body)" >/dev/null
 probe "$namespace" e2e-embed-search '{"itgraph/database": "true"}' \
 	'["itgraph", "embed"]' '{"activeDeadlineSeconds": 280}' \
 	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
@@ -2192,14 +2200,15 @@ until_true 60 'search mode prompt did not arrive' search_prompted
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 23, date: $at,
 	chat: {id: 100000002, type: "private", first_name: "Applicant"},
 	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
-	text: "Quantum computing"}}')"
+	text: "Quantum computing zorblek"}}')"
+# The page holds the post found by the word alone, and the radar's post found by meaning.
 search_edited() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
-		and (.fields.text | contains("fake_e2e_radar1/2")))] | length >= 1' >/dev/null
+		and (.fields.text | contains("fake_e2e_radar1/9") and contains("fake_e2e_radar1/2")))] | length >= 1' >/dev/null
 }
 until_true 180 'the search placeholder was not edited with the expected hit' search_edited
 results_msg_id="$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
-	and (.fields.text | contains("fake_e2e_radar1/2")))][0].fields.message_id | tonumber')"
+	and (.fields.text | contains("fake_e2e_radar1/9") and contains("fake_e2e_radar1/2")))][0].fields.message_id | tonumber')"
 [ "$(read_rows 'SELECT used FROM bot_search_trials')" = 1 ] || fail 'trial spend was not recorded as 1'
 
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" --argjson mid "$results_msg_id" '{callback_query: {
