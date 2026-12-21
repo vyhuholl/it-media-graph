@@ -86,8 +86,8 @@ async def seed(
             await session.execute(
                 text(
                     "INSERT INTO tg_channels (tg_id, username, status, kind, "
-                    "discovered_via) VALUES (11, 'fake_channel_11', 'seed', "
-                    "'personal', 'manual')"
+                    "lang, discovered_via) VALUES (11, 'fake_channel_11', "
+                    "'seed', 'personal', 'ru', 'manual')"
                 )
             )
             if post_at is not None:

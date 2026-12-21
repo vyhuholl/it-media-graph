@@ -58,7 +58,7 @@ from itgraph.db.models import (
     YtRejectReason,
     YtSearchType,
 )
-from itgraph.embed.search import Source
+from itgraph.embed.search import Lang, Source
 from itgraph.tg.affiliation.signals import DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
 from itgraph.yt.affiliation.signals import (
     DEFAULT_THRESHOLDS as YT_DEFAULT_THRESHOLDS,
@@ -2801,13 +2801,14 @@ def family(
 
 
 def _row(channel: Channel) -> str:
-    """One inventory line: id, username, title, status, kind."""
+    """One inventory line: id, username, title, status, kind, language."""
     username = f"@{channel.username}" if channel.username else "-"
     title = (channel.title or "-")[:40]
     kind = channel.kind.value if channel.kind else "-"
+    lang = channel.lang.value if channel.lang else "-"
     return (
         f"{channel.tg_id:<15} {username:<24} {title:<42} "
-        f"{channel.status.value:<10} {kind}"
+        f"{channel.status.value:<10} {kind:<10} {lang}"
     )
 
 
@@ -2845,7 +2846,11 @@ def channels(
         typer.Option("--backfill", help="Show how far collection got."),
     ] = False,
 ) -> None:
-    """List the inventory, or summarise review progress."""
+    """List the inventory, or summarise review progress.
+
+    Each row ends with the channel's language, `-` where none is worked
+    out; with `--backfill`, the state of its collection follows it.
+    """
     from itgraph.db.session import Database
     from itgraph.db.tg_affiliation import family_keys, family_of
     from itgraph.db.tg_channels import (
@@ -5678,6 +5683,12 @@ def embed(
     request of any kind and takes no session
     lease. Runs nightly on the host.
 
+    Before the first batch, the run labels every Telegram channel with
+    the language its stored post texts give it — Russian where at least
+    half of the texts that have text hold Cyrillic, English otherwise —
+    which `itgraph search` ranks within and the topic radar reads.
+    `--fetch` labels nothing.
+
     With --fetch and a YouTube link or video id, only that stored
     video's missing or stale vectors are written: its title and
     description, its stored summary whole — its text, and the Russian
@@ -5754,15 +5765,25 @@ def _opened(day: date | None) -> datetime | None:
     )
 
 
-def _nothing_embedded(first: date | None, last: date | None) -> str:
-    """The line for days that hold nothing embedded: which days."""
+# How a line names a language a search was asked for.
+_IN_WORDS = {Lang.EN: "English", Lang.RU: "Russian"}
+
+
+def _nothing_embedded(
+    first: date | None, last: date | None, lang: Lang = Lang.ALL
+) -> str:
+    """The line for days that hold nothing embedded: which days, and the
+    language where one was asked for."""
+    in_language = "" if lang is Lang.ALL else f" in {_IN_WORDS[lang]}"
+    if first is None and last is None:
+        return f"nothing embedded{in_language}"
     if first is None:
-        return f"nothing embedded up to {last}"
+        return f"nothing embedded{in_language} up to {last}"
     if last is None:
-        return f"nothing embedded from {first}"
+        return f"nothing embedded{in_language} from {first}"
     if first == last:
-        return f"nothing embedded on {first}"
-    return f"nothing embedded between {first} and {last}"
+        return f"nothing embedded{in_language} on {first}"
+    return f"nothing embedded{in_language} between {first} and {last}"
 
 
 @app.command()
@@ -5804,6 +5825,15 @@ def search(
             help="The last day to search within, inclusive: as --start."
         ),
     ] = None,
+    lang: Annotated[
+        Lang,
+        typer.Option(
+            help=(
+                "The language of the channels to look in: English, "
+                "Russian, or every channel's."
+            ),
+        ),
+    ] = Lang.ALL,
     now: NowOption = None,
 ) -> None:
     """Find posts and videos by what they are about, not by their words.
@@ -5826,6 +5856,14 @@ def search(
     the date a line prints — and is given as a date or as a moment, taken
     as the day it falls in. Days that hold nothing embedded are named,
     and the command exits cleanly.
+
+    Given a language, only the texts of the channels of that language
+    are ranked: on Telegram a channel's language is worked out from its
+    post texts — Russian where at least half of them hold Cyrillic — and
+    on YouTube it is the label of its review. A video is found by
+    whichever of its vectors ranks, whatever language that vector was
+    made from. The language goes with the sources and with the days, and
+    a language with nothing embedded in it is named as the days are.
     """
     if days is not None and (start is not None or end is not None):
         raise typer.BadParameter(
@@ -5863,15 +5901,18 @@ def search(
                 source=source,
                 since=since,
                 until=until,
+                lang=lang,
             )
         finally:
             await database.dispose()
         if not hits:
+            # With neither days nor a language, an empty answer says no
+            # text has been embedded; with either, it names what was asked.
             typer.echo(
-                _nothing_embedded(first, last)
-                if since is not None or until is not None
-                else "nothing to search yet: no text has been embedded by the "
+                "nothing to search yet: no text has been embedded by the "
                 "configured model"
+                if lang is Lang.ALL and since is None and until is None
+                else _nothing_embedded(first, last, lang)
             )
             return
         for place, hit in enumerate(hits, start=1):

@@ -21,6 +21,15 @@ the best are chosen — a video's day being that of its publication, by
 whichever of its vectors it is found. The keys are what the memory
 holds beside the matrix.
 
+Searched within a language, the same: every vector is scored, and the
+rows of channels of another language are dropped before the best are
+chosen. A channel's language is its record's — set by review on
+YouTube, worked out from its post texts on Telegram — and never a
+text's: a post's by its channel, and a video's by its channel by
+whichever of its vectors it is found. For Telegram the channels labelled
+with the language are read once; for YouTube the videos of the channels
+labelled with it, once for the four kinds.
+
 A video is one candidate — by the best of its title and description,
 its summary, the Russian text beside its summary and its chunks — so
 that one long video cannot fill a list with its moments. A hit by a
@@ -39,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
-from sqlalchemy import bindparam, text
+from sqlalchemy import TextClause, bindparam, text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,6 +91,19 @@ class Source(enum.StrEnum):
     @property
     def youtube(self) -> bool:
         return self is not Source.TG
+
+
+class Lang(enum.StrEnum):
+    """The language of the channels a search looks in.
+
+    A channel's language on either platform — never a text's: a video is
+    found by whichever of its vectors ranks, whatever language the
+    vector was made from.
+    """
+
+    EN = "en"
+    RU = "ru"
+    ALL = "all"
 
 
 @dataclass(frozen=True)
@@ -215,6 +237,20 @@ _RAW_POSTS = _Raw(
 _RAW_VIDEOS = _Raw(
     keys="SELECT video_id FROM yt_raw_videos",
     moment="(payload #>> '{snippet,publishedAt}')::timestamptz",
+)
+
+# The keys of a language's texts. A post's channel is on its record; a
+# video's is on its raw row, and only a channel labelled with the
+# language has its videos here — one labelled `other`, or not at all,
+# is outside every language.
+_LABELLED_CHANNELS = text("SELECT tg_id FROM tg_channels WHERE lang = :lang")
+_LABELLED_VIDEOS = text(
+    """
+    SELECT v.video_id
+      FROM yt_raw_videos v
+      JOIN yt_channels c ON c.channel_id = v.channel_id
+     WHERE c.lang = :lang
+"""
 )
 
 
@@ -361,21 +397,31 @@ async def _published_keys(
     return {tuple(row) for row in rows}
 
 
+async def _of_language(
+    session: AsyncSession, statement: TextClause, lang: Lang
+) -> set[tuple[int | str, ...]]:
+    """The keys a statement names for a language, each a tuple of one."""
+    rows = await session.execute(statement, {"lang": lang.value})
+    return {tuple(row) for row in rows}
+
+
 def _narrowed(
-    scored: _Scored, published: set[tuple[int | str, ...]], columns: int
+    scored: _Scored, within: set[tuple[int | str, ...]], columns: int
 ) -> _Scored:
-    """A kind's scored rows kept to the keys among ``published``, each
+    """A kind's scored rows kept to the keys among ``within``, each
     matched by the first ``columns`` of its key.
 
+    The keys are of the texts published within the days — a post's pair,
+    a video's id — or of a language's channels and videos, each alone.
     A chunk's key is its video with the chunk's number, and a video is
     published once: YouTube's four kinds are matched by one column.
     """
-    within = np.fromiter(
-        (key[:columns] in published for key in scored.keys),
+    kept = np.fromiter(
+        (key[:columns] in within for key in scored.keys),
         dtype=bool,
         count=len(scored.keys),
     )
-    return _Scored(scored.scores[within], list(compress(scored.keys, within)))
+    return _Scored(scored.scores[kept], list(compress(scored.keys, kept)))
 
 
 def _best(scored: _Scored, platform: str, top: int) -> list[_Candidate]:
@@ -586,16 +632,20 @@ async def search(
     model_key: str = MODEL_KEY,
     since: datetime | None = None,
     until: datetime | None = None,
+    lang: Lang = Lang.ALL,
 ) -> list[Hit]:
     """The sources' texts ranked against ``query``, best first.
 
     Within a range where one is given — the texts published at ``since``
     or after it and before ``until``, aware instants — and every text
-    where none is.
+    where none is. Within a language where one is given — the texts of
+    the channels labelled with it — and every channel's where ``all`` is
+    or none given; the two narrow one after the other.
 
     Empty when there is nothing to search — no vector made by the
-    configured model in the sources asked for, or none published within
-    the range — which is a clean state, not an error.
+    configured model in the sources asked for, none published within
+    the range, or none of a channel of the language — which is a clean
+    state, not an error.
     """
     vector = _decode(model.embed_query(query))
     async with database.session() as session:
@@ -608,6 +658,12 @@ async def search(
             )
             if published is not None:
                 scored = _narrowed(scored, published, columns=2)
+            if lang is not Lang.ALL:
+                scored = _narrowed(
+                    scored,
+                    await _of_language(session, _LABELLED_CHANNELS, lang),
+                    columns=1,
+                )
             telegram = _best(scored, TELEGRAM, top)
         if source.youtube:
             titles = await _scored(session, _VIDEOS, vector, model_key)
@@ -616,7 +672,7 @@ async def search(
             chunks = await _scored(session, _CHUNKS, vector, model_key)
             # One set of videos for the four kinds: a video's day is
             # that of its publication, by whichever of its vectors it is
-            # found.
+            # found, and its language is its channel's, by the same.
             published = await _published_keys(
                 session, _RAW_VIDEOS, since, until
             )
@@ -625,6 +681,12 @@ async def search(
                 summaries = _narrowed(summaries, published, columns=1)
                 russian = _narrowed(russian, published, columns=1)
                 chunks = _narrowed(chunks, published, columns=1)
+            if lang is not Lang.ALL:
+                labelled = await _of_language(session, _LABELLED_VIDEOS, lang)
+                titles = _narrowed(titles, labelled, columns=1)
+                summaries = _narrowed(summaries, labelled, columns=1)
+                russian = _narrowed(russian, labelled, columns=1)
+                chunks = _narrowed(chunks, labelled, columns=1)
             youtube = _youtube(
                 _best(titles, YOUTUBE, top),
                 _best(summaries, YOUTUBE, top),

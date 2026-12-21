@@ -20,6 +20,7 @@ from itgraph.db.models import (
     ChannelStatus,
     DiscoverySource,
     RawMessage,
+    TgChannelLang,
     TgPostEmbedding,
     YtAlertKind,
     YtLang,
@@ -534,39 +535,52 @@ async def test_ready_candidates_come_oldest_first(database: Database) -> None:
     assert await ready(database) == [video_id(102), video_id(101)]
 
 
-async def test_the_russian_share_decides_which_channels_are_compared(
+async def labelled(
+    database: Database, *languages: tuple[int, TgChannelLang]
+) -> None:
+    """Each channel's language, as the embedding job would have left it."""
+    async with database.session() as session:
+        for tg_id, lang in languages:
+            channel = await session.get(Channel, tg_id)
+            assert channel is not None
+            channel.lang = lang
+
+
+async def test_only_the_channels_labelled_russian_are_compared(
     database: Database,
 ) -> None:
+    """The label on the record, and not a count made here: no channel has a
+    stored text, and one labelled is compared all the same."""
+    await tg_channels(database, 11, 12, 13)
     async with database.session() as session:
-        session.add_all(
-            [
-                Channel(
-                    tg_id=11,
-                    status=ChannelStatus.SEED,
-                    kind=ChannelKind.PERSONAL,
-                    discovered_via=DiscoverySource.MANUAL,
-                ),
-                Channel(
-                    tg_id=12,
-                    status=ChannelStatus.SEED,
-                    kind=ChannelKind.PERSONAL,
-                    discovered_via=DiscoverySource.MANUAL,
-                ),
-                Channel(
-                    tg_id=13,
-                    status=ChannelStatus.SEED,
-                    kind=ChannelKind.VACANCIES,
-                    discovered_via=DiscoverySource.MANUAL,
-                ),
-            ]
-        )
-    # One in ten Cyrillic, and nine in ten.
+        feed = await session.get(Channel, 13)
+        assert feed is not None
+        feed.kind = ChannelKind.VACANCIES
+    await labelled(
+        database,
+        (11, TgChannelLang.EN),
+        (12, TgChannelLang.RU),
+        (13, TgChannelLang.RU),
+    )
+
+    async with database.session() as session:
+        assert await russian_channels(session) == [12]
+
+
+async def test_the_label_decides_and_not_the_texts_of_the_moment(
+    database: Database,
+) -> None:
+    """A channel's texts are what its label was made from, and are not read
+    again: the seeds say the opposite of their labels."""
+    await tg_channels(database, 11, 12)
+    await labelled(database, (11, TgChannelLang.EN), (12, TgChannelLang.RU))
+    # Nine tenths Cyrillic where the label is `en`, a tenth where it is `ru`.
     for number in range(10):
         await post(
             database,
             channel=11,
             msg=number,
-            body="привет" if number == 0 else "hello",
+            body="hello" if number == 0 else "привет",
             published=NOW,
             vec=None,
         )
@@ -575,13 +589,10 @@ async def test_the_russian_share_decides_which_channels_are_compared(
             database,
             channel=12,
             msg=number,
-            body="привет" if number else "hello",
+            body="привет" if number == 0 else "hello",
             published=NOW,
             vec=None,
         )
-    await post(
-        database, channel=13, msg=0, body="вакансия", published=NOW, vec=None
-    )
 
     async with database.session() as session:
         assert await russian_channels(session) == [12]

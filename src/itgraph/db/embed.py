@@ -4,8 +4,15 @@ Every run does the same thing — select up to a batch of texts whose
 embedding is missing, whose ``model_key`` is not the configured model,
 or (YouTube only) whose text has changed since it was embedded; embed;
 upsert; commit; repeat until nothing is due. The first run on a
-database is therefore the backfill, an interrupted run is resumed by
-the next, and a model change re-embeds the corpus with no special mode.
+database is therefore the backfill, an interrupted run is resumed by the
+next, and a model change re-embeds the corpus with no special mode.
+
+Before the first batch, a run works out every Telegram channel's
+language again from its stored post texts, and commits that on its own:
+``itgraph search`` ranks within a language by the label and the topic
+radar reads it, and this job is what keeps it current. A video embedded
+by hand — ``embed --fetch`` — labels nothing: it reads that video's rows
+and no other row of the corpus.
 
 The YouTube join and its hash are stated here in SQL, so due rows are
 found without shipping every payload to Python.
@@ -51,6 +58,7 @@ from itgraph.db.models import (
     YtVideoSummary,
 )
 from itgraph.db.session import Database
+from itgraph.db.tg_channels import label_channels
 from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.embed.chunks import Chunk, chunk
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
@@ -511,6 +519,10 @@ async def run_embed(
     next run's selection skips what the last commit covered. The four
     selections interleave, so a large Telegram backfill does not hold the
     day's YouTube texts behind it, nor a long track the day's posts.
+
+    The channels' languages are written first, and committed on their
+    own, so that a run interrupted in its first batch has still labelled
+    what the collectors brought.
     """
     posts = 0
     videos = 0
@@ -518,6 +530,8 @@ async def run_embed(
     tracks_done = 0
     chunks = 0
     async with database.session() as session:
+        await label_channels(session)
+        await session.commit()
         while True:
             due_tg = await due_posts(session, model_key, batch)
             if due_tg:

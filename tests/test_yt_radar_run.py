@@ -23,6 +23,7 @@ from itgraph.db.models import (
     ChannelStatus,
     DiscoverySource,
     RawMessage,
+    TgChannelLang,
     TgPostEmbedding,
     YtRadarBasis,
     YtRadarVerdict,
@@ -253,6 +254,7 @@ async def test_a_post_of_the_last_hours_is_embedded_and_counted(
                 username="fake_channel_11",
                 status=ChannelStatus.SEED,
                 kind=ChannelKind.PERSONAL,
+                lang=TgChannelLang.RU,
                 discovered_via=DiscoverySource.MANUAL,
             )
         )
@@ -323,6 +325,7 @@ async def test_a_covered_candidate_makes_no_copy(database: Database) -> None:
                 tg_id=11,
                 status=ChannelStatus.SEED,
                 kind=ChannelKind.PERSONAL,
+                lang=TgChannelLang.RU,
                 discovered_via=DiscoverySource.MANUAL,
             )
         )
@@ -374,6 +377,7 @@ async def test_the_russian_text_beside_a_summary_is_never_compared(
                 tg_id=11,
                 status=ChannelStatus.SEED,
                 kind=ChannelKind.PERSONAL,
+                lang=TgChannelLang.RU,
                 discovered_via=DiscoverySource.MANUAL,
             )
         )

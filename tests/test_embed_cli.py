@@ -4,9 +4,11 @@
 one ``Database``, one call, print — while ``search`` also owns the
 reading of days (``--days``, ``--start``, ``--end``, and the hidden
 ``--now`` into UTC instants, refusing impossible ranges before touching
-the model or database, and naming empty days). Everything else in the
-tests checks the wiring against the real schema and that a database with
-nothing embedded is answered with a sentence rather than an error.
+the model or database, and naming empty days) and of the language
+(``--lang``, naming a language with nothing embedded in it). Everything
+else in the tests checks the wiring against the real schema and that a
+database with nothing embedded is answered with a sentence rather than
+an error.
 
 Sync tests on purpose: the command runs its own ``asyncio.run``, and a
 loop still running in a fixture would refuse the start. Seeding uses
@@ -31,8 +33,13 @@ from itgraph.db.models import (
     ChannelStatus,
     DiscoverySource,
     RawMessage,
+    TgChannelLang,
     TgPostEmbedding,
+    YtChannel,
+    YtChannelKind,
     YtDiscoveryPath,
+    YtDiscoverySource,
+    YtLang,
     YtRawSubtitle,
     YtRawVideo,
     YtSubtitleChunkEmbedding,
@@ -1099,3 +1106,349 @@ def test_embed_fetch_names_a_youtube_video(
 
     assert result.exit_code == 2
     assert "--fetch names a video" in _error_text(result.output)
+
+
+# --- the channels' language --------------------------------------------------
+
+RECENT = "2026-11-20T08:00:00+00:00"
+NINE_DAYS_BEFORE = "2026-11-12T08:00:00+00:00"
+THE_MODEL = "multilingual-e5-small-o4"
+ENGLISH = {
+    "https://t.me/fake_named/10",
+    "https://www.youtube.com/watch?v=fakevideo01",
+}
+# The `en` channel's second post, nine days before NOW: ranked where no
+# days are given, and out within the last eight.
+ENGLISH_OLDER_POST = "https://t.me/fake_named/11"
+RUSSIAN = {
+    "https://t.me/fake_russian/20",
+    "https://www.youtube.com/watch?v=fakevideo02",
+}
+OUTSIDE_EVERY_LANGUAGE = {
+    "https://t.me/fake_unlabelled/30",
+    "https://www.youtube.com/watch?v=fakevideo03",
+    "https://www.youtube.com/watch?v=fakevideo04",
+}
+
+
+def _links(output: str) -> set[str]:
+    """The links a search printed, one a result."""
+    return {line.strip() for line in output.splitlines() if "http" in line}
+
+
+def _seed_by_language(url: str, *, english: bool = True) -> None:
+    """A Telegram channel labelled `en`, one `ru` and one with no language,
+    an embedded post each, and one more post of the `en` channel nine days
+    before NOW; a YouTube channel labelled `en`, one `ru`, one `other` and
+    one with none, an embedded video each — the `other` channel's by all
+    four of its vectors. Every vector leans towards the query. With
+    ``english`` false the `en` channels are there and hold nothing
+    embedded."""
+
+    async def run() -> None:
+        database = db_session.Database(url)
+        try:
+            async with database.session() as session:
+                session.add_all(
+                    Channel(
+                        tg_id=tg_id,
+                        username=username,
+                        status=ChannelStatus.SEED,
+                        discovered_via=DiscoverySource.MANUAL,
+                        lang=lang,
+                    )
+                    for tg_id, username, lang in (
+                        (3, "fake_named", TgChannelLang.EN),
+                        (4, "fake_russian", TgChannelLang.RU),
+                        (5, "fake_unlabelled", None),
+                    )
+                )
+                # A YouTube channel with no language is no seed: the
+                # inventory's check holds a seed to a label.
+                session.add_all(
+                    YtChannel(
+                        channel_id=channel_id(number),
+                        status=status,
+                        kind=YtChannelKind.PERSONAL if lang else None,
+                        lang=lang,
+                        discovered_via=YtDiscoverySource.MANUAL,
+                    )
+                    for number, status, lang in (
+                        (1, ChannelStatus.SEED, YtLang.EN),
+                        (2, ChannelStatus.SEED, YtLang.RU),
+                        (3, ChannelStatus.SEED, YtLang.OTHER),
+                        (4, ChannelStatus.CANDIDATE, None),
+                    )
+                )
+                await session.flush()
+                posts = [
+                    (3, 10, RECENT),
+                    (3, 11, NINE_DAYS_BEFORE),
+                    (4, 20, RECENT),
+                    (5, 30, RECENT),
+                ]
+                videos = [1, 2, 3, 4]
+                if not english:
+                    posts = [post for post in posts if post[0] != 3]
+                    videos.remove(1)
+                for tg_id, msg_id, published_at in posts:
+                    session.add(
+                        RawMessage(
+                            channel_id=tg_id,
+                            msg_id=msg_id,
+                            payload={
+                                "id": msg_id,
+                                "message": f"post {msg_id}",
+                                "date": published_at,
+                            },
+                        )
+                    )
+                    session.add(
+                        TgPostEmbedding(
+                            channel_id=tg_id,
+                            msg_id=msg_id,
+                            model_key=THE_MODEL,
+                            vec=vector(1.0),
+                        )
+                    )
+                for number in videos:
+                    session.add(
+                        YtRawVideo(
+                            video_id=f"fakevideo{number:02d}",
+                            payload={
+                                "snippet": {
+                                    "title": f"Fake Video {number}",
+                                    "channelId": channel_id(number),
+                                    "publishedAt": RECENT,
+                                }
+                            },
+                            fetched_at=NOW,
+                            discovered_at=NOW,
+                            discovered_via=YtDiscoveryPath.FIRST,
+                            due_at=None,
+                        )
+                    )
+                    session.add(
+                        YtVideoEmbedding(
+                            video_id=f"fakevideo{number:02d}",
+                            model_key=THE_MODEL,
+                            content_hash=f"{number:064d}",
+                            vec=vector(1.0),
+                        )
+                    )
+                await session.flush()
+                outside = "fakevideo03"
+                session.add_all(
+                    [
+                        YtRawSubtitle(
+                            video_id=outside,
+                            lang=YtSubtitleLang.EN,
+                            language="en",
+                            kind=YtSubtitleKind.ASR,
+                            lines=[
+                                {
+                                    "start": 754_000,
+                                    "duration": 900,
+                                    "text": "a chunk of it",
+                                }
+                            ],
+                            fetched_at=NOW,
+                        ),
+                        YtSubtitleEmbedding(
+                            video_id=outside,
+                            lang=YtSubtitleLang.EN,
+                            track_read_at=NOW,
+                            model_key=THE_MODEL,
+                        ),
+                        YtVideoSummary(
+                            video_id=outside,
+                            lang=YtSubtitleLang.EN,
+                            track_read_at=NOW,
+                            summarizer_key="fake-summarizer",
+                            text="An invented summary.",
+                            text_ru="Выдуманная аннотация.",
+                            input_tokens=1,
+                            output_tokens=1,
+                            summarized_at=NOW,
+                            vec=vector(1.0),
+                            vec_ru=vector(1.0),
+                            model_key=THE_MODEL,
+                        ),
+                    ]
+                )
+                await session.flush()
+                session.add(
+                    YtSubtitleChunkEmbedding(
+                        video_id=outside,
+                        chunk_no=1,
+                        first_line=0,
+                        last_line=0,
+                        vec=vector(1.0),
+                    )
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("lang", "ranked"),
+    [("en", ENGLISH), ("ru", RUSSIAN)],
+    ids=["English channels alone", "Russian channels alone"],
+)
+def test_search_within_a_language_ranks_only_the_channels_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_database: str,
+    lang: str,
+    ranked: set[str],
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    result = runner.invoke(app, ["search", "anything", "--lang", lang])
+
+    assert result.exit_code == 0, result.output
+    # The other language's post and video are not ranked, and neither is
+    # a channel of no language nor one labelled `other`.
+    expected = ranked | {ENGLISH_OLDER_POST} if lang == "en" else ranked
+    assert _links(result.output) == expected
+
+
+def test_search_a_video_outside_the_language_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    """A channel labelled `other`: its video would rank by its title and
+    description, by its summary, by the Russian text beside it and by a
+    chunk, and is outside both languages all the same."""
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    for lang, video in (("en", "fakevideo01"), ("ru", "fakevideo02")):
+        result = runner.invoke(
+            app,
+            [
+                "search",
+                "anything",
+                "--source",
+                "yt",
+                "--lang",
+                lang,
+                "--top",
+                "1",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "fakevideo03" not in result.output, lang
+        assert video in result.output, lang
+
+
+def test_search_a_channel_of_no_language_is_outside_every_language(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    for lang in ("en", "ru"):
+        result = runner.invoke(app, ["search", "anything", "--lang", lang])
+
+        assert result.exit_code == 0, result.output
+        assert not OUTSIDE_EVERY_LANGUAGE & _links(result.output), lang
+
+
+def test_search_a_language_with_one_source(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    result = runner.invoke(
+        app, ["search", "anything", "--lang", "en", "--source", "tg"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _links(result.output) == {
+        "https://t.me/fake_named/10",
+        "https://t.me/fake_named/11",
+    }
+
+
+def test_search_a_language_with_the_days(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    result = runner.invoke(
+        app,
+        [
+            "search",
+            "anything",
+            "--lang",
+            "en",
+            "--days",
+            "7",
+            "--now",
+            "2026-11-21T12:00:00+00:00",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    # The `en` channel's post of nine days ago is out with the `ru`
+    # channel's: the days and the language narrow one after the other.
+    assert _links(result.output) == ENGLISH
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], "nothing embedded in English"),
+        (
+            ["--days", "7", "--now", "2026-11-21T12:00:00+00:00"],
+            "nothing embedded in English between 2026-11-14 and 2026-11-21",
+        ),
+    ],
+    ids=["Nothing in the language", "Nothing in the language within the days"],
+)
+def test_search_nothing_embedded_in_the_language(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_database: str,
+    args: list[str],
+    expected: str,
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database, english=False)
+
+    result = runner.invoke(app, ["search", "anything", "--lang", "en", *args])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == expected
+
+
+@pytest.mark.parametrize(
+    "args", [["--lang", "all"], []], ids=["--lang all", "no --lang"]
+)
+def test_search_every_channel_s_language_ranks_every_text(
+    monkeypatch: pytest.MonkeyPatch, cli_database: str, args: list[str]
+) -> None:
+    use_model(monkeypatch, FakeEmbeddingModel(query=vector(1.0)))
+    _seed_by_language(cli_database)
+
+    result = runner.invoke(app, ["search", "anything", *args])
+
+    assert result.exit_code == 0, result.output
+    assert _links(result.output) == (
+        ENGLISH | RUSSIAN | OUTSIDE_EVERY_LANGUAGE | {ENGLISH_OLDER_POST}
+    )
+
+
+def test_search_refuses_a_language_it_does_not_know(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _refuse_ranking(monkeypatch)
+
+    result = runner.invoke(app, ["search", "anything", "--lang", "fr"])
+
+    assert result.exit_code == 2
+    assert "Invalid value for '--lang'" in _error_text(result.output)

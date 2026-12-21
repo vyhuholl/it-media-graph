@@ -68,6 +68,7 @@ uv run itgraph tg derive       # построить рёбра из сырого
 uv run itgraph tg alerts       # найти каскады
 uv run itgraph tg baselines    # суточные нормы каналов (для YouTube — `yt baselines`)
 uv run itgraph tg score        # найти всплески (для YouTube — `yt watch` / `yt score`)
+uv run itgraph yt radar        # сверить видео из оповещений с русским Telegram
 uv run itgraph bot             # доставлять оповещения, списки недели и карточки разметки
 ```
 

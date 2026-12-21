@@ -35,6 +35,7 @@ from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     RawMessage,
+    TgChannelLang,
     TgPostEmbedding,
     YtAlert,
     YtAlertKind,
@@ -80,10 +81,6 @@ __all__ = [
     "video_vectors",
     "window_posts",
 ]
-
-# What counts as a Cyrillic letter: the two alphabets' ranges, and ё/Ё,
-# which sit outside them.
-CYRILLIC = "[А-Яа-яЁё]"
 
 # A Telegram post's publication moment, as the collector stored it.
 PUBLISHED = cast(RawMessage.payload["date"].astext, DateTime(timezone=True))
@@ -201,35 +198,19 @@ async def ready_candidates(
 
 
 async def russian_channels(session: AsyncSession) -> list[int]:
-    """Seed channels that are not vacancy feeds and write half in Cyrillic.
+    """Seed channels that are not vacancy feeds and labelled ``ru``.
 
-    The share is counted over all of a channel's stored texts that have
-    text, not the window's: a channel with three posts in a fortnight would
-    otherwise be labelled by noise, and a channel's language is a stable
-    fact. A channel with no text at all is not included.
+    The language is the channel record's, worked out from its stored
+    texts by ``label_channels`` at the start of each embedding job, and
+    is not counted here. A channel with no stored text has none, and so
+    is not among them.
     """
-    body = RawMessage.payload["message"].astext
-    texts = (
-        select(
-            and_(
-                func.count() > 0,
-                func.count().filter(body.op("~")(CYRILLIC)) * 2
-                >= func.count(),
-            )
-        )
-        .where(
-            RawMessage.channel_id == Channel.tg_id,
-            func.coalesce(body, "") != "",
-        )
-        .correlate(Channel)
-        .scalar_subquery()
-    )
     rows = await session.execute(
         select(Channel.tg_id)
         .where(
             Channel.status == ChannelStatus.SEED,
             Channel.kind.is_distinct_from(ChannelKind.VACANCIES),
-            texts.is_(True),
+            Channel.lang == TgChannelLang.RU,
         )
         .order_by(Channel.tg_id)
     )

@@ -88,7 +88,7 @@ The radar pass SHALL judge a candidate once, and never revise the verdict: where
 
 ### Requirement: A Video Is Compared With The Russian Telegram Of The Window
 
-The comparison set SHALL be the Telegram posts published in the `window_days` before the moment of the check, with a stored text and a vector of the configured model, from seed channels that are not vacancy feeds and at least half of whose stored texts hold Cyrillic. Before the first comparison of a run, the pass SHALL make the missing vectors of those channels' texts inside the window.
+The comparison set SHALL be the Telegram posts published in the `window_days` before the moment of the check, with a stored text and a vector of the configured model, from seed channels that are not vacancy feeds and are labelled `ru` — the language the channel inventory works out from a channel's texts. Before the first comparison of a run, the pass SHALL make the missing vectors of those channels' texts inside the window.
 
 #### Scenario: Inside the window and outside it
 
@@ -104,7 +104,13 @@ The comparison set SHALL be the Telegram posts published in the `window_days` be
 
 #### Scenario: A channel writing in another language
 
-- **GIVEN** a seed channel a tenth of whose stored texts hold Cyrillic, and one nine tenths of whose do
+- **GIVEN** a seed channel labelled `en` and one labelled `ru`, neither a vacancy feed
+- **WHEN** a candidate is judged
+- **THEN** only the second channel's posts are compared
+
+#### Scenario: The label decides, and not the texts of the moment
+
+- **GIVEN** a seed channel labelled `en` whose stored texts are nine tenths Cyrillic, and one labelled `ru` whose are a tenth
 - **WHEN** a candidate is judged
 - **THEN** only the second channel's posts are compared
 

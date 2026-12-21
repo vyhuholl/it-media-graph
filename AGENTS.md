@@ -121,7 +121,15 @@ When the prompt and the actual behaviour of a library or of the code disagree, d
 ## Style
 - ruff and mypy settings are deliberate. Do not loosen config or sprinkle `# type: ignore` to make an error disappear — fix the code, or ask.
 - English everywhere except bot texts or any other text meant to be read by a Russian-speaking person other than the operator.
+
+### Bot texts
 - **Bot button text:** one to three words, with a leading emoji: `🔘 Да`. The leading emoji does not count as a word. No trailing punctuation.
+
+The rules below apply to texts meant for external users (direct messages, `/start`, search, About/Description, and other public bot surfaces). Messages sent only to the operator's private alert group are not held to them — the operator decides what reads best there.
+
+- **Address readers informally (`ты`),** consistently across all external-facing bot copy (never mix `ты` and `вы`).
+- **Plain, grounded tone — no internal jargon or promo fluff.** Do not expose terms like embeddings, vectors, `z-score`, chunks, or `UTC`; describe what the user sees instead (e.g. «поиск по смыслу», «фрагмент субтитров», «последние 7 дней»). Avoid hype and filler clichés.
+- **Limit and error messages name a clear next step,** not just a status (e.g. «расширь период», «нажми `🔍 Поиск`»).
 
 ## Database access
 During explore you may read the production database as `itgraph_reader`, a read-only user. The operator opens SSH tunnel, and the password is in `~/.pgpass`: do not look for it or print it.

@@ -245,6 +245,61 @@ def test_channels_summarises_progress(inventory: None) -> None:
     assert "@example_notes" in result.output
 
 
+def test_each_row_ends_with_the_channel_s_language(cli_database: str) -> None:
+    """The language sits where the status and the kind do: the row's last
+    column, and `-` where none is worked out."""
+
+    async def build() -> None:
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        # A plain engine, as `seed_affiliation_fixture` builds: the tests
+        # monkeypatch the name `Database` itself.
+        engine = create_async_engine(cli_database)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "INSERT INTO tg_channels "
+                        "(tg_id, username, title, discovered_via, status, kind, lang) "
+                        "VALUES (:labelled, 'fake_labelled', 'Labelled by its texts', "
+                        "'manual', 'seed', 'personal', 'ru'), "
+                        "(:silent, 'fake_silent', 'No posts yet', 'manual', "
+                        "'seed', 'personal', NULL)"
+                    ),
+                    {"labelled": KNOWN, "silent": KNOWN + 1},
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(build())
+
+    result = runner.invoke(app, ["tg", "channels", "--status", "seed"])
+
+    assert result.exit_code == 0, result.output
+    # A filtered listing prints rows alone, in the inventory's order.
+    labelled, silent = result.output.strip().splitlines()
+    row = "{:<15} {:<24} {:<42} {:<10} {:<10} {}"
+    assert labelled == row.format(
+        KNOWN,
+        "@fake_labelled",
+        "Labelled by its texts",
+        "seed",
+        "personal",
+        "ru",
+    )
+    assert silent == row.format(
+        KNOWN + 1, "@fake_silent", "No posts yet", "seed", "personal", "-"
+    )
+
+    with_state = runner.invoke(
+        app, ["tg", "channels", "--status", "seed", "--backfill"]
+    )
+
+    # The state of collection follows the row, after its padding.
+    assert with_state.output.strip().splitlines()[0] == f"{labelled:<100} -"
+
+
 def collector_client(
     dialog_records: list[dict[str, Any]], *, posts: int
 ) -> FakeTelegramClient:

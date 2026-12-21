@@ -2048,8 +2048,8 @@ telegram_control reset
 # Two long English videos that alerted: judged by their titles, their subjects
 # far apart. Two Russian channels of the suite's, of no family of their own,
 # each post the covered video's title exactly: two families, where one alone
-# would still pass. A Cyrillic text of each channel's own stands beside it,
-# since a channel is compared once half its texts are Cyrillic.
+# would still pass. A Cyrillic text of each channel's own stands beside it, so
+# that the embedding job labels the channel Russian: half its texts are Cyrillic.
 # The passed video has a summary stored with its Russian text beside it — under
 # a summarizer that is not the configured one, so the candidate is still judged
 # by its title — for the message to quote: the bot reads the column under its
@@ -2088,8 +2088,23 @@ psql_in "$namespace" "
 	   'date', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
 	FROM posts, (VALUES (9900000001, 1, 'Русский пост о чём угодно'),
 	                     (9900000001, 2, 'Quantum computing explained'),
-	                     (9900000002, 1, 'Ещё один русский пост ни о чём'),
-	                     (9900000002, 2, 'Quantum computing explained')) v(channel, number, body)" >/dev/null
+	                     (9900000002, 1, 'Ещё один русский пост ни о чём')) v(channel, number, body)" >/dev/null
+
+# The embedding job, as its CronJob runs it before anything else wakes: it
+# labels every channel with the language its texts give it — the radar reads
+# the label, and counts nothing — and embeds what is due in the suite's
+# database. Its pod reaches the database alone, as the job's does.
+probe "$namespace" e2e-embed '{"itgraph/database": "true"}' \
+	'["itgraph", "embed"]' '{"activeDeadlineSeconds": 280}' \
+	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
+	fail 'the embedding job failed'
+# The second family's post arrives after the night's run and has no vector: the
+# pass makes it itself, as it makes a post of the last hours, and only then is
+# the twin covered by two families rather than one.
+psql_in "$namespace" "
+	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
+	SELECT 9900000002, 2, jsonb_build_object('_', 'Message', 'id', 2, 'message', 'Quantum computing explained',
+	   'date', to_char((now() - interval '2 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))" >/dev/null
 
 # The radar CronJob exists only where a YouTube key is configured, and this
 # cluster has none: the pass runs in a pod of the suite's, reaching the

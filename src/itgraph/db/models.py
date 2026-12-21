@@ -110,6 +110,19 @@ class DiscoverySource(enum.StrEnum):
     YOUTUBE_LINK = "youtube_link"
 
 
+class TgChannelLang(enum.StrEnum):
+    """The language a Telegram channel writes in, as its posts say.
+
+    Binary, and worked out from the stored post texts alone by
+    ``label_channels`` — never set by a review, as a YouTube channel's is:
+    a channel writes in Cyrillic or it does not, and there is no ``other``
+    to judge. A channel with no stored text carries none.
+    """
+
+    EN = "en"
+    RU = "ru"
+
+
 class EdgeKind(enum.StrEnum):
     """What kind of reference an edge records.
 
@@ -887,6 +900,13 @@ class Channel(Base):
         _pg_enum(ChannelKind, "tg_channel_kind")
     )
     kind_note: Mapped[str | None] = mapped_column(Text)
+
+    # The language its stored post texts give it, and nothing else's to
+    # write: `label_channels` sets it from the raw layer, the embedding
+    # job on each of its runs. None where no text is stored.
+    lang: Mapped[TgChannelLang | None] = mapped_column(
+        _pg_enum(TgChannelLang, "tg_channel_lang")
+    )
 
     discovered_via: Mapped[DiscoverySource] = mapped_column(
         _pg_enum(DiscoverySource, "tg_discovery_source")

@@ -1,7 +1,9 @@
-"""Manual review of the inventory."""
+"""Manual review of the inventory, and the language a channel writes in."""
+
+from collections.abc import Sequence
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from itgraph.db.models import (
@@ -9,7 +11,9 @@ from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     DiscoverySource,
+    RawMessage,
     RejectReason,
+    TgChannelLang,
 )
 from itgraph.db.session import Database
 from itgraph.db.tg_channels import (
@@ -24,14 +28,19 @@ from itgraph.db.tg_channels import (
     create_resolved_channel,
     existing_usernames,
     find_channel,
+    label_channels,
     list_channels,
     mark_channel,
     record_channel_resolve_failure,
+    record_channel_resolved,
     upsert_channels,
 )
 
 KNOWN = 1000000001
 UNKNOWN = 999999999
+CYRILLIC = "привет"
+LATIN = "hello"
+NO_TEXT = ""
 
 
 async def seed_inventory(database: Database, count: int = 3) -> None:
@@ -504,3 +513,151 @@ async def test_a_failed_channel_is_returned_when_retries_are_asked_for(
         channel = await channel_to_resolve(session, KNOWN, retry_failed=True)
 
     assert channel.tg_id == KNOWN
+
+
+# --- the language a channel writes in --------------------------------------
+
+
+async def seed_channel(database: Database, tg_id: int, *, title: str) -> None:
+    async with database.session() as session:
+        await upsert_channels(
+            session,
+            [
+                DiscoveredChannel(
+                    tg_id=tg_id,
+                    username=f"fake_{tg_id}",
+                    title=title,
+                    is_chat=False,
+                )
+            ],
+            discovered_via=DiscoverySource.MANUAL,
+        )
+
+
+async def stored_texts(
+    database: Database, channel: int, bodies: Sequence[str], *, first: int = 1
+) -> None:
+    """A channel's stored posts, each with its text, numbered from ``first``."""
+    async with database.session() as session:
+        session.add_all(
+            RawMessage(
+                channel_id=channel,
+                msg_id=msg_id,
+                payload={"id": msg_id, "message": body},
+            )
+            for msg_id, body in enumerate(bodies, start=first)
+        )
+
+
+async def languages(database: Database) -> dict[int, TgChannelLang | None]:
+    """Each channel's language by its id; ``None`` where it has none."""
+    async with database.session() as session:
+        rows = await session.execute(
+            select(Channel.tg_id, Channel.lang).order_by(Channel.tg_id)
+        )
+        return {tg_id: lang for tg_id, lang in rows}
+
+
+@pytest.mark.parametrize(
+    ("title", "bodies", "expected"),
+    [
+        ("Any title", [CYRILLIC] * 9 + [LATIN], TgChannelLang.RU),
+        ("Any title", [CYRILLIC] + [LATIN] * 9, TgChannelLang.EN),
+        ("Any title", [CYRILLIC] * 5 + [LATIN] * 5, TgChannelLang.RU),
+        ("Канал на русском", [LATIN] * 10, TgChannelLang.EN),
+        (
+            "Any title",
+            [CYRILLIC] * 5 + [LATIN] * 5 + [NO_TEXT] * 5,
+            TgChannelLang.RU,
+        ),
+        ("Any title", [NO_TEXT] * 3, None),
+    ],
+    ids=[
+        "writing in Cyrillic",
+        "writing in Latin letters",
+        "at the line",
+        "only the texts are read",
+        "a text with no words",
+        "no text to judge by",
+    ],
+)
+async def test_the_share_of_a_channel_s_texts_decides_its_language(
+    database: Database,
+    title: str,
+    bodies: Sequence[str],
+    expected: TgChannelLang | None,
+) -> None:
+    await seed_channel(database, KNOWN, title=title)
+    await stored_texts(database, KNOWN, bodies)
+    # A channel with nothing stored is the other way of having no text.
+    await seed_channel(database, KNOWN + 1, title="No posts")
+
+    async with database.session() as session:
+        await label_channels(session)
+
+    assert await languages(database) == {KNOWN: expected, KNOWN + 1: None}
+
+
+async def test_a_channel_s_language_is_worked_out_again_from_its_texts(
+    database: Database,
+) -> None:
+    await seed_channel(database, KNOWN, title="Turned Russian")
+    await seed_channel(database, KNOWN + 1, title="Russian still")
+    await stored_texts(database, KNOWN, [LATIN] * 10)
+    await stored_texts(database, KNOWN + 1, [CYRILLIC] * 9 + [LATIN])
+    async with database.session() as session:
+        await label_channels(session)
+    assert await languages(database) == {
+        KNOWN: TgChannelLang.EN,
+        KNOWN + 1: TgChannelLang.RU,
+    }
+
+    # The first has written in Cyrillic since: nine tenths of its texts now.
+    await stored_texts(database, KNOWN, [CYRILLIC] * 90, first=11)
+    async with database.session() as session:
+        await label_channels(session)
+
+    assert await languages(database) == {
+        KNOWN: TgChannelLang.RU,
+        KNOWN + 1: TgChannelLang.RU,
+    }
+
+
+async def test_a_review_a_resolution_and_a_refresh_leave_the_language_alone(
+    database: Database,
+) -> None:
+    await seed_channel(database, KNOWN, title="Labelled by its texts")
+    await stored_texts(database, KNOWN, [CYRILLIC] * 3)
+    async with database.session() as session:
+        await label_channels(session)
+
+    async with database.session() as session:
+        await mark_channel(
+            session,
+            KNOWN,
+            status=ChannelStatus.SEED,
+            kind=ChannelKind.PERSONAL,
+        )
+    async with database.session() as session:
+        await upsert_channels(
+            session,
+            [
+                DiscoveredChannel(
+                    tg_id=KNOWN,
+                    username="fake_refreshed",
+                    title="Refreshed",
+                    is_chat=False,
+                )
+            ],
+            discovered_via=DiscoverySource.MANUAL,
+        )
+    async with database.session() as session:
+        await record_channel_resolved(
+            session,
+            KNOWN,
+            username="fake_resolved",
+            title="Resolved",
+            is_chat=False,
+        )
+
+    assert await languages(database) == {KNOWN: TgChannelLang.RU}

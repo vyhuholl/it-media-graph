@@ -21,6 +21,12 @@ rather than given a vector of the text it replaced. And for the Russian
 text beside a summary: one due for that text's vector alone is embedded
 whole; one with both vectors is left alone; both of another model are
 made again; and one made again loses both and gets new ones.
+
+And the channels' languages: a run labels every Telegram channel from
+the texts it now has, before its first batch, and commits the labels
+there — a run that dies in that batch has still written them; a run with
+nothing to embed labels all the same and writes no vector; and a video
+embedded by hand labels nothing.
 """
 
 from collections.abc import Sequence
@@ -42,6 +48,7 @@ from itgraph.db.models import (
     ChannelStatus,
     DiscoverySource,
     RawMessage,
+    TgChannelLang,
     TgPostEmbedding,
     YtDiscoveryPath,
     YtRawSubtitle,
@@ -1099,3 +1106,123 @@ async def test_embed_video_refuses_a_video_not_stored(
         await embed_video(database, model, video_id="fakevideo99")
 
     assert model.passages_seen == []
+
+
+# --- the channels' languages ------------------------------------------------
+
+
+def _text(channel: int, msg_id: int, body: str) -> RawMessage:
+    return RawMessage(
+        channel_id=channel,
+        msg_id=msg_id,
+        payload={
+            "id": msg_id,
+            "message": body,
+            "date": "2026-11-20T09:00:00+00:00",
+        },
+    )
+
+
+async def _labelled(
+    database: Database, *languages: TgChannelLang | None
+) -> None:
+    """A seed channel a language, numbered from 3: what a run left."""
+    async with database.session() as session:
+        session.add_all(
+            Channel(
+                tg_id=tg_id,
+                username=f"fake_channel_{tg_id}",
+                status=ChannelStatus.SEED,
+                discovered_via=DiscoverySource.MANUAL,
+                lang=lang,
+            )
+            for tg_id, lang in enumerate(languages, start=3)
+        )
+
+
+async def _language(database: Database, tg_id: int) -> TgChannelLang | None:
+    async with database.session() as session:
+        channel = await session.get(Channel, tg_id)
+        assert channel is not None
+        return channel.lang
+
+
+async def test_a_run_labels_every_channel_from_the_texts_it_now_has(
+    database: Database,
+) -> None:
+    """A night's work: a channel whose texts arrived since the last run,
+    one labelled before whose texts since became Cyrillic, one still
+    Russian, and one that holds no text."""
+    await _labelled(database, None, TgChannelLang.EN, TgChannelLang.RU, None)
+    async with database.session() as session:
+        session.add_all(
+            [_text(3, 10, "новый канал"), _text(3, 11, "ещё пост")]
+        )
+        # Channel 4 was labelled `en` by its first ten texts, and has
+        # written in Cyrillic since; channel 5's are still nine tenths so.
+        session.add_all(_text(4, msg_id, "a post") for msg_id in range(1, 11))
+        session.add_all(_text(4, msg_id, "пост") for msg_id in range(11, 101))
+        session.add_all(_text(5, msg_id, "пост") for msg_id in range(1, 11))
+
+    summary = await run_embed(database, FakeEmbeddingModel())
+
+    assert [await _language(database, tg_id) for tg_id in (3, 4, 5, 6)] == [
+        TgChannelLang.RU,
+        TgChannelLang.RU,
+        TgChannelLang.RU,
+        None,
+    ]
+    # And the texts are embedded as every run embeds them.
+    assert summary.posts == 112
+
+
+async def test_the_labels_are_committed_before_the_first_batch(
+    database: Database,
+) -> None:
+    await _labelled(database, None)
+    async with database.session() as session:
+        session.add(_text(3, 10, "пост без вектора"))
+
+    # The model gives up on its first call: the run dies in its first batch.
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await run_embed(
+            database, FlakyModel(FakeEmbeddingModel(), calls_before_failure=0)
+        )
+
+    assert await _language(database, 3) is TgChannelLang.RU
+    assert await _embeddings(database) == ([], [])
+
+
+async def test_a_run_with_nothing_to_embed_labels_the_channels_all_the_same(
+    database: Database,
+) -> None:
+    await _labelled(database, TgChannelLang.EN)
+    async with database.session() as session:
+        session.add_all(_text(3, msg_id, "пост") for msg_id in range(1, 11))
+    # Embedded before, as the radar embeds on demand: nothing is due.
+    await embed_recent_posts(
+        database,
+        FakeEmbeddingModel(),
+        channel_ids=[3],
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    model = FakeEmbeddingModel()
+
+    summary = await run_embed(database, model)
+
+    assert await _language(database, 3) is TgChannelLang.RU
+    assert model.passages_seen == []
+    assert (summary.posts, summary.videos, summary.tracks) == (0, 0, 0)
+
+
+async def test_a_video_embedded_by_hand_labels_nothing(
+    database: Database,
+) -> None:
+    await _labelled(database, TgChannelLang.EN)
+    async with database.session() as session:
+        session.add_all(_text(3, msg_id, "пост") for msg_id in range(1, 11))
+    video = await _seed_complete_video(database, 1)
+
+    await embed_video(database, FakeEmbeddingModel(), video_id=video)
+
+    assert await _language(database, 3) is TgChannelLang.EN

@@ -1,7 +1,9 @@
 """The channel inventory: every read and write of ``tg_channels``.
 
 Records are never deleted here, and no import path may overwrite a
-manual review.
+manual review. The language is the one column nobody sets by hand:
+``label_channels`` works it out from the raw layer, and nothing else
+writes it.
 """
 
 from collections.abc import Iterable, Sequence
@@ -14,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     ColumnExpressionArgument,
     and_,
+    case,
     column,
     func,
     literal_column,
@@ -34,7 +37,9 @@ from itgraph.db.models import (
     ChannelKind,
     ChannelStatus,
     DiscoverySource,
+    RawMessage,
     RejectReason,
+    TgChannelLang,
 )
 from itgraph.db.tg_affiliation import (
     a_seed_on_a_side,
@@ -64,6 +69,7 @@ __all__ = [
     "existing_usernames",
     "families_subquery",
     "find_channel",
+    "label_channels",
     "link_discussion_chat",
     "list_channels",
     "mark_channel",
@@ -83,6 +89,10 @@ ChannelRef = int | str
 # The error recorded when a resolution found a user or a bot. Named once,
 # because the rising ranking tells "not a channel" from "failed" by it.
 NOT_A_CHANNEL = "resolved to a user or bot, not a channel"
+
+# What counts as a Cyrillic letter: the two alphabets' ranges, and ё/Ё,
+# which sit outside them.
+CYRILLIC = "[А-Яа-яЁё]"
 
 
 def _spelled(ref: ChannelRef) -> str:
@@ -877,3 +887,50 @@ async def count_by_status(session: AsyncSession) -> dict[ChannelStatus, int]:
     for status, total in await session.execute(statement):
         counts[status] = total
     return counts
+
+
+async def label_channels(session: AsyncSession) -> None:
+    """Set every channel's language from its stored post texts.
+
+    ``ru`` where at least half of a channel's stored texts that have text
+    hold a Cyrillic letter, ``en`` where fewer do; a channel with no text
+    is left without one. Post texts alone: a channel's title is not looked
+    at. The share is counted over all of a channel's stored texts that
+    have text and never over a window's — a channel with three posts in a
+    fortnight would otherwise be labelled by noise, and a channel's
+    language is a stable fact.
+
+    One statement over the raw layer, in the transaction of whoever calls
+    it; a channel whose language already is what its texts give it is not
+    written. Nothing else writes the column: the embedding job runs this
+    at the start of each of its runs, and the revision that added the
+    column ran it once.
+    """
+    body = RawMessage.payload["message"].astext
+    counted = (
+        select(
+            RawMessage.channel_id.label("tg_id"),
+            case(
+                (
+                    func.count().filter(body.op("~")(CYRILLIC)) * 2
+                    >= func.count(),
+                    TgChannelLang.RU,
+                ),
+                else_=TgChannelLang.EN,
+            )
+            .cast(Channel.__table__.c.lang.type)
+            .label("lang"),
+        )
+        .where(func.coalesce(body, "") != "")
+        .group_by(RawMessage.channel_id)
+        .subquery("counted")
+    )
+    await session.execute(
+        update(Channel)
+        .where(
+            Channel.tg_id == counted.c.tg_id,
+            Channel.lang.is_distinct_from(counted.c.lang),
+        )
+        .values(lang=counted.c.lang)
+        .execution_options(synchronize_session=False)
+    )
