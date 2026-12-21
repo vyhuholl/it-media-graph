@@ -40,6 +40,12 @@ def _codes(value: str) -> frozenset[str]:
 # of letters, digits, `_` and `-`, and nothing else.
 _WEBHOOK_SECRET = re.compile(r"[A-Za-z0-9_-]{1,256}")
 
+# The bot's key for the hash a stranger's trial count is kept under: 20 to
+# 64 characters of letters and digits. The length is blake2b's own bound
+# — it takes a key of 64 bytes at most — and twenty is below what would
+# be worth calling a secret.
+_SEARCH_KEY = re.compile(r"[A-Za-z0-9]{20,64}")
+
 
 class ProxyType(StrEnum):
     """The proxy protocols the collector speaks.
@@ -651,6 +657,18 @@ class Settings(BaseSettings):
     # listed chat receives nothing until it sends `/start`.
     bot_subscriber_ids: tuple[int, ...] = ()
 
+    # The secret the bot hashes a stranger's chat id with, to count the
+    # trial searches under (`bot-search`): blake2b keyed with it, where
+    # `bot_subscribers` keeps the same hash unkeyed. Twenty to sixty-four
+    # letters and digits, given by the deploy role and held by the bot's
+    # pod alone; `itgraph bot` refuses to start without it. A `SecretStr`
+    # on the bot token's footing — never committed, never logged. Lost, it
+    # costs the counts and the early-access markers and nothing else.
+    bot_search_hash_key: SecretStr | None = None
+    # How many searches a private chat not listed as a subscriber may run
+    # in its life, never reset. Printed in the bot's copy from here.
+    bot_search_trial_queries: int = Field(default=10, ge=1)
+
     # The one alert chat is a forum with a topic per audience —
     # Telegram's beside YouTube's English and Russian ones — and the chat
     # and all three topics are set together or not at all. Unset means no
@@ -1233,6 +1251,7 @@ class Settings(BaseSettings):
         "telegram_webhook_secret",
         "youtube_api_key",
         "youtube_summaries_api_key",
+        "bot_search_hash_key",
         "postgres_container",
         "alert_chat_id",
         "telegram_alert_topic",
@@ -1476,6 +1495,28 @@ class Settings(BaseSettings):
                 "telegram_webhook_secret must be 1 to 256 characters of "
                 "letters, digits, `_` and `-`, and nothing else: what "
                 "Telegram accepts as a webhook's secret token"
+            )
+        return value
+
+    @field_validator("bot_search_hash_key", mode="after")
+    @classmethod
+    def _the_search_key_is_letters_and_digits(
+        cls, value: SecretStr | None
+    ) -> SecretStr | None:
+        """Refuse a key the trial counts could not be hashed with.
+
+        blake2b takes a key of sixty-four bytes at most, and a shorter one
+        than twenty would not be worth keeping secret. Said here, naming
+        the setting and never the key, rather than by the bot's first
+        search.
+        """
+        if value is not None and not _SEARCH_KEY.fullmatch(
+            value.get_secret_value()
+        ):
+            raise ValueError(
+                "bot_search_hash_key must be 20 to 64 characters of "
+                "letters and digits, and nothing else: the key of the hash "
+                "a stranger's trial searches are counted under"
             )
         return value
 

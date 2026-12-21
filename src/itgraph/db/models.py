@@ -24,6 +24,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    SmallInteger,
     Text,
     UniqueConstraint,
     false,
@@ -4419,6 +4420,37 @@ class BotSubscriber(Base):
 
     def __repr__(self) -> str:
         return f"BotSubscriber(subscriber={self.subscriber!r})"
+
+
+class BotSearchTrial(Base):
+    """A private chat's trial searches, counted under a keyed hash.
+
+    ``account`` is blake2b of the chat's id keyed with a secret the bot
+    alone holds — never the id, an ``@username`` or a query's text — where
+    ``bot_subscribers`` keys the same hash unkeyed. ``used`` is the queries
+    spent, and is never reset: a listed chat searches without a count and
+    writes no row, and a chat taken off the list finds its count again.
+    ``first_used_at`` and ``last_used_at`` are the moments of its first
+    and latest spent query; ``access_requested_at`` is when its
+    early-access application reached the operator — one an account.
+    """
+
+    __tablename__ = "bot_search_trials"
+
+    account: Mapped[str] = mapped_column(Text, primary_key=True)
+    used: Mapped[int] = mapped_column(SmallInteger)
+    first_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    access_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"BotSearchTrial(account={self.account!r}, used={self.used})"
 
 
 class YtBaselineRun(Base):

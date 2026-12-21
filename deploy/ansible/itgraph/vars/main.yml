@@ -271,6 +271,7 @@ __itgraph_secrets:
     YOUTUBE_ALERT_TOPIC_EN: "{{ itgraph_yt_alert_topic_en | string }}"
     YOUTUBE_ALERT_TOPIC_RU: "{{ itgraph_yt_alert_topic_ru | string }}"
     BOT_SUBSCRIBER_IDS: "{{ itgraph_bot_subscribers | to_json }}"
+    BOT_SEARCH_HASH_KEY: "{{ itgraph_bot_search_hash_key }}"
   itgraph-metrics:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_metrics:{{ itgraph_metrics_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
@@ -442,6 +443,9 @@ __itgraph_bot_spec:
       envFrom:
         - "{{ __itgraph_from_config }}"
         - "{{ __itgraph_from_bot }}"
+      env:
+        - {name: OPENBLAS_NUM_THREADS, value: "1"}
+        - {name: OMP_NUM_THREADS, value: "1"}
       # The one port the bot listens on: its health check, and — where the bot
       # has a route — where Telegram posts its updates. Three probes of the one
       # path, which reads nothing, so a restart of the database is not made a
@@ -458,8 +462,8 @@ __itgraph_bot_spec:
         {httpGet: {path: /healthz, port: http}, periodSeconds: 30, failureThreshold: 3}
       securityContext: "{{ __itgraph_container_security }}"
       resources:
-        requests: {cpu: 20m, memory: 256Mi}
-        limits: {memory: 512Mi}
+        requests: {cpu: 100m, memory: 1Gi}
+        limits: {cpu: 2, memory: 1.5Gi}
       volumeMounts:
         - "{{ __itgraph_tmp_mount }}"
   volumes:

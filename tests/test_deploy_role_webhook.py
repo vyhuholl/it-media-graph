@@ -644,3 +644,46 @@ def test_a_check_says_it_would_tell_telegram_and_asks_nothing(
     assert "a run would take it away, telling Telegram first" in run.output
     assert telegram.asked() == []
     assert run.changing() == []
+
+
+def test_stand_in_answers_and_records_edit_and_callback_methods(
+    telegram: Telegram,
+) -> None:
+    def post(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            f"{telegram.address}/bot{TOKEN}/{method}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read())
+
+    edited = post(
+        "editMessageText",
+        {"chat_id": 123, "message_id": 7, "text": "updated"},
+    )
+    assert edited["ok"] is True
+    assert edited["result"]["message_id"] == 7
+    assert edited["result"]["text"] == "updated"
+
+    markup_edit = post(
+        "editMessageReplyMarkup",
+        {"chat_id": 123, "message_id": 7},
+    )
+    assert markup_edit["ok"] is True
+    assert markup_edit["result"]["message_id"] == 7
+
+    answered = post(
+        "answerCallbackQuery",
+        {"callback_query_id": "cb1", "text": "ok"},
+    )
+    assert answered == {"ok": True, "result": True}
+
+    with telegram.module.lock:
+        methods = [call["method"] for call in telegram.module.calls]
+    assert methods == [
+        "editMessageText",
+        "editMessageReplyMarkup",
+        "answerCallbackQuery",
+    ]

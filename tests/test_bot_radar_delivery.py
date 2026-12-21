@@ -42,13 +42,19 @@ class Recorder(Sender):
         block: bool = False,
     ) -> None:
         self.messages: list[tuple[str, Destination]] = []
+        self.keyboards: list[Keyboard | None] = []
         self.edits: list[tuple[int, Keyboard]] = []
         self.refuse = refuse
         self.block = block
         self.calls = 0
 
     async def send(
-        self, text: str, *, destination: Destination, **_: object
+        self,
+        text: str,
+        *,
+        destination: Destination,
+        keyboard: Keyboard | None = None,
+        **_: object,
     ) -> int:
         self.calls += 1
         if self.block:
@@ -56,6 +62,7 @@ class Recorder(Sender):
         if self.calls in self.refuse:
             raise RuntimeError("telegram is unreachable")
         self.messages.append((text, destination))
+        self.keyboards.append(keyboard)
         return self.calls
 
     async def edit_keyboard(
@@ -407,7 +414,14 @@ async def test_a_reading_already_there_buttons_in_the_sending_pass(
     await deliver_radar(database, sender, BotStats(), now=NOW)
 
     assert len(sender.messages) == 1
+    assert sender.keyboards[0] == ((("🔎 Похожее", "sm:fakevid0101"),),)
     assert len(sender.edits) == 1
+    # Both buttons sit on one row.
+    assert len(sender.edits[0][1]) == 1
+    assert [label for label, _ in sender.edits[0][1][0]] == [
+        "🔎 Похожее",
+        "👄 Топ комментариев",
+    ]
 
 
 async def test_a_reading_stored_after_the_message_buttons_later(

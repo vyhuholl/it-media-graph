@@ -37,10 +37,16 @@ chunk carries the chunk's time in the video and links to the video at it;
 one by its title, its summary or its summary's Russian text is listed
 with the title, and links to the video. Both sources together rank by one cosine, as
 either does alone.
+
+The bot's search (`embed.rank`) ranks the same corpus for readers, by
+the same statements: ``blocks`` reads a kind as the console's ``_scored``
+does, a block at a time and to whoever consumes one, and ``lines`` reads
+what a candidate's line prints for the console and for the bot alike.
 """
 
 import enum
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import compress
@@ -64,6 +70,9 @@ YOUTUBE = "youtube"
 # How much of a text a result line shows. A head, not the whole text:
 # the line exists to recognise the post, not to read it.
 TEXT_HEAD = 80
+# How much of a text a hit carries beside the head: the bot's reader
+# quotes more of a post or of a subtitle chunk than a console line does.
+EXCERPT = 200
 
 # Rows come to the matrix in blocks by primary key: a block is held,
 # filled in and dropped. Megabytes at a time, where the corpus at the
@@ -111,7 +120,11 @@ class Hit:
     """One ranked text, with everything its line prints.
 
     ``at`` is a fragment's time in its video, and none for a post or a
-    video found by its title.
+    video found by its title. ``title`` is a video's title, for a hit
+    found by a chunk of its subtitles as much as by its title, where the
+    text the hit carries is the chunk's; ``excerpt`` is that text as the
+    bot quotes it, longer than ``body_head``; ``published_at`` is the
+    moment it was published, for a reader in another zone.
     """
 
     platform: str
@@ -121,6 +134,9 @@ class Hit:
     link: str
     score: float
     at: str | None = None
+    title: str | None = None
+    excerpt: str = ""
+    published_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +154,23 @@ _POSTS = _Kind(
         SELECT channel_id, msg_id, vec
           FROM tg_post_embeddings
          WHERE model_key = :model_key
+           AND (channel_id, msg_id) > (:after_0, :after_1)
+         ORDER BY channel_id, msg_id
+         LIMIT :block
+    """,
+    first=FIRST_POST,
+)
+
+# The posts of the channels named alone, for the bot's search: a stranger
+# can open only a seed channel's post that has a public link, and the
+# others' vectors are never read. No count: `blocks` ends on a short block.
+_POSTS_OF = _Kind(
+    count=_POSTS.count,
+    rows="""
+        SELECT channel_id, msg_id, vec
+          FROM tg_post_embeddings
+         WHERE model_key = :model_key
+           AND channel_id = ANY(:channels)
            AND (channel_id, msg_id) > (:after_0, :after_1)
          ORDER BY channel_id, msg_id
          LIMIT :block
@@ -263,7 +296,7 @@ class _Scored:
 
 
 @dataclass(frozen=True)
-class _Candidate:
+class Candidate:
     """A row that ranks: its score, its platform and its key.
 
     A YouTube candidate's key is the video alone when it was found by
@@ -294,12 +327,6 @@ def video_link(video_id: str, seconds: int | None = None) -> str:
     return link if seconds is None else f"{link}&t={seconds}s"
 
 
-def _head(body: str | None) -> str:
-    """The first line's worth of a text, on one line."""
-    flat = " ".join((body or "").split())
-    return flat[:TEXT_HEAD]
-
-
 def _clock(seconds: int) -> str:
     """A time into a video as a person reads one: 12:34, or 1:02:03."""
     hours, rest = divmod(seconds, 3600)
@@ -314,6 +341,51 @@ def _clock(seconds: int) -> str:
 def _decode(blob: bytes) -> NDArray[np.float32]:
     """fp16 little-endian bytes back to a unit float32 vector."""
     return decode(blob)
+
+
+async def blocks(
+    session: AsyncSession,
+    kind: _Kind,
+    model_key: str,
+    *,
+    block: int = BLOCK,
+    channels: Sequence[int] | None = None,
+) -> AsyncGenerator[Sequence[Row[Any]]]:
+    """A kind's rows made by ``model_key``, a block at a time, by key.
+
+    Each block holds up to ``block`` rows after the key the last block
+    ended on — the first after ``kind.first`` — each its key's columns
+    and then its vector. A block shorter than that, or an empty one, ends
+    the kind: no count is read first, and what a reader holds is one
+    block at a time.
+
+    Where ``channels`` is given — for the posts alone — only the posts of
+    those channels are read.
+    """
+    statement = kind.rows
+    params: dict[str, Any] = {"model_key": model_key, "block": block}
+    if channels is not None:
+        if kind is not _POSTS:
+            raise ValueError("only the posts are read by their channels")
+        statement = _POSTS_OF.rows
+        params["channels"] = list(channels)
+    after = kind.first
+    while True:
+        rows = (
+            await session.execute(
+                text(statement),
+                {
+                    **params,
+                    **{f"after_{i}": value for i, value in enumerate(after)},
+                },
+            )
+        ).all()
+        if not rows:
+            return
+        yield rows
+        if len(rows) < block:
+            return  # the kind's last block
+        after = tuple(rows[-1][column] for column in range(len(after)))
 
 
 async def _scored(
@@ -337,30 +409,21 @@ async def _scored(
         return empty
     vectors: NDArray[np.float32] | None = None
     keys: list[tuple[int | str, ...]] = []
-    after = kind.first
-    while len(keys) < total:
-        rows = (
-            await session.execute(
-                text(kind.rows),
-                {
-                    "model_key": model_key,
-                    "block": BLOCK,
-                    **{f"after_{i}": value for i, value in enumerate(after)},
-                },
-            )
-        ).all()
-        if not rows:
-            break  # fewer rows than were counted: the rest can wait
-        for row in rows:
-            if vectors is None:
-                vectors = np.empty(
-                    (total, len(row.vec) // 2), dtype=np.float32
+    async with aclosing(blocks(session, kind, model_key)) as coming:
+        async for rows in coming:
+            for row in rows:
+                if vectors is None:
+                    vectors = np.empty(
+                        (total, len(row.vec) // 2), dtype=np.float32
+                    )
+                vectors[len(keys)] = np.frombuffer(row.vec, dtype="<f2")
+                keys.append(
+                    tuple(row[column] for column in range(len(kind.first)))
                 )
-            vectors[len(keys)] = np.frombuffer(row.vec, dtype="<f2")
-            keys.append(tuple(row[column] for column in range(len(after))))
+                if len(keys) == total:
+                    break
             if len(keys) == total:
                 break
-        after = keys[-1]
     if vectors is None:
         return empty
     vectors = vectors[: len(keys)]
@@ -424,16 +487,16 @@ def _narrowed(
     return _Scored(scored.scores[kept], list(compress(scored.keys, kept)))
 
 
-def _best(scored: _Scored, platform: str, top: int) -> list[_Candidate]:
+def _best(scored: _Scored, platform: str, top: int) -> list[Candidate]:
     """A kind's best ``top`` rows as candidates, best first."""
     order = np.argsort(scored.scores)[::-1][:top]
     return [
-        _Candidate(float(scored.scores[index]), platform, scored.keys[index])
+        Candidate(float(scored.scores[index]), platform, scored.keys[index])
         for index in order
     ]
 
 
-def _best_chunks(scored: _Scored, top: int) -> list[_Candidate]:
+def _best_chunks(scored: _Scored, top: int) -> list[Candidate]:
     """Each video's best chunk — a chunk at most a video — best first."""
     best: dict[int | str, tuple[float, int]] = {}
     for place, (video_id, _chunk_no) in enumerate(scored.keys):
@@ -442,21 +505,21 @@ def _best_chunks(scored: _Scored, top: int) -> list[_Candidate]:
             best[video_id] = (score, place)
     ranked = sorted(best.values(), reverse=True)[:top]
     return [
-        _Candidate(score, YOUTUBE, scored.keys[place])
+        Candidate(score, YOUTUBE, scored.keys[place])
         for score, place in ranked
     ]
 
 
 def _youtube(
-    titles: list[_Candidate],
-    summaries: list[_Candidate],
-    russian: list[_Candidate],
-    chunks: list[_Candidate],
-) -> list[_Candidate]:
+    titles: list[Candidate],
+    summaries: list[Candidate],
+    russian: list[Candidate],
+    chunks: list[Candidate],
+) -> list[Candidate]:
     """A video one candidate: by whichever of its title and description,
     its summary, the Russian text beside it and its best chunk ranks
     highest."""
-    by_video: dict[int | str, _Candidate] = {}
+    by_video: dict[int | str, Candidate] = {}
     for candidate in [*titles, *summaries, *russian, *chunks]:
         video = candidate.key[0]
         if video not in by_video or candidate.score > by_video[video].score:
@@ -470,6 +533,7 @@ _POST_LINES = text(
            c.username AS username,
            COALESCE(c.title, c.username, c.tg_id::text) AS channel,
            m.payload ->> 'date' AS date,
+           (m.payload ->> 'date')::timestamptz AS published_at,
            left(m.payload ->> 'message', 200) AS body
       FROM tg_raw_messages m
       LEFT JOIN tg_channels c ON c.tg_id = m.channel_id
@@ -485,6 +549,8 @@ _VIDEO_LINES = text(
            COALESCE(rc.payload #>> '{snippet,title}',
                     v.payload #>> '{snippet,channelId}') AS channel,
            v.payload #>> '{snippet,publishedAt}' AS date,
+           (v.payload #>> '{snippet,publishedAt}')::timestamptz
+               AS published_at,
            left(v.payload #>> '{snippet,title}', 200) AS body
       FROM yt_raw_videos v
       LEFT JOIN yt_raw_channels rc
@@ -494,8 +560,9 @@ _VIDEO_LINES = text(
 ).bindparams(bindparam("videos", expanding=True))
 
 # A chunk's time and text, read from its track: the start of its first
-# line, and its lines joined. Read for the rows that rank; copied into
-# the embedding tables never.
+# line, and its lines joined. Read for the chunks that rank, by video and
+# number — never a video's every chunk; copied into the embedding tables
+# never.
 _CHUNK_LINES = text(
     """
     SELECT c.video_id AS video_id, c.chunk_no AS chunk_no,
@@ -509,9 +576,9 @@ _CHUNK_LINES = text(
       JOIN yt_subtitle_embeddings e ON e.video_id = c.video_id
       JOIN yt_raw_subtitles s
         ON s.video_id = e.video_id AND s.lang = e.lang
-     WHERE c.video_id IN :videos
+     WHERE (c.video_id, c.chunk_no) IN :chunks
 """
-).bindparams(bindparam("videos", expanding=True))
+).bindparams(bindparam("chunks", expanding=True))
 
 
 def _keyed(
@@ -523,13 +590,20 @@ def _keyed(
     }
 
 
-async def _lines(
-    session: AsyncSession, candidates: Sequence[_Candidate]
+def _flat(body: str | None) -> str:
+    """A text on one line, its blanks as single spaces."""
+    return " ".join((body or "").split())
+
+
+async def lines(
+    session: AsyncSession, candidates: Sequence[Candidate]
 ) -> dict[tuple[Any, ...], Hit]:
     """What each candidate's line prints, read for the candidates alone.
 
     Keyed by the candidate's key; a candidate whose raw row is gone by
-    the time it is read is simply not among them.
+    the time it is read is simply not among them. A chunk is asked for by
+    its video and its number, so a reader asks once for the candidates of
+    every list it ranks — the console's one, the bot's eighteen.
     """
     posts = [
         candidate for candidate in candidates if candidate.platform == TELEGRAM
@@ -538,9 +612,7 @@ async def _lines(
         candidate for candidate in candidates if candidate.platform == YOUTUBE
     ]
     videos = {candidate.key[0] for candidate in found}
-    chunks = {
-        candidate.key[0] for candidate in found if len(candidate.key) == 2
-    }
+    chunks = {candidate.key for candidate in found if len(candidate.key) == 2}
     # The posts' query takes a channel list and a message list, so it
     # can answer more pairs than were asked: the pairs asked are kept.
     # Nothing is asked of a list that is empty.
@@ -573,7 +645,7 @@ async def _lines(
     chunk_rows = (
         _keyed(
             (
-                await session.execute(_CHUNK_LINES, {"videos": sorted(chunks)})
+                await session.execute(_CHUNK_LINES, {"chunks": sorted(chunks)})
             ).all(),
             2,
         )
@@ -585,39 +657,50 @@ async def _lines(
         if candidate.platform == TELEGRAM:
             row = post_rows.get(candidate.key)
             if row is not None:
+                body = _flat(row.body)
                 lines[candidate.key] = Hit(
                     platform=TELEGRAM,
                     channel=row.channel,
                     date=(row.date or "")[:10],
-                    body_head=_head(row.body),
+                    body_head=body[:TEXT_HEAD],
                     link=post_link(row.channel_id, row.msg_id, row.username),
                     score=candidate.score,
+                    excerpt=body[:EXCERPT],
+                    published_at=row.published_at,
                 )
             continue
         video = video_rows.get((candidate.key[0],))
         if video is None:
             continue
+        title = _flat(video.body)[:EXCERPT]
         if len(candidate.key) == 1:
             lines[candidate.key] = Hit(
                 platform=YOUTUBE,
                 channel=video.channel,
                 date=(video.date or "")[:10],
-                body_head=_head(video.body),
+                body_head=title[:TEXT_HEAD],
                 link=video_link(video.video_id),
                 score=candidate.score,
+                title=title,
+                excerpt=title,
+                published_at=video.published_at,
             )
             continue
         chunk = chunk_rows.get(candidate.key)
         if chunk is not None:
             seconds = int(chunk.start_ms) // 1000
+            body = _flat(chunk.body)
             lines[candidate.key] = Hit(
                 platform=YOUTUBE,
                 channel=video.channel,
                 date=(video.date or "")[:10],
-                body_head=_head(chunk.body),
+                body_head=body[:TEXT_HEAD],
                 link=video_link(video.video_id, seconds),
                 score=candidate.score,
                 at=_clock(seconds),
+                title=title,
+                excerpt=body[:EXCERPT],
+                published_at=video.published_at,
             )
     return lines
 
@@ -649,8 +732,8 @@ async def search(
     """
     vector = _decode(model.embed_query(query))
     async with database.session() as session:
-        telegram: list[_Candidate] = []
-        youtube: list[_Candidate] = []
+        telegram: list[Candidate] = []
+        youtube: list[Candidate] = []
         if source.telegram:
             scored = await _scored(session, _POSTS, vector, model_key)
             published = await _published_keys(
@@ -700,9 +783,9 @@ async def search(
             key=lambda candidate: candidate.score,
             reverse=True,
         )[:top]
-        lines = await _lines(session, candidates)
+        found = await lines(session, candidates)
     return [
-        lines[candidate.key]
+        found[candidate.key]
         for candidate in candidates
-        if candidate.key in lines
+        if candidate.key in found
     ]

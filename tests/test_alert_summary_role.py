@@ -57,17 +57,13 @@ VALUES ('{VIDEO}', 'en', '2026-11-22 12:00+00', 'fake-summarizer',
         '{SUMMARY}', 400, 60, '2026-12-06 10:27+00');
 """
 
-# Columns the list has never named: what the summary was made from, what
-# it cost and the vector made of. Not `summarized_at`, which was one of
-# them until `c7d38e697506` named it.
+# Columns the list has never named: what the summary cost and when it
+# was embedded. (`summarized_at` moved out in `c7d38e697506`; `lang`,
+# `track_read_at`, `summarizer_key`, `model_key`, `vec`, and `vec_ru`
+# moved out in `89088ecce922` for bot search and `🔎 Похожее`.)
 COLUMNS = (
-    "lang",
-    "track_read_at",
-    "summarizer_key",
     "input_tokens",
     "output_tokens",
-    "vec",
-    "model_key",
     "embedded_at",
 )
 

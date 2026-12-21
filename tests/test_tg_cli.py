@@ -2083,6 +2083,23 @@ def test_bot_refuses_without_a_token(
     assert "TELEGRAM_BOT_TOKEN" in result.output
 
 
+def test_bot_refuses_without_a_search_key(
+    loops: Loops, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named by its setting, before any loop starts: without the key the
+    bot could not count a stranger's searches, and would rather not
+    answer them than answer uncounted."""
+    from itgraph.config import settings as live_settings
+
+    monkeypatch.setattr(live_settings, "bot_search_hash_key", None)
+
+    result = runner.invoke(app, ["bot"])
+
+    assert result.exit_code == 1
+    assert "BOT_SEARCH_HASH_KEY" in result.output
+    assert loops.started == []
+
+
 # Spelled out, as every fake secret in the suite is.
 WEBHOOK_SECRET = "test-webhook-secret-for-the-cli"
 
@@ -2110,7 +2127,12 @@ class Loops:
         return None
 
     async def run_bot(
-        self, database: Any, sender: Any, *, stop: asyncio.Event
+        self,
+        database: Any,
+        sender: Any,
+        *,
+        stop: asyncio.Event,
+        stats: BotStats | None = None,
     ) -> BotStats:
         self._stop = stop
         self.started.append("run_bot")
@@ -2177,6 +2199,11 @@ def loops(
         SecretStr("42:fake-bot-token-for-the-test"),
     )
     monkeypatch.setattr(live_settings, "alert_chat_id", 100000001)
+    monkeypatch.setattr(
+        live_settings,
+        "bot_search_hash_key",
+        SecretStr("testsearchkeynotrealforthebot"),
+    )
     monkeypatch.setattr(live_settings, "telegram_alert_topic", 7100)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_en", 7101)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_ru", 7102)

@@ -258,6 +258,11 @@ async def seed(connection: Any) -> None:
         NOW,
     )
     await connection.execute(
+        "INSERT INTO bot_search_trials (account, used, first_used_at, last_used_at) "
+        "VALUES ('fakehash00000002', 3, $1, $1)",
+        NOW,
+    )
+    await connection.execute(
         "INSERT INTO yt_radar_deliveries (video_id, subscriber, passed_at) "
         "VALUES ($1, 'fakehash00000001', $2)",
         FAKE_VIDEO,
@@ -635,6 +640,10 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
         )
         assert (
             await connection.fetchval("SELECT count(*) FROM bot_subscribers")
+            == 0
+        )
+        assert (
+            await connection.fetchval("SELECT count(*) FROM bot_search_trials")
             == 0
         )
         # The list and both its entries are closed, and kept: the part

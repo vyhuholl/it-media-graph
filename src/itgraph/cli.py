@@ -1023,7 +1023,8 @@ def bot() -> None:
     """
     import signal
 
-    from itgraph.bot.app import run_bot, supervise
+    from itgraph.bot.app import BotStats, run_bot, supervise
+    from itgraph.bot.applications import Applications
     from itgraph.bot.destinations import (
         telegram_destination,
         youtube_destinations,
@@ -1035,6 +1036,7 @@ def bot() -> None:
         build_dispatcher,
         check_chats,
     )
+    from itgraph.bot.searching import Searcher
     from itgraph.bot.webhook import serve_bot
 
     # Inside the body, like every other import that reads the
@@ -1047,6 +1049,17 @@ def bot() -> None:
         typer.secho(
             "TELEGRAM_BOT_TOKEN and ALERT_CHAT_ID must both be set; see the "
             "bot section of src/itgraph/README.md.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
+    # The key of the hash a stranger's trial searches are counted under:
+    # said here, before anything connects to Telegram, as the token is.
+    if settings.bot_search_hash_key is None:
+        typer.secho(
+            "BOT_SEARCH_HASH_KEY must be set: it keys the hash the bot "
+            "counts a stranger's searches under; see the bot section of "
+            "src/itgraph/README.md.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -1070,8 +1083,20 @@ def bot() -> None:
     async def run() -> None:
         database = Database(url)
         telegram = build_bot(token)
+        sender = BotSender(telegram)
+        stats = BotStats()
+        searcher = Searcher(url, stats=stats)
+        applications = Applications(
+            database, sender, telegram_chat, stats=stats
+        )
         stop = asyncio.Event()
-        dispatcher = build_dispatcher(database, destinations)
+        dispatcher = build_dispatcher(
+            database,
+            destinations,
+            searcher=searcher,
+            applications=applications,
+            stats=stats,
+        )
         try:
             # Before anything is delivered, listened for or polled: a chat
             # the bot cannot reach is refused now, by the setting an
@@ -1089,24 +1114,24 @@ def bot() -> None:
                 with suppress(NotImplementedError):
                     loop.add_signal_handler(received, stop.set)
 
-            # Delivery, the listener and the handlers are separate
-            # concerns on one connection: one pushes alerts out, the
-            # listener answers the probes, and the handlers answer
-            # `/status`. None may stall another, so they run as siblings
-            # rather than in sequence. A webhook secret makes the listener
-            # the handlers' way in; without one they are fed by polling.
+            # Delivery, the listener, the applications worker and the
+            # handlers are separate concerns on one connection: none may
+            # stall another, so they run as siblings rather than in
+            # sequence. A webhook secret makes the listener the handlers'
+            # way in; without one they are fed by polling.
             secret = (
                 settings.telegram_webhook_secret.get_secret_value()
                 if settings.telegram_webhook_secret is not None
                 else None
             )
             delivery = asyncio.create_task(
-                run_bot(database, BotSender(telegram), stop=stop)
+                run_bot(database, sender, stop=stop, stats=stats)
             )
             listening = asyncio.create_task(
                 serve_bot(dispatcher, telegram, secret=secret, stop=stop)
             )
-            siblings = [delivery, listening]
+            app_worker = asyncio.create_task(applications.run(stop=stop))
+            siblings = [delivery, listening, app_worker]
             polling: asyncio.Task[None] | None = None
             if secret is None:
                 polling = asyncio.create_task(
@@ -1135,6 +1160,7 @@ def bot() -> None:
             # `Restart=always` gets something to act on — with the
             # traceback in the journal instead of silence.
             await listening
+            await app_worker
             if (
                 polling is not None
                 and polling.done()
@@ -1143,6 +1169,7 @@ def bot() -> None:
                 polling.result()
             stats = await delivery
         finally:
+            searcher.stop()
             await telegram.session.close()
             await database.dispose()
         typer.echo(stats.line())

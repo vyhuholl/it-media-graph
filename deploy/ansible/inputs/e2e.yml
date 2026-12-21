@@ -12,6 +12,7 @@ itgraph_tg_collection: false
 itgraph_tg_api_id: 30507090
 itgraph_tg_api_hash: fakeApiHashSetE
 itgraph_bot_token: "333:fakeBotTokenSetE"
+itgraph_bot_search_hash_key: fakeSearchHashKeySetE2E000000003
 # The one alert chat is a forum with its three topics, so its id is a
 # forum's: negative, which is how the Bot API stand-in tells one.
 itgraph_alert_chat_id: -100000003

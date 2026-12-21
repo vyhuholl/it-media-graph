@@ -123,6 +123,16 @@
     quiet: true
   no_log: false
 
+# blake2b accepts keys up to 64 bytes; 20 characters is the floor for a secret.
+- name: Assert the bot search hash key is 20 to 64 letters and digits
+  ansible.builtin.assert:
+    that: itgraph_bot_search_hash_key is match('^[A-Za-z0-9]{20,64}$')
+    fail_msg: >-
+      itgraph_bot_search_hash_key must be 20 to 64 letters and digits, and nothing else:
+      it keys the hash a stranger's trial searches are counted under.
+    quiet: true
+  no_log: true
+
 # The one chat and its three topics are inseparable: half of them would strand
 # one audience's messages with nowhere to go. A test environment gives its own
 # chat; every environment's bot has all four.

@@ -16,8 +16,10 @@ import logging
 from datetime import datetime
 
 from itgraph.bot.app import Blocked, BotStats, Edit, Sender
+from itgraph.bot.copy import BTN_SIMILAR
 from itgraph.bot.destinations import Destination, subscriber_destination
 from itgraph.bot.queues import YoutubeQueue
+from itgraph.bot.tg_review import Keyboard
 from itgraph.bot.top_comments import button
 from itgraph.config import settings
 from itgraph.db.models import Platform, YtAlert
@@ -53,6 +55,17 @@ def subscriber_key(chat_id: int) -> str:
     list to find a copy's chat, and nothing ever needs the other's id.
     """
     return hashlib.blake2b(str(chat_id).encode(), digest_size=16).hexdigest()
+
+
+def similar_button(video_id: str) -> Keyboard:
+    """The one-tap similar-search button carried on a radar alert."""
+    return (((BTN_SIMILAR, f"sm:{video_id}"),),)
+
+
+def _radar_keyboard(video_id: str, alert_id: int) -> Keyboard:
+    """``🔎 Похожее`` and ``👄 Топ комментариев`` on one row."""
+    comments_row = button(Platform.YOUTUBE, alert_id)[0]
+    return (((BTN_SIMILAR, f"sm:{video_id}"), *comments_row),)
 
 
 async def deliver_radar(
@@ -117,7 +130,11 @@ async def deliver_radar(
             stats.failed += 1
             continue
         try:
-            message_id = await sender.send(text, destination=destination)
+            message_id = await sender.send(
+                text,
+                destination=destination,
+                keyboard=similar_button(copy.video_id),
+            )
         except Blocked:
             async with database.session() as session:
                 closed = await stop_subscriber(
@@ -185,7 +202,7 @@ async def _put_radar_buttons(
             outcome = await sender.edit_keyboard(
                 destination,
                 copy.message_id,
-                button(Platform.YOUTUBE, copy.alert_id),
+                _radar_keyboard(copy.video_id, copy.alert_id),
             )
         except Exception:
             stats.failed += 1

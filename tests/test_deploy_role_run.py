@@ -159,6 +159,20 @@ def proxied_answers(
             {"itgraph_bot_subscribers": [700001, 700001]},
             "itgraph_bot_subscribers",
         ),
+        (
+            {"itgraph_bot_search_hash_key": ""},
+            "itgraph_bot_search_hash_key",
+        ),
+        (
+            {"itgraph_bot_search_hash_key": "short"},
+            "itgraph_bot_search_hash_key",
+        ),
+        (
+            {
+                "itgraph_bot_search_hash_key": "bad-search-key-with-dashes-12345"
+            },
+            "itgraph_bot_search_hash_key",
+        ),
         # A limit under one is a reader whose Job fails every night.
         (
             {"itgraph_yt_channel_links_limit": 0},

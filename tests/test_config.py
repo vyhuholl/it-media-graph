@@ -1216,6 +1216,83 @@ def test_a_token_telegram_would_refuse_is_refused(
     assert token not in said
 
 
+# Spelled out in words, as every fake secret in the suite is: twenty
+# letters — the shortest the form takes — and sixty-four letters and
+# digits, the longest.
+SEARCH_KEY = "testsearchkeynotreal"
+SEARCH_KEY_LONG = SEARCH_KEY * 3 + "fake"
+
+
+def test_the_search_key_is_optional_for_a_workload_without_the_bot(
+    env: pytest.MonkeyPatch,
+) -> None:
+    """The collector and the jobs never count a search: unset, it loads."""
+    assert build().bot_search_hash_key is None
+
+
+def test_an_empty_search_key_is_no_key(env: pytest.MonkeyPatch) -> None:
+    """The line `.env.example` leaves blank."""
+    env.setenv("BOT_SEARCH_HASH_KEY", "")
+    assert build().bot_search_hash_key is None
+
+
+def test_a_search_key_is_read_and_not_printed(env: pytest.MonkeyPatch) -> None:
+    env.setenv("BOT_SEARCH_HASH_KEY", SEARCH_KEY)
+    settings = build()
+    assert SEARCH_KEY not in repr(settings)
+    assert settings.bot_search_hash_key is not None
+    assert settings.bot_search_hash_key.get_secret_value() == SEARCH_KEY
+
+
+@pytest.mark.parametrize("key", [SEARCH_KEY, SEARCH_KEY_LONG])
+def test_the_shortest_and_the_longest_key_are_taken(
+    env: pytest.MonkeyPatch, key: str
+) -> None:
+    """Both ends of blake2b's bound, in characters."""
+    assert len(SEARCH_KEY) == 20 and len(SEARCH_KEY_LONG) == 64
+    env.setenv("BOT_SEARCH_HASH_KEY", key)
+    assert build().bot_search_hash_key is not None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        # Nineteen letters: under the bound.
+        ("testsearchkeynotrea"),
+        # Sixty-five: past what blake2b takes.
+        (SEARCH_KEY_LONG + "e"),
+        # A character outside the key's alphabet: a hyphen, a sign, a
+        # blank, and letters of another alphabet.
+        ("test-search-key-not-real"),
+        ("testsearchkeynotreal!"),
+        ("testsearchkeynotreal "),
+        ("ключпоисказаявкислшбт"),
+    ],
+)
+def test_a_key_outside_its_form_is_refused(
+    env: pytest.MonkeyPatch, key: str
+) -> None:
+    """At load, by the setting's name — and never by the key itself."""
+    env.setenv("BOT_SEARCH_HASH_KEY", key)
+    with pytest.raises(ValidationError) as caught:
+        build()
+    said = str(caught.value)
+    assert "bot_search_hash_key" in said
+    assert key not in said
+
+
+def test_a_stranger_gets_ten_lifetime_queries_by_default(
+    env: pytest.MonkeyPatch,
+) -> None:
+    assert build().bot_search_trial_queries == 10
+
+
+def test_a_trial_of_no_queries_is_refused(env: pytest.MonkeyPatch) -> None:
+    env.setenv("BOT_SEARCH_TRIAL_QUERIES", "0")
+    with pytest.raises(ValidationError, match="bot_search_trial_queries"):
+        build()
+
+
 def test_the_radar_s_defaults(env: pytest.MonkeyPatch) -> None:
     settings = build()
     assert (

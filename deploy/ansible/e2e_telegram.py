@@ -195,6 +195,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     },
                 },
             )
+        if method in ("editMessageText", "editMessageReplyMarkup"):
+            chat_id = int(fields.get("chat_id", "1"))
+            message_id = int(fields.get("message_id", "0"))
+            result = {
+                "message_id": message_id,
+                "date": int(time.time()),
+                "chat": {
+                    "id": chat_id,
+                    "type": "supergroup" if chat_id < 0 else "private",
+                },
+            }
+            if "text" in fields:
+                result["text"] = str(fields["text"])
+            return answer(self, {"ok": True, "result": result})
+        if method == "answerCallbackQuery":
+            return answer(self, {"ok": True, "result": True})
         if method == "getWebhookInfo":
             with lock:
                 result: dict[str, object] = {

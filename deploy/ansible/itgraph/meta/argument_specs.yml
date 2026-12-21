@@ -83,6 +83,13 @@ argument_specs:
         description: >-
           The private chats the radar writes to, as chat ids; the bot's alone, and the database
           keeps a hash of each. Empty, the default, is the radar off for the bot.
+      itgraph_bot_search_hash_key:
+        type: str
+        required: true
+        no_log: true
+        description: >-
+          Secret keying the blake2b hash of a stranger's chat id for trial-search counts and
+          early-access markers; 20 to 64 letters and digits, held by the bot alone.
       itgraph_postgres_password:
         type: str
         required: true

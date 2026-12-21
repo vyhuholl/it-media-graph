@@ -2144,18 +2144,120 @@ psql_in "$namespace" "
 buttoned() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageReplyMarkup"
 		and .fields.chat_id == "100000001"
-		and ((.fields.reply_markup | fromjson | .inline_keyboard[0][0].callback_data) | startswith("yt:")))] | length == 1' >/dev/null
+		and ((.fields.reply_markup | fromjson | .inline_keyboard[0][0].callback_data) == "sm:e2eRadarP01")
+		and ((.fields.reply_markup | fromjson | .inline_keyboard[0][1].callback_data) | startswith("yt:")))] | length == 1' >/dev/null
 }
 until_true 120 'the top-comments button was not put under the radar message' buttoned
 [ "$(read_rows 'SELECT count(*) FROM yt_radar_deliveries WHERE comments_button_at IS NOT NULL')" = 1 ] ||
 	fail 'the copy whose message got the button is not marked'
-ok "one direct message reaches the subscriber, opening with the heading, quoting the summary in Russian and with no thread, the covered twin reaches nobody, and the button goes under it once its reading is stored"
+ok "one direct message reaches the subscriber, opening with the heading, quoting the summary in Russian and with no thread, the covered twin reaches nobody, and both buttons go under it once its reading is stored"
+
+# --- public bot search, onboarding, early access, and similar search ----------------
+
+say 'an unlisted chat onboards, searches with the real model, switches a filter, asks for early access, subscriber gets similar items, and operator opens access'
+psql_in "$namespace" "
+	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
+	SELECT 9900000001, number, jsonb_build_object('_', 'Message', 'id', number, 'message', body,
+	   'date', to_char((now() - interval '2 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
+	FROM (VALUES (3, 'Quantum algorithms and qubits overview'),
+	             (4, 'Superconducting quantum processors guide'),
+	             (5, 'Quantum error correction fundamentals'),
+	             (6, 'Distributed systems consensus basics')) v(number, body)" >/dev/null
+probe "$namespace" e2e-embed-search '{"itgraph/database": "true"}' \
+	'["itgraph", "embed"]' '{"activeDeadlineSeconds": 280}' \
+	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
+	fail 'the search embedding job failed'
+
+telegram_control reset
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 21, date: $at,
+	chat: {id: 100000002, type: "private", first_name: "Applicant"},
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	text: "/start", entities: [{type: "bot_command", offset: 0, length: 6}]}}')"
+unlisted_started() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
+		and (.fields.text | contains("10 запросов")))] | length == 1' >/dev/null
+}
+until_true 90 'the unlisted chat was not onboarded' unlisted_started
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 22, date: $at,
+	chat: {id: 100000002, type: "private", first_name: "Applicant"},
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	text: "🔍 Поиск"}}')"
+search_prompted() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
+		and (.fields.text | contains("Осталось запросов: 10 из 10")))] | length == 1' >/dev/null
+}
+until_true 60 'search mode prompt did not arrive' search_prompted
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 23, date: $at,
+	chat: {id: 100000002, type: "private", first_name: "Applicant"},
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	text: "Quantum computing"}}')"
+search_edited() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
+		and (.fields.text | contains("fake_e2e_radar1/2")))] | length >= 1' >/dev/null
+}
+until_true 180 'the search placeholder was not edited with the expected hit' search_edited
+results_msg_id="$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
+	and (.fields.text | contains("fake_e2e_radar1/2")))][0].fields.message_id | tonumber')"
+[ "$(read_rows 'SELECT used FROM bot_search_trials')" = 1 ] || fail 'trial spend was not recorded as 1'
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" --argjson mid "$results_msg_id" '{callback_query: {
+	id: "e2e-filter-1", chat_instance: "1", data: "q:s:tg",
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	message: {message_id: $mid, date: $at, chat: {id: 100000002, type: "private"}, text: "results"}}}')"
+filter_edited() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
+		and (.fields.reply_markup | fromjson | .inline_keyboard[0][1].text == "✅ Telegram"))] | length >= 1' >/dev/null
+}
+until_true 60 'the filter press did not edit the results message' filter_edited
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
+	id: "e2e-ea-ask", chat_instance: "1", data: "ea:ask",
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	message: {message_id: 24, date: $at, chat: {id: 100000002, type: "private"}, text: "about"}}}')"
+ea_arrived() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+		and .fields.message_thread_id == "7303"
+		and (.fields.text | contains("100000002"))
+		and (.fields.text | contains("tg://user?id=100000002")))] | length == 1' >/dev/null
+}
+until_true 60 'the early-access application did not reach the Telegram topic' ea_arrived
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
+	id: "e2e-similar", chat_instance: "1", data: "sm:e2eRadarP01",
+	from: {id: 100000001, is_bot: false, first_name: "fake"},
+	message: {message_id: 1, date: $at, chat: {id: 100000001, type: "private"}, text: "radar"}}}')"
+similar_replied() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001"
+		and (.fields.text | contains("Похожее"))
+		and ((.fields.text | [scan("Открыть (?:пост|видео)")] | length) == 5))] | length >= 1' >/dev/null
+}
+until_true 180 'the similar-search press was not answered' similar_replied
+
+role main -e '{"itgraph_bot_subscribers": [100000001, 100000002]}' >"$work/ea-role.log" 2>&1 || {
+	tail -40 "$work/ea-role.log" >&2
+	fail 'the role with the applicant listed failed'
+}
+kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR=0 YOUTUBE_RADAR_QUIET_TO_HOUR=0 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back with the applicant listed'
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
+	id: "e2e-ea-open", chat_instance: "1", data: "ea:100000002",
+	from: {id: 555, is_bot: false, first_name: "Operator"},
+	message: {message_id: 30, date: $at, chat: {id: -100000003, type: "supergroup"}, message_thread_id: 7303, text: "app"}}}')"
+access_opened() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
+		and (.fields.text | contains("Доступ открыт")))] | length == 1' >/dev/null
+}
+until_true 60 'the applicant did not receive the access-opened message' access_opened
+ok 'onboarding, real-model search, filter edit, trial spend, early-access request, similar search, and access opening all succeeded'
 
 psql_in "$namespace" "
 	DELETE FROM tg_raw_messages WHERE channel_id IN (9900000001, 9900000002);
 	DELETE FROM tg_channels WHERE tg_id IN (9900000001, 9900000002);
 	DELETE FROM yt_raw_videos WHERE video_id LIKE 'e2eRadar%';
-	DELETE FROM bot_subscribers" >/dev/null
+	DELETE FROM bot_subscribers;
+	DELETE FROM bot_search_trials" >/dev/null
 kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR- YOUTUBE_RADAR_QUIET_TO_HOUR- >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null
 

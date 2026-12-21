@@ -160,7 +160,7 @@ The system SHALL send no alert directly during its destination's configured quie
 
 ### Requirement: The Bot Reaches Only The Operator
 
-The system SHALL send each alert to the destination configured for it: a topic of the one alert chat, Telegram's or one of YouTube's two; and a radar alert to the private chat of each subscriber the settings list. It MUST NOT send to any other chat or topic, and MUST NOT act on a message from a chat it is not configured for — the alert chat, and a listed subscriber's private chat.
+The system SHALL send each alert to the destination configured for it: a topic of the one alert chat, Telegram's or one of YouTube's two; and a radar alert to the private chat of each subscriber the settings list. It MUST NOT send to any other chat or topic. Beyond these, it MUST NOT act on a message from any chat but as `bot-subscriptions` says: a listed chat's, and a stranger's private chat for onboarding, search and a request for early access alone.
 
 #### Scenario: Alerts go to the configured recipient
 
@@ -169,7 +169,7 @@ The system SHALL send each alert to the destination configured for it: a topic o
 
 #### Scenario: A message from a stranger is ignored
 
-- **GIVEN** a message from a chat that is not the configured one and not listed
+- **GIVEN** a `/status` from a chat that is not the configured one and not listed
 - **WHEN** the bot receives it
 - **THEN** no command is executed
 - **AND** no information about the inventory is sent in reply
@@ -185,6 +185,12 @@ The system SHALL send each alert to the destination configured for it: a topic o
 - **GIVEN** a press on a button in a listed subscriber's private chat
 - **WHEN** the bot receives it
 - **THEN** it is answered, in that chat
+
+#### Scenario: A stranger's search is answered
+
+- **GIVEN** a stranger in search mode
+- **WHEN** they send a query
+- **THEN** the results are sent in reply, and nothing else about the inventory
 
 ### Requirement: The Bot Cannot Write Collection State
 
@@ -222,7 +228,7 @@ Enforced by database permissions rather than convention, the bot MUST NOT modify
 
 ### Requirement: The Bot Writes Only Delivery State And Offer Decisions
 
-The system SHALL confine the bot's database writes to delivery state — for alerts and radar alerts (including carrying message id, the moment the top-comments button was put under it and, for a YouTube alert, the moment its summary was written in), both platforms' weekly lists, second wind entries, rising offers, affiliation offers, and daily summary markers — to a subscriber's start and stop, and to recording a rising offer's decision and the decisions on an affiliation offer.
+The bot's database writes SHALL stay confined to delivery state (alerts, radar alerts, weekly lists, second wind entries, rising and affiliation offers, daily summary markers), subscriber start and stop, rising and affiliation offer decisions, and per-chat trial-search usage counts and one-time early-access markers keyed by a keyed hash of the chat id — never the id itself, an `@username` or a query's text.
 
 #### Scenario: The bot can record what it is for
 
@@ -257,6 +263,16 @@ The system SHALL confine the bot's database writes to delivery state — for ale
 #### Scenario: The bot cannot rewrite a verdict
 
 - **WHEN** the bot attempts to change a radar candidate's verdict, likeness or families, or to add a copy of a radar alert
+- **THEN** the database refuses it
+
+#### Scenario: The bot records trial search usage and early-access markers
+
+- **WHEN** a non-subscriber completes a non-empty search or requests early access
+- **THEN** the bot may update that hashed chat's trial-search count or early-access marker, storing no chat id, no `@username` and no query's text
+
+#### Scenario: The bot still cannot change inventory or scores
+
+- **WHEN** the bot attempts to insert a rising offer, alter channel status/kind/language, or edit embeddings
 - **THEN** the database refuses it
 
 ### Requirement: The Bot Holds No Telegram Session
@@ -469,16 +485,16 @@ At start, the bot SHALL ask Telegram about the alert chat, and SHALL refuse to s
 
 ### Requirement: Alerts Carry No Buttons
 
-An alert's message SHALL carry no button but one: «👄 Топ комментариев», put under an alert sent on its own once the top comments of its post or video are stored, as `alert-comment-followups` says. Feedback was asked of every alert from the first one, pressed once in three months, and is no longer collected. A digest SHALL carry no button.
+An operator topic alert's message SHALL carry no button except `👄 Топ комментариев` once top comments are stored, and digests SHALL carry no buttons. A radar alert sent to a subscriber MAY additionally carry `🔎 Похожее` as `youtube-radar` and `alert-comment-followups` say.
 
 #### Scenario: New alerts carry no buttons
 
-- **WHEN** an alert of either platform is delivered and the top comments of its post or video are not stored
+- **WHEN** an alert of either platform is delivered to a topic and the top comments of its post or video are not stored
 - **THEN** its message has no buttons, alone or in a summary
 
 #### Scenario: An alert carries the top comments button
 
-- **GIVEN** an alert sent on its own about a post whose top comments are stored
+- **GIVEN** an alert sent on its own to a topic about a post whose top comments are stored
 - **WHEN** its button is put
 - **THEN** its message carries that one button and no other
 
@@ -486,6 +502,12 @@ An alert's message SHALL carry no button but one: «👄 Топ коммента
 
 - **WHEN** a digest is delivered carrying an alert about a video whose top comments are stored
 - **THEN** the digest's message carries no button
+
+#### Scenario: A radar alert carries similar search
+
+- **GIVEN** a radar alert delivered to a subscriber's private chat
+- **WHEN** it is sent
+- **THEN** it carries `🔎 Похожее`, and gains `👄 Топ комментариев` beside it when top comments are stored
 
 ### Requirement: A Daily Summary Closes The Day
 

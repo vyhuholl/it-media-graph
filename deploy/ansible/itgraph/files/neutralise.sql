@@ -55,6 +55,8 @@ UPDATE bot_daily_summaries SET sent_at = now() WHERE sent_at IS NULL;
 -- and no subscriber remains. The copy's bot holds its own list.
 UPDATE yt_radar_deliveries SET delivered_at = now(), outcome = 'closed' WHERE delivered_at IS NULL;
 DELETE FROM bot_subscribers WHERE true;
+-- A copy's trial counts and early-access markers belong to nobody here.
+DELETE FROM bot_search_trials WHERE true;
 
 -- An id names a message of the chat it was sent to, and this copy's bot speaks
 -- to another chat: cleared, so no alert of the dump is answered here with the

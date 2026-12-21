@@ -1315,3 +1315,126 @@ async def test_a_press_with_the_cap_reached_sends_and_holds_nothing(
     finally:
         await database.dispose()
     assert tuple(row) == (True,)
+
+
+async def test_retry_after_becomes_toofast() -> None:
+    from aiogram.exceptions import TelegramRetryAfter
+
+    from itgraph.bot.app import TooFast
+
+    class RetrySession(OfflineSession):
+        async def make_request(
+            self,
+            bot: Bot,
+            method: TelegramMethod[Any],
+            timeout: int | None = None,
+        ) -> Any:
+            raise TelegramRetryAfter(
+                method, "Too Many Requests", retry_after=7
+            )
+
+    bot = bot_on(RetrySession())
+    try:
+        with pytest.raises(TooFast) as exc:
+            await BotSender(bot).send("hello", destination=TELEGRAM)
+        assert exc.value.retry_after == 7.0
+    finally:
+        await bot.session.close()
+
+
+async def test_open_access_button_listed_unlisted_quiet_blocked_and_stranger(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aiogram.exceptions import TelegramForbiddenError
+
+    from itgraph.bot.copy import (
+        ACCESS_BLOCKED,
+        ACCESS_NOT_LISTED,
+        ACCESS_OPENED,
+        ACCESS_QUIET_HOURS,
+    )
+    from itgraph.config import settings
+
+    applicant = 8880001
+    day = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)  # 15:00 MSK
+    night = datetime(2026, 12, 21, 1, 0, tzinfo=UTC)  # 04:00 MSK
+    monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 2)
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 7)
+    monkeypatch.setattr(settings, "youtube_radar_timezone", "Europe/Moscow")
+
+    database = Database(database_url)
+    try:
+        # Not listed yet: callback explains, nothing sent.
+        monkeypatch.setattr(settings, "bot_subscriber_ids", ())
+        dp = build_dispatcher(database, ALL, now=lambda: day)
+        s = OfflineSession()
+        b = bot_on(s)
+        try:
+            await dp.feed_update(b, press_from(CHAT, data=f"ea:{applicant}"))
+            assert answered(s) == [ACCESS_NOT_LISTED]
+            assert calls(s, "SendMessage") == []
+            # Stranger press is UNHANDLED.
+            outcome = await dp.feed_update(
+                b, press_from(STRANGER, data=f"ea:{applicant}")
+            )
+            assert outcome is UNHANDLED
+        finally:
+            await b.session.close()
+
+        # Quiet hours: nothing sent, callback says so.
+        monkeypatch.setattr(settings, "bot_subscriber_ids", (applicant,))
+        dp_night = build_dispatcher(database, ALL, now=lambda: night)
+        s_night = OfflineSession()
+        b_night = bot_on(s_night)
+        try:
+            await dp_night.feed_update(
+                b_night, press_from(CHAT, data=f"ea:{applicant}")
+            )
+            assert answered(s_night) == [ACCESS_QUIET_HOURS]
+            assert calls(s_night, "SendMessage") == []
+        finally:
+            await b_night.session.close()
+
+        # Telegram refuses (blocked): callback says so.
+        class BlockSendSession(OfflineSession):
+            async def make_request(
+                self,
+                bot: Bot,
+                method: TelegramMethod[Any],
+                timeout: int | None = None,
+            ) -> Any:
+                if type(method).__name__ == "SendMessage":
+                    raise TelegramForbiddenError(
+                        method, "Forbidden: bot was blocked"
+                    )
+                return await super().make_request(bot, method, timeout=timeout)
+
+        s_block = BlockSendSession()
+        b_block = bot_on(s_block)
+        try:
+            await dp.feed_update(
+                b_block, press_from(CHAT, data=f"ea:{applicant}")
+            )
+            assert answered(s_block) == [ACCESS_BLOCKED]
+        finally:
+            await b_block.session.close()
+
+        # Listed and daytime: sends message once and strips the button.
+        s_ok = OfflineSession()
+        b_ok = bot_on(s_ok)
+        try:
+            await dp.feed_update(
+                b_ok, press_from(CHAT, data=f"ea:{applicant}")
+            )
+            sent = calls(s_ok, "SendMessage")
+            assert len(sent) == 1
+            assert sent[0].chat_id == applicant
+            assert sent[0].text == ACCESS_OPENED
+            edits = calls(s_ok, "EditMessageReplyMarkup")
+            assert len(edits) == 1
+            assert edits[0].reply_markup is None
+            assert answered(s_ok) == [None]
+        finally:
+            await b_ok.session.close()
+    finally:
+        await database.dispose()

@@ -27,9 +27,27 @@ class Database:
     NUL character in it would fail as a whole on its way to PostgreSQL.
     """
 
-    def __init__(self, url: str | None = None, *, echo: bool = False) -> None:
+    def __init__(
+        self,
+        url: str | None = None,
+        *,
+        echo: bool = False,
+        statement_timeout_ms: int | None = None,
+    ) -> None:
+        connect_args = (
+            {
+                "server_settings": {
+                    "statement_timeout": str(statement_timeout_ms)
+                }
+            }
+            if statement_timeout_ms is not None
+            else {}
+        )
         self._engine: AsyncEngine = create_async_engine(
-            url or str(settings.database_url), echo=echo, json_serializer=dump
+            url or str(settings.database_url),
+            echo=echo,
+            json_serializer=dump,
+            connect_args=connect_args,
         )
         self._session_factory = async_sessionmaker(
             self._engine, expire_on_commit=False

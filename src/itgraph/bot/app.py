@@ -188,10 +188,12 @@ from itgraph.db.yt_weekly import (
 from itgraph.scoring.weeks import WEEK
 
 __all__ = [
+    "Blocked",
     "BotStats",
     "Edit",
     "Sender",
     "TelegramLists",
+    "TooFast",
     "WeeklySource",
     "YoutubeLists",
     "configured_queues",
@@ -218,6 +220,20 @@ class Blocked(Exception):
     refusal without knowing aiogram: a block stops the subscription, and
     anything else is an attempt.
     """
+
+
+class TooFast(Exception):
+    """Telegram asked the sender to wait before trying that chat again.
+
+    Raised from aiogram's ``RetryAfter`` inside ``BotSender`` so the
+    applications worker can wait ``retry_after`` seconds without importing
+    aiogram, while the delivery loop treats it as the failed attempt it
+    always was.
+    """
+
+    def __init__(self, retry_after: float, message: str = "") -> None:
+        self.retry_after = float(retry_after)
+        super().__init__(message or f"retry after {self.retry_after}s")
 
 
 class Edit(enum.StrEnum):
@@ -310,6 +326,14 @@ class BotStats:
     # Alerts whose top-comments button could not be put, or whose summary
     # could not be written in: the chat no longer holds their message.
     given_up: int = 0
+    # Public search and early-access application counters (`bot-search`).
+    searched: int = 0
+    spent: int = 0
+    refused: int = 0
+    failed_searches: int = 0
+    similar: int = 0
+    applications: int = 0
+    applications_dropped: int = 0
     # When each destination's digest last went out, by its key. In memory:
     # a bot that restarts sends its next digest at the next hour, not at
     # once, so restarting is not a way to make it repeat itself.
@@ -339,6 +363,20 @@ class BotStats:
             line += f", {self.stopped} subscription(s) stopped"
         if self.given_up:
             line += f", {self.given_up} given up"
+        if self.searched:
+            line += f", {self.searched} searched"
+        if self.spent:
+            line += f", {self.spent} spent"
+        if self.refused:
+            line += f", {self.refused} refused"
+        if self.failed_searches:
+            line += f", {self.failed_searches} failed_searches"
+        if self.similar:
+            line += f", {self.similar} similar"
+        if self.applications:
+            line += f", {self.applications} applications"
+        if self.applications_dropped:
+            line += f", {self.applications_dropped} applications_dropped"
         if self.failed:
             line += f", {self.failed} failed"
         return line
@@ -2176,12 +2214,13 @@ async def run_bot(
     sender: Sender,
     *,
     stop: asyncio.Event | None = None,
+    stats: BotStats | None = None,
 ) -> BotStats:
     """Deliver alerts until stopped.
 
     The poll interval is the only thing keeping this correct.
     """
-    stats = BotStats()
+    stats = stats if stats is not None else BotStats()
     stop = stop or asyncio.Event()
 
     while not stop.is_set():

@@ -8,12 +8,18 @@ token, the configured chats and a few callbacks.
 Three guarantees are enforced at this boundary rather than deeper,
 because this is where an outsider can first be seen:
 
-* **Only configured places.** Alerts go to the destinations the settings
-  name — topics of the one chat — and to no other.
-* **Nobody else is answered.** A message from a chat that is not
-  configured is dropped before a handler runs. The bot's username is
-  discoverable, so strangers will find it, and the inventory is the
-  operator's own subscriptions.
+* **Only configured places for alerts and operator actions.** Alerts go
+  to the destinations the settings name — topics of the one chat — and
+  to no other. Operator commands, review/family callbacks, and
+  early-access approvals live on the ``configured`` router, filtered to
+  the alert chat and listed subscribers before any handler runs.
+* **Strangers get onboarding and search alone.** A second router,
+  ``public``, is filtered to private chats (groups — the alert chat
+  included — never enter it) and answers only ``/start``, ``🔍 Поиск``,
+  ``↩️ Отмена``, ``ℹ️ О боте``, search queries and their filter/page
+  callbacks, and ``🙋 Хочу ранний доступ``. Unknown slash commands fall
+  through unanswered, and a stranger's press on any operator, review,
+  radar, or access-approval button never leaves ``configured``.
 * **A chat the bot cannot reach stops it at start,** not at the first
   alert, hours or days later.
 
@@ -36,19 +42,21 @@ message it is on; it writes nothing, and the button stays.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
-from aiogram import Bot, Dispatcher, F
+import numpy as np
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramRetryAfter,
 )
 from aiogram.filters import Command
 from aiogram.types import (
@@ -59,12 +67,37 @@ from aiogram.types import (
     Message,
     ReplyParameters,
 )
+from numpy.typing import NDArray
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.bot import family
-from itgraph.bot.app import Blocked, Edit, Sender, send_family_review
-from itgraph.bot.destinations import Destination, Platform
+from itgraph.bot.app import (
+    Blocked,
+    BotStats,
+    Edit,
+    Sender,
+    TooFast,
+    send_family_review,
+)
+from itgraph.bot.applications import OPEN_ACCESS_BUTTON, Applications
+from itgraph.bot.copy import (
+    ACCESS_BLOCKED,
+    ACCESS_NOT_LISTED,
+    ACCESS_OPENED,
+    ACCESS_QUIET_HOURS,
+    SEARCH_BUSY,
+    SEARCH_ERROR,
+    SIMILAR_EMPTY,
+)
+from itgraph.bot.destinations import (
+    Destination,
+    Platform,
+    subscriber_destination,
+)
+from itgraph.bot.public import build_public_router
 from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
+from itgraph.bot.search_render import render_similar_page
+from itgraph.bot.searching import Busy
 from itgraph.bot.status import telegram_status, youtube_status
 from itgraph.bot.tg_review import (
     Decision,
@@ -127,6 +160,12 @@ from itgraph.db.yt_offers import (
 from itgraph.db.yt_offers import (
     record_decision as yt_record_decision,
 )
+from itgraph.db.yt_radar import video_vectors
+from itgraph.embed.model import MODEL_KEY
+from itgraph.embed.radar import blend, decode
+from itgraph.embed.rank import Lists, Period
+from itgraph.embed.search import Lang
+from itgraph.yt.radar import SUMMARY_WEIGHT
 
 __all__ = [
     "BotSender",
@@ -155,6 +194,26 @@ TG_FAMILY_REVIEW_BUTTON = r"^tr:"
 YT_FAMILY_REVIEW_BUTTON = r"^yr:"
 CROSS_FAMILY_BUTTON = r"^cf:"
 CROSS_FAMILY_REVIEW_BUTTON = r"^c[ty]:"
+# What a radar alert's `🔎 Похожее` button sends.
+SIMILAR_BUTTON = r"^sm:.+$"
+
+
+class SearchRunner(Protocol):
+    """What the dispatcher needs from `bot.searching.Searcher`."""
+
+    async def search(
+        self, query: str, *, top: int = 20, now: datetime | None = None
+    ) -> Lists: ...
+
+    async def similar(
+        self,
+        vector: NDArray[np.float32],
+        *,
+        without: str,
+        top: int = 5,
+        now: datetime | None = None,
+    ) -> Lists: ...
+
 
 # What a press is answered with when it decides nothing.
 DECIDED = "уже размечено"
@@ -245,6 +304,8 @@ class BotSender(Sender):
             # The chat's owner blocked the bot, or the chat is gone: the
             # one refusal that stops a subscription rather than retrying.
             raise Blocked(str(exc)) from exc
+        except TelegramRetryAfter as exc:
+            raise TooFast(exc.retry_after, str(exc)) from exc
         return message.message_id
 
     async def edit_keyboard(
@@ -261,6 +322,8 @@ class BotSender(Sender):
                 message_id=message_id,
                 reply_markup=markup(keyboard),
             )
+        except TelegramRetryAfter as exc:
+            raise TooFast(exc.retry_after, str(exc)) from exc
         except TelegramBadRequest as exc:
             return outcome_of(exc)
         return Edit.PUT
@@ -282,6 +345,8 @@ class BotSender(Sender):
                 message_id=message_id,
                 parse_mode="HTML",
             )
+        except TelegramRetryAfter as exc:
+            raise TooFast(exc.retry_after, str(exc)) from exc
         except TelegramBadRequest as exc:
             return outcome_of(exc)
         return Edit.PUT
@@ -300,6 +365,8 @@ class BotSender(Sender):
                 parse_mode="HTML",
                 reply_markup=None,
             )
+        except TelegramRetryAfter as exc:
+            raise TooFast(exc.retry_after, str(exc)) from exc
         except TelegramBadRequest as exc:
             return outcome_of(exc)
         return Edit.PUT
@@ -350,10 +417,17 @@ async def check_chats(bot: Bot, destinations: Sequence[Destination]) -> None:
 
 
 def build_dispatcher(
-    database: Database, destinations: Sequence[Destination]
+    database: Database,
+    destinations: Sequence[Destination],
+    *,
+    searcher: SearchRunner | None = None,
+    applications: Applications | None = None,
+    stats: BotStats | None = None,
+    now: Callable[[], datetime] | None = None,
 ) -> Dispatcher:
-    """The handlers, filtered to the configured chats before any runs."""
+    """Two routers: ``configured`` first, then ``public`` for private chats."""
     dispatcher = Dispatcher()
+    clock = now or (lambda: datetime.now(UTC))
     telegram = next(
         (d for d in destinations if d.platform is Platform.TELEGRAM), None
     )
@@ -363,45 +437,13 @@ def build_dispatcher(
         if d.platform is Platform.YOUTUBE and d.route is not None
     }
 
-    # Applied as a filter rather than checked inside each handler: a
-    # handler added later inherits it instead of having to remember. Any
-    # topic of a configured chat counts, General included; a listed
-    # subscriber's private chat counts too, for its presses and its start.
-    allowed = {d.chat_id for d in destinations} | set(
-        settings.bot_subscriber_ids
-    )
-    dispatcher.message.filter(F.chat.id.in_(allowed))
-    dispatcher.callback_query.filter(F.message.chat.id.in_(allowed))
+    alert_chats = {d.chat_id for d in destinations}
+    allowed = alert_chats | set(settings.bot_subscriber_ids)
+    configured = Router(name="configured")
+    configured.message.filter(F.chat.id.in_(allowed))
+    configured.callback_query.filter(F.message.chat.id.in_(allowed))
 
-    @dispatcher.message(Command("start"))
-    async def start(message: Message) -> None:
-        """A listed private chat's start: subscribe it, and say so.
-
-        Nothing in the alert chat and nothing from a stranger: the chat
-        must be listed and private, and a group's id in the list would be a
-        mistake the check refuses at deploy. A second start is answered the
-        same and changes nothing but the moment, clearing a stop a block
-        left.
-        """
-        from itgraph.bot.radar import subscriber_key
-        from itgraph.db.yt_radar import start_subscriber
-
-        if (
-            message.chat.type != "private"
-            or message.chat.id not in settings.bot_subscriber_ids
-        ):
-            return
-        async with database.session() as session:
-            await start_subscriber(
-                session,
-                subscriber=subscriber_key(message.chat.id),
-                at=datetime.now(UTC),
-            )
-        await message.answer(
-            "Готово. Здесь будут появляться горячие темы, ещё не освещённые в RU IT-Telegram."
-        )
-
-    @dispatcher.message(Command("status"))
+    @configured.message(Command("status"))
     async def status(message: Message) -> None:
         """What the alerting of both platforms is doing, in one answer.
 
@@ -441,7 +483,7 @@ def build_dispatcher(
                 )
         await message.answer("\n\n".join(parts))
 
-    @dispatcher.callback_query(F.data.regexp(REVIEW_BUTTON))
+    @configured.callback_query(F.data.regexp(REVIEW_BUTTON))
     async def review(query: CallbackQuery) -> None:
         """A press on a Telegram rising offer's card.
 
@@ -502,7 +544,7 @@ def build_dispatcher(
                 reply_markup=markup(_step(press)),
             )
 
-    @dispatcher.callback_query(F.data.regexp(YT_REVIEW_BUTTON))
+    @configured.callback_query(F.data.regexp(YT_REVIEW_BUTTON))
     async def yt_review(query: CallbackQuery) -> None:
         """A press on a YouTube rising offer's card.
 
@@ -569,42 +611,42 @@ def build_dispatcher(
                 reply_markup=markup(_yt_step(press, state.known_language)),
             )
 
-    @dispatcher.callback_query(F.data.regexp(TG_FAMILY_BUTTON))
+    @configured.callback_query(F.data.regexp(TG_FAMILY_BUTTON))
     async def tg_family(query: CallbackQuery) -> None:
         """A press on a Telegram pair's card."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.TELEGRAM
         )
 
-    @dispatcher.callback_query(F.data.regexp(YT_FAMILY_BUTTON))
+    @configured.callback_query(F.data.regexp(YT_FAMILY_BUTTON))
     async def yt_family(query: CallbackQuery) -> None:
         """A press on a YouTube pair's card."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.YOUTUBE
         )
 
-    @dispatcher.callback_query(F.data.regexp(CROSS_FAMILY_BUTTON))
+    @configured.callback_query(F.data.regexp(CROSS_FAMILY_BUTTON))
     async def cross_family(query: CallbackQuery) -> None:
         """A press on the card of a pair across the platforms."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.CROSS
         )
 
-    @dispatcher.callback_query(F.data.regexp(TG_FAMILY_REVIEW_BUTTON))
+    @configured.callback_query(F.data.regexp(TG_FAMILY_REVIEW_BUTTON))
     async def tg_family_review(query: CallbackQuery) -> None:
         """A press on a Telegram candidate's card."""
         await _review_family(
             query, database, offers=family.Offers.TELEGRAM, youtube=False
         )
 
-    @dispatcher.callback_query(F.data.regexp(YT_FAMILY_REVIEW_BUTTON))
+    @configured.callback_query(F.data.regexp(YT_FAMILY_REVIEW_BUTTON))
     async def yt_family_review(query: CallbackQuery) -> None:
         """A press on a YouTube candidate's card."""
         await _review_family(
             query, database, offers=family.Offers.YOUTUBE, youtube=True
         )
 
-    @dispatcher.callback_query(F.data.regexp(CROSS_FAMILY_REVIEW_BUTTON))
+    @configured.callback_query(F.data.regexp(CROSS_FAMILY_REVIEW_BUTTON))
     async def cross_family_review(query: CallbackQuery) -> None:
         """A press on a candidate's card under a pair across the platforms:
         of whichever platform's channel the card is for, as its prefix
@@ -616,7 +658,7 @@ def build_dispatcher(
             youtube=(query.data or "").startswith(family.CROSS_YT_REVIEW),
         )
 
-    @dispatcher.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
+    @configured.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
     async def top_comments(query: CallbackQuery) -> None:
         """A press on an alert's top-comments button.
 
@@ -680,6 +722,113 @@ def build_dispatcher(
             return
         await query.answer()
 
+    @configured.callback_query(F.data.regexp(OPEN_ACCESS_BUTTON))
+    async def open_access(query: CallbackQuery) -> None:
+        """Operator presses ``✉️ Доступ открыт`` under an application."""
+        message = query.message
+        bot = query.bot
+        if bot is None or not isinstance(message, Message):
+            await query.answer()
+            return
+        if message.chat.id not in alert_chats:
+            await query.answer()
+            return
+        applicant_id = int((query.data or "").removeprefix("ea:"))
+        if applicant_id not in settings.bot_subscriber_ids:
+            await query.answer(ACCESS_NOT_LISTED, show_alert=True)
+            return
+        if subscriber_destination(
+            settings, key="access", chat_id=applicant_id
+        ).is_quiet(clock()):
+            await query.answer(ACCESS_QUIET_HOURS, show_alert=True)
+            return
+        try:
+            await bot.send_message(applicant_id, ACCESS_OPENED)
+        except TelegramForbiddenError:
+            await query.answer(ACCESS_BLOCKED, show_alert=True)
+            return
+        with suppress(TelegramBadRequest):
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat.id,
+                message_id=message.message_id,
+                reply_markup=None,
+            )
+        await query.answer()
+
+    @configured.callback_query(F.data.regexp(SIMILAR_BUTTON))
+    async def similar(query: CallbackQuery) -> None:
+        """A subscriber presses ``🔎 Похожее`` under a radar alert."""
+        message = query.message
+        if not isinstance(message, Message):
+            await query.answer(UNREACHABLE)
+            return
+        video_id = (query.data or "").removeprefix("sm:")
+        if searcher is None:
+            if stats is not None:
+                stats.failed_searches += 1
+            await message.reply(SEARCH_ERROR, parse_mode="HTML")
+            await query.answer()
+            return
+        async with database.session() as session:
+            found = (
+                await video_vectors(
+                    session, video_ids=[video_id], model_key=MODEL_KEY
+                )
+            ).get(video_id)
+        if found is None or (found.title is None and found.summary is None):
+            await message.reply(SIMILAR_EMPTY)
+            await query.answer()
+            return
+        if found.summary is not None and found.title is not None:
+            vector = blend(
+                decode(found.summary), decode(found.title), SUMMARY_WEIGHT
+            )
+        elif found.title is not None:
+            vector = decode(found.title)
+        else:
+            assert found.summary is not None
+            vector = decode(found.summary)
+        moment = clock()
+        try:
+            lists = await searcher.similar(
+                vector, without=video_id, top=5, now=moment
+            )
+        except Busy:
+            await message.reply(SEARCH_BUSY, parse_mode="HTML")
+            await query.answer()
+            return
+        except Exception as exc:
+            if stats is not None:
+                stats.failed_searches += 1
+            logger.warning(
+                "similar search failed for video %s: %s",
+                video_id,
+                type(exc).__name__,
+                exc_info=True,
+            )
+            await message.reply(SEARCH_ERROR, parse_mode="HTML")
+            await query.answer()
+            return
+        if stats is not None:
+            stats.similar += 1
+        hits = lists.merged(Period.ALL, Lang.ALL)[:5]
+        await message.reply(
+            render_similar_page(hits, now=moment),
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+        await query.answer()
+
+    dispatcher.include_router(configured)
+    dispatcher.include_router(
+        build_public_router(
+            database,
+            searcher=searcher,
+            applications=applications,
+            stats=stats,
+            now=clock,
+        )
+    )
     return dispatcher
 
 

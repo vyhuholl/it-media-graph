@@ -431,6 +431,7 @@ SECRET_KEYS = {
     "TELEGRAM_API_HASH",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_WEBHOOK_SECRET",
+    "BOT_SEARCH_HASH_KEY",
     "PROXY_PASSWORD",
     "B2_APPLICATION_KEY",
     "YOUTUBE_API_KEY",
@@ -441,7 +442,11 @@ SECRET_KEYS = {
 @pytest.mark.parametrize(
     ("kind", "name", "has"),
     [
-        ("Deployment", "itgraph-bot", {"TELEGRAM_BOT_TOKEN"}),
+        (
+            "Deployment",
+            "itgraph-bot",
+            {"TELEGRAM_BOT_TOKEN", "BOT_SEARCH_HASH_KEY"},
+        ),
         ("Deployment", "itgraph-metrics", set()),
         ("CronJob", "itgraph-detect", set()),
         ("CronJob", "itgraph-tg-baselines", set()),
@@ -497,6 +502,20 @@ def test_the_bot_and_the_exporter_get_their_own_roles_url(
         url = named(objects, "Secret", name)["stringData"]["DATABASE_URL"]
         assert url.startswith(f"postgresql+asyncpg://{role}:"), name
         assert "@itgraph-postgres:5432/" in url, name
+
+
+def test_the_bot_pod_threads_and_resources_are_sized_for_search(
+    rendered: dict[str, dict[str, Objects]],
+) -> None:
+    bot = named(everything(rendered["a"]), "Deployment", "itgraph-bot")
+    container = bot["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert env["OPENBLAS_NUM_THREADS"] == "1"
+    assert env["OMP_NUM_THREADS"] == "1"
+    assert container["resources"] == {
+        "requests": {"cpu": "100m", "memory": "1Gi"},
+        "limits": {"cpu": 2, "memory": "1.5Gi"},
+    }
 
 
 def test_the_environment_points_where_it_must(
