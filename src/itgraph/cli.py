@@ -5672,14 +5672,17 @@ def embed(
     searchable track — the English one where one is stored, otherwise
     the Russian one — and chunked again when that track is replaced by
     a better one, when the English one arrives or when the model
-    changes. A video's summary is embedded as one text, and again when
-    the summary is replaced or the model changes. Makes no network
+    changes. A video's summary is embedded whole — its text, and the
+    Russian text beside it where one is stored — and again when the
+    summary is replaced or the model changes. Makes no network
     request of any kind and takes no session
     lease. Runs nightly on the host.
 
     With --fetch and a YouTube link or video id, only that stored
     video's missing or stale vectors are written: its title and
-    description, its stored summary, and the chunks of its stored track.
+    description, its stored summary whole — its text, and the Russian
+    text beside it where one is stored — and the chunks of its stored
+    track.
     No other row of the corpus is read, and a video that is not stored is
     refused before anything is embedded.
     """
@@ -5807,11 +5810,12 @@ def search(
 
     The query is embedded with the model the image carries, the texts of
     the sources asked for are ranked together by cosine — Telegram posts;
-    YouTube videos by their title and description, by their summary or
-    by a chunk of their subtitles — and the best matches print with
-    their channel, date and a link: a Russian query finds English texts
-    and the other way round. A video is listed once, by the best of its
-    three vectors; found by a chunk of its subtitles, its line carries
+    YouTube videos by their title and description, by its summary,
+    by the Russian text beside it or by a chunk of its subtitles —
+    and the best matches print with their channel, date and a link: a
+    Russian query finds English texts and the other way round. A video
+    is listed once, by the best of its four vectors; found by a chunk
+    of its subtitles, its line carries
     the chunk's time in the video and its link opens the video there. Says so and exits cleanly
     when nothing has been embedded yet. Reaches nothing beyond the
     database; run it through the console.

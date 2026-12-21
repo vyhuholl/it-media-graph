@@ -14,12 +14,13 @@ The instruction's wording lives here, and is what the pilot calibrates.
 
 An English track is asked for two texts in one answer: the summary in
 English, a line holding a divider alone, and the same in Russian —
-written for readers who write in Russian, and shown to them alone. The
-answer is parted at its divider lines; with no divider, at the blank line
-that parts an English text from a Russian one. What cannot be parted is
-the English summary's, as every answer was, and a Russian text that
-cannot be stored is left out and never refuses the video. A Russian
-track is asked for its summary alone.
+written for readers who write in Russian, who are shown it, and
+embedded beside the summary for the search. The answer is parted at
+its divider lines; with no divider, at the blank line that parts an
+English text from a Russian one. What cannot be parted is the English
+summary's, as every answer was, and a Russian text that cannot be
+stored is left out and never refuses the video. A Russian track is
+asked for its summary alone.
 
 What an answer is, is read from its status and its body. A 429 is how a
 provider says a cap is reached: it ends the run, which waits — unless

@@ -337,7 +337,7 @@ def test_search_prints_a_video_found_by_its_summary_with_its_title(
     assert "&t=" not in result.output
 
 
-def test_the_help_says_a_video_is_found_by_its_title_its_summary_or_its_chunks() -> (
+def test_the_help_says_a_video_is_found_by_its_title_its_summary_its_russian_text_or_its_chunks() -> (
     None
 ):
     search_help = runner.invoke(app, ["search", "--help"])
@@ -346,15 +346,18 @@ def test_the_help_says_a_video_is_found_by_its_title_its_summary_or_its_chunks()
     # The terminal wraps the help: read it as one line.
     said = " ".join(search_help.output.split())
     assert search_help.exit_code == 0
-    assert "by their summary" in said
-    assert "the best of its three vectors" in said
+    assert "by their title and description" in said
+    assert "by its summary" in said
+    assert "by the Russian text beside it" in said
+    assert "a chunk of its subtitles" in said
+    assert "the best of its four vectors" in said
     assert "-d" in said
     assert "--days" in said
     assert "--start" in said
     assert "--end" in said
     assert "--now" not in said
     assert embed_help.exit_code == 0
-    assert "A video's summary is embedded as one text" in " ".join(
+    assert "A video's summary is embedded whole" in " ".join(
         embed_help.output.split()
     )
 
@@ -454,7 +457,8 @@ def _seed_video_all_vectors(
     outside_published: str,
 ) -> None:
     """Seed one video inside the range (leaning) and one outside it whose
-    title and description, summary, and chunk are each aligned with the query.
+    title and description, summary, the Russian text beside it, and chunk
+    are each aligned with the query.
     """
 
     async def run() -> None:
@@ -528,10 +532,12 @@ def _seed_video_all_vectors(
                             track_read_at=NOW,
                             summarizer_key="fake-summarizer",
                             text="An invented summary outside the days.",
+                            text_ru="Выдуманная аннотация вне дней.",
                             input_tokens=1,
                             output_tokens=1,
                             summarized_at=NOW,
                             vec=vector(1.0),
+                            vec_ru=vector(1.0),
                             model_key="multilingual-e5-small-o4",
                         ),
                     ]

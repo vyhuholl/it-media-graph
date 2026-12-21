@@ -17,7 +17,10 @@ And the ones for a video's summary: one written since the last run is
 embedded whole; one replaced is embedded again, with no vector of the
 old one left; one of another model is embedded again; and a summary
 replaced between the selection and the write is left for the next run,
-rather than given a vector of the text it replaced.
+rather than given a vector of the text it replaced. And for the Russian
+text beside a summary: one due for that text's vector alone is embedded
+whole; one with both vectors is left alone; both of another model are
+made again; and one made again loses both and gets new ones.
 """
 
 from collections.abc import Sequence
@@ -27,6 +30,7 @@ import pytest
 from embedfakes import FakeEmbeddingModel, FlakyModel, vector
 
 from itgraph.db.embed import (
+    _embed_summaries,
     _write_summaries,
     due_summaries,
     embed_recent_posts,
@@ -51,6 +55,7 @@ from itgraph.db.models import (
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_subtitles import store_track
+from itgraph.db.yt_summaries import Track, store_summary
 from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.embed.model import MODEL_KEY
 
@@ -59,6 +64,10 @@ LATER = NOW + timedelta(days=28)
 OTHER_MODEL = "another-model-entirely"
 ENGLISH = YtSubtitleLang.EN
 RUSSIAN = YtSubtitleLang.RU
+# The same in Russian, as a pass answering in two texts stores beside a
+# summary — and what a summary made again says instead.
+IN_RUSSIAN = "Выдуманная аннотация."
+IN_RUSSIAN_AGAIN = "Новая аннотация."
 
 
 def _message(msg_id: int, body: str) -> RawMessage:
@@ -596,11 +605,14 @@ async def _summary(
     text: str,
     *,
     at: datetime = NOW,
+    text_ru: str | None = None,
     model_key: str | None = None,
     vec: bytes | None = None,
+    vec_ru: bytes | None = None,
 ) -> str:
     """A video with a stored summary, as the pass writes one — never
-    embedded unless told — made from a track the video has."""
+    embedded unless told — made from a track the video has, and with the
+    same in Russian beside it where ``text_ru`` is given."""
     video = f"fakevideo{number:02d}"
     async with database.session() as session:
         session.add(
@@ -625,10 +637,12 @@ async def _summary(
                 track_read_at=NOW,
                 summarizer_key="fake-summarizer",
                 text=text,
+                text_ru=text_ru,
                 input_tokens=1,
                 output_tokens=1,
                 summarized_at=at,
                 vec=vec,
+                vec_ru=vec_ru,
                 model_key=model_key,
             )
         )
@@ -645,6 +659,14 @@ async def _vector(
         return row.vec, row.model_key, row.embedded_at
 
 
+async def _russian(database: Database, video: str) -> bytes | None:
+    """The vector of the summary's Russian text, as stored."""
+    async with database.session() as session:
+        row = await session.get(YtVideoSummary, video)
+        assert row is not None
+        return row.vec_ru
+
+
 async def test_a_summary_written_since_the_last_run_is_embedded_whole(
     database: Database,
 ) -> None:
@@ -658,6 +680,8 @@ async def test_a_summary_written_since_the_last_run_is_embedded_whole(
     vec, made_by, at = await _vector(database, video)
     assert vec == vector(1.0)
     assert (made_by, at is not None) == (MODEL_KEY, True)
+    # No Russian text beside it: no second vector for it.
+    assert await _russian(database, video) is None
 
     # The next run leaves it alone.
     again = FakeEmbeddingModel()
@@ -715,6 +739,140 @@ async def test_a_summary_of_another_model_is_embedded_again(
     assert (await _vector(database, video))[:2] == (vector(1.0), MODEL_KEY)
 
 
+async def test_a_summary_due_for_its_russian_text_alone_is_embedded_whole(
+    database: Database,
+) -> None:
+    """Only the Russian text has no vector: both texts are embedded, and
+    written together under one model key and one moment."""
+    video = await _summary(
+        database,
+        1,
+        "An invented summary.",
+        text_ru=IN_RUSSIAN,
+        model_key=MODEL_KEY,
+        vec=vector(1.0),
+    )
+    model = FakeEmbeddingModel(
+        passages={
+            "An invented summary.": vector(1.0),
+            IN_RUSSIAN: vector(0.0, 1.0),
+        }
+    )
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    # The video's title is embedded in the same run; the summary's two
+    # texts go to the model one after the other.
+    assert model.passages_seen[-2:] == ["An invented summary.", IN_RUSSIAN]
+    assert (await _vector(database, video))[:2] == (vector(1.0), MODEL_KEY)
+    assert await _russian(database, video) == vector(0.0, 1.0)
+
+
+async def test_a_summary_with_both_its_vectors_is_left_alone(
+    database: Database,
+) -> None:
+    """Both embedded under the configured model: not embedded again."""
+    video = await _summary(
+        database,
+        1,
+        "An invented summary.",
+        text_ru=IN_RUSSIAN,
+        model_key=MODEL_KEY,
+        vec=vector(1.0),
+        vec_ru=vector(0.0, 1.0),
+    )
+    before = await _vector(database, video)
+    model = FakeEmbeddingModel()
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 0
+    assert not {"An invented summary.", IN_RUSSIAN} & set(model.passages_seen)
+    assert await _vector(database, video) == before
+    assert await _russian(database, video) == vector(0.0, 1.0)
+
+
+async def test_a_summary_with_both_its_vectors_of_another_model_is_embedded_again(
+    database: Database,
+) -> None:
+    """Both of another model: both texts are embedded again, under the
+    configured model's name, and neither old vector remains."""
+    video = await _summary(
+        database,
+        1,
+        "An invented summary.",
+        text_ru=IN_RUSSIAN,
+        model_key=OTHER_MODEL,
+        vec=vector(0.0, 0.0, 1.0),
+        vec_ru=vector(0.0, 0.0, 0.0, 1.0),
+    )
+    model = FakeEmbeddingModel(
+        passages={
+            "An invented summary.": vector(1.0),
+            IN_RUSSIAN: vector(0.0, 1.0),
+        }
+    )
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    assert model.passages_seen[-2:] == ["An invented summary.", IN_RUSSIAN]
+    assert (await _vector(database, video))[:2] == (vector(1.0), MODEL_KEY)
+    assert await _russian(database, video) == vector(0.0, 1.0)
+
+
+async def test_a_summary_made_again_loses_both_vectors_and_gets_new_ones(
+    database: Database,
+) -> None:
+    """Made again by the pass, both texts replaced in one write: no vector
+    of the replaced texts remains once it is written, and the job embeds
+    the new ones."""
+    video = await _summary(
+        database,
+        1,
+        "The old one.",
+        text_ru=IN_RUSSIAN,
+        model_key=MODEL_KEY,
+        vec=vector(0.0, 0.0, 1.0),
+        vec_ru=vector(0.0, 0.0, 0.0, 1.0),
+    )
+    async with database.session() as session:
+        await store_summary(
+            session,
+            track=Track(
+                video_id=video,
+                lang=ENGLISH,
+                track_read_at=NOW,
+                title="A Title",
+                description="",
+                lines=[],
+            ),
+            text="The new one.",
+            input_tokens=1,
+            output_tokens=1,
+            at=LATER,
+            text_ru=IN_RUSSIAN_AGAIN,
+        )
+    assert await _vector(database, video) == (None, None, None)
+    assert await _russian(database, video) is None
+
+    model = FakeEmbeddingModel(
+        passages={
+            "The new one.": vector(1.0),
+            IN_RUSSIAN_AGAIN: vector(0.0, 1.0),
+        }
+    )
+
+    summary = await run_embed(database, model)
+
+    assert summary.summaries == 1
+    assert model.passages_seen[-2:] == ["The new one.", IN_RUSSIAN_AGAIN]
+    assert not {"The old one.", IN_RUSSIAN} & set(model.passages_seen)
+    assert (await _vector(database, video))[:2] == (vector(1.0), MODEL_KEY)
+    assert await _russian(database, video) == vector(0.0, 1.0)
+
+
 async def test_a_vector_is_written_onto_the_summary_read_and_onto_no_other(
     database: Database,
 ) -> None:
@@ -732,7 +890,7 @@ async def test_a_vector_is_written_onto_the_summary_read_and_onto_no_other(
         row.vec, row.model_key = None, None
         await session.flush()
         await _write_summaries(
-            session, due, model.embed_passages([due[0].text]), MODEL_KEY
+            session, due, _embed_summaries(model, due), MODEL_KEY
         )
         await session.commit()
 
@@ -769,9 +927,11 @@ async def _seed_complete_video(
     *,
     title: str = "A Title",
     summary_text: str = "An invented summary.",
+    summary_ru: str | None = IN_RUSSIAN,
     lines: Sequence[str] = ("one two", "three four"),
 ) -> str:
-    """A video with a text, a searchable track and a stored summary."""
+    """A video with a text, a searchable track and a stored summary — the
+    same in Russian beside it where ``summary_ru`` is given."""
     video = f"fakevideo{number:02d}"
     async with database.session() as session:
         session.add(
@@ -799,6 +959,7 @@ async def _seed_complete_video(
                 track_read_at=NOW,
                 summarizer_key="fake-summarizer",
                 text=summary_text,
+                text_ru=summary_ru,
                 input_tokens=1,
                 output_tokens=1,
                 summarized_at=NOW,
@@ -818,11 +979,14 @@ async def test_embed_video_embeds_only_the_video_named(
 
     assert (summary.posts, summary.videos) == (0, 1)
     assert (summary.summaries, summary.tracks, summary.chunks) == (1, 1, 1)
+    # The summary whole: its text, then the Russian beside it.
     assert model.passages_seen == [
         "A Title\n\nA description.",
         "An invented summary.",
+        IN_RUSSIAN,
         "one two three four",
     ]
+    assert await _russian(database, target) is not None
     _, videos = await _embeddings(database)
     assert [video_id for video_id, _, _ in videos] == [target]
     assert [row[0] for row in await _subtitle_rows(database)] == [target]
@@ -853,10 +1017,13 @@ async def test_embed_video_can_leave_the_track_alone(
 
     assert (summary.videos, summary.summaries) == (1, 1)
     assert (summary.tracks, summary.chunks) == (0, 0)
+    # The summary whole, its Russian text with it, and no chunk.
     assert model.passages_seen == [
         "A Title\n\nA description.",
         "An invented summary.",
+        IN_RUSSIAN,
     ]
+    assert await _russian(database, target) is not None
     assert await _subtitle_rows(database) == []
     assert await _chunks(database) == []
 

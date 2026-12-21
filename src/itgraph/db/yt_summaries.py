@@ -172,6 +172,8 @@ async def stored_summary_vectors(
 
     A summary about another track or another model is not the video's, by
     the same rule that decides whether one is stored, and is left out.
+    The vector is the summary's own, in the language of its track: the
+    Russian text's beside it is the search's, and never comes from here.
     """
     if not video_ids:
         return {}
@@ -572,10 +574,11 @@ async def store_summary(
     with it, so that no Russian text stays beside a summary it does not
     say. A summary made from a Russian track carries none.
 
-    The vector goes with the row it was made from — written as absent,
-    with the model's name and the moment — so the embedding job selects
-    the summary again. The record is left with neither a failure nor a
-    refusal, and with the moment of the request.
+    The vectors go with the row they were made from — both written as
+    absent, with the model's name and the moment — so the embedding job
+    selects the summary again and embeds it whole. The record is left
+    with neither a failure nor a refusal, and with the moment of the
+    request.
     """
     written = {
         "video_id": track.video_id,
@@ -588,6 +591,7 @@ async def store_summary(
         "output_tokens": output_tokens,
         "summarized_at": at,
         "vec": None,
+        "vec_ru": None,
         "model_key": None,
         "embedded_at": None,
     }

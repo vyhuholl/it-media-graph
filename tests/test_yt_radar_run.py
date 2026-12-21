@@ -15,6 +15,7 @@ import ytscoring
 from embedfakes import FakeEmbeddingModel, vector
 from sqlalchemy import text
 
+from itgraph.config import settings
 from itgraph.db.models import (
     BotSubscriber,
     Channel,
@@ -22,11 +23,17 @@ from itgraph.db.models import (
     ChannelStatus,
     DiscoverySource,
     RawMessage,
+    TgPostEmbedding,
     YtRadarBasis,
     YtRadarVerdict,
+    YtRawSubtitle,
+    YtSubtitleKind,
+    YtSubtitleLang,
+    YtVideoSummary,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_radar import ReadyCandidate, WindowPost
+from itgraph.embed.model import MODEL_KEY
 from itgraph.yt.radar import judge, run_radar
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -346,3 +353,90 @@ async def test_a_covered_candidate_makes_no_copy(database: Database) -> None:
             text("SELECT count(*) FROM yt_radar_deliveries")
         )
     assert rows.scalar() == 0
+
+
+async def test_the_russian_text_beside_a_summary_is_never_compared(
+    database: Database,
+) -> None:
+    """A candidate whose summary in English is far from every post of the
+    window, while the Russian text beside it and its title lie close to
+    one: compared by the English summary, no post is close, and it
+    passes. Were the Russian text's vector taken for the summary's, the
+    blend would lie on the post and one family would cover it."""
+    await ytscoring.seed_channel(database, 1, lang="en")
+    video = await seed_candidate(
+        database, number=101, raised_at=NOW - timedelta(hours=3)
+    )
+    read_at = NOW - timedelta(hours=2)
+    async with database.session() as session:
+        session.add(
+            Channel(
+                tg_id=11,
+                status=ChannelStatus.SEED,
+                kind=ChannelKind.PERSONAL,
+                discovered_via=DiscoverySource.MANUAL,
+            )
+        )
+        await session.flush()
+        session.add(
+            RawMessage(
+                channel_id=11,
+                msg_id=1,
+                payload={
+                    "id": 1,
+                    "message": "та же тема",
+                    "date": (NOW - timedelta(hours=2)).isoformat(),
+                },
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                # The post, in the direction the title and the Russian
+                # text are given too.
+                TgPostEmbedding(
+                    channel_id=11,
+                    msg_id=1,
+                    model_key=MODEL_KEY,
+                    vec=vector(1.0),
+                ),
+                YtRawSubtitle(
+                    video_id=video,
+                    lang=YtSubtitleLang.EN,
+                    language="en",
+                    kind=YtSubtitleKind.ASR,
+                    lines=[],
+                    fetched_at=read_at,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add(
+            # The summary in English, at right angles to the post; its
+            # Russian text on it.
+            YtVideoSummary(
+                video_id=video,
+                lang=YtSubtitleLang.EN,
+                track_read_at=read_at,
+                summarizer_key=settings.youtube_summaries_model,
+                text="An invented summary.",
+                text_ru="Выдуманная аннотация.",
+                input_tokens=1,
+                output_tokens=1,
+                summarized_at=read_at,
+                vec=vector(0.0, 1.0),
+                vec_ru=vector(1.0),
+                model_key=MODEL_KEY,
+            )
+        )
+    # The title, embedded by the pass before the comparison, lands on the
+    # post's direction as well.
+    title = "Fake Video 101\n\nAn invented video for tests."
+    model = FakeEmbeddingModel(passages={title: vector(1.0)})
+
+    summary = await run(database, model, max_families=0)
+
+    assert (summary.judged, summary.passed, summary.covered) == (1, 1, 0)
+    # Only the title was left for the pass to embed: both of the summary's
+    # vectors were stored.
+    assert model.passages_seen == [title]

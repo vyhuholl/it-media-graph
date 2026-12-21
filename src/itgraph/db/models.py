@@ -5367,17 +5367,20 @@ class YtVideoSummary(Base):
 
     ``text`` is the summary, in the language of the track. ``text_ru`` is
     the same in Russian, where the track was English and the model gave
-    it: written for readers who write in Russian and shown to them alone —
-    it has no vector, and every vector and every comparison of the
-    summary is made from ``text``. A summary made from a Russian track
-    has none.
+    it: written for readers who write in Russian and shown to them, and
+    embedded beside the summary for the search as ``vec_ru``. A summary
+    made from a Russian track has none, and so no second vector.
 
-    The vector is the row's own, and absent until ``itgraph embed`` makes
-    it. A summary changes only by being replaced, whole, in one write,
-    and that write clears the vector with it; so the embedding job selects
-    the rows whose vector is missing or of another model, and no hash is
-    needed. ``model_key`` is the embedding model's name, as on every
-    embedding table; the summarizer's is ``summarizer_key``.
+    The vectors are the row's own, and absent until ``itgraph embed``
+    makes them. A summary changes only by being replaced, whole, in one
+    write, and that write clears both vectors with it; so the embedding
+    job selects the rows whose vector of either text is missing or of
+    another model, and no hash is needed. A due summary is embedded whole:
+    both vectors under one ``model_key`` and one ``embedded_at``. The
+    radar compares by ``vec`` — the summary in the language of the track
+    — and never by ``vec_ru``. ``model_key`` is the embedding model's
+    name, as on every embedding table; the summarizer's is
+    ``summarizer_key``.
     """
 
     __tablename__ = "yt_video_summaries"
@@ -5398,15 +5401,18 @@ class YtVideoSummary(Base):
     track_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     summarizer_key: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
-    # The same in Russian where the track was English: shown and never
-    # embedded, so it has no vector, no model key and no moment of its own.
+    # The same in Russian where the track was English: shown to readers
+    # who write in Russian, and embedded in ``vec_ru`` beside the summary.
     text_ru: Mapped[str | None] = mapped_column(Text)
     input_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
     summarized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # The embedding's: fp16 little-endian bytes, the dimension named by
-    # the model — none until the embedding job makes it.
+    # the model — none until the embedding job makes it. ``vec`` is made
+    # from ``text`` and ``vec_ru`` from ``text_ru``, none where none is
+    # stored; one model key and one moment name them both.
     vec: Mapped[bytes | None] = mapped_column(LargeBinary)
+    vec_ru: Mapped[bytes | None] = mapped_column(LargeBinary)
     model_key: Mapped[str | None] = mapped_column(Text)
     embedded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)

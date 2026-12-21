@@ -5,10 +5,11 @@ A database of the test's own, brought to the revision before it and sown
 by the test with summaries as the pass stored them from 2026-12-20, when
 it parted an answer at its divider lines alone: an English summary with
 its Russian under it in one text, beside summaries that are not that. What
-the revision parts is then read by the embedding job's own selection, and
-the copy of the pass's rule it freezes is held to that rule shape by
-shape. The revision is what a deploy runs, once: what the mended pass
-stores after it is not a later deploy's to touch.
+the revision parts is read by the embedding job's own selection — on the
+schema the job runs on, one revision on, where the selection has every
+column it reads — and the copy of the pass's rule it freezes is held to
+that rule shape by shape. The revision is what a deploy runs, once: what
+the mended pass stores after it is not a later deploy's to touch.
 """
 
 import asyncio
@@ -30,6 +31,10 @@ from itgraph.yt import summaries
 
 BEFORE = "e1bd3912ba37"
 REVISION = "0ef99ba7f0a4"
+# The revision after: its column, the vector of the Russian text beside a
+# summary, is one the job's selection reads. The selection is asked there
+# and no further, so that what a later revision does is not this test's.
+SELECTION_AT = "27b5e07ca47b"
 READER = "itgraph_reader"
 MIGRATION = (
     Path(__file__).parent.parent
@@ -128,6 +133,17 @@ def _sown() -> str:
     )
 
 
+def _russian_vectors() -> str:
+    """The vector of the text beside a summary, wherever a row has that
+    text — the same byte the sowing gives the English one — so that no row
+    is due for a Russian vector alone: what the revision cleared, and that
+    alone, is left to make the parted row due."""
+    return """
+UPDATE yt_video_summaries
+   SET vec_ru = decode('00', 'hex') WHERE text_ru IS NOT NULL;
+"""
+
+
 def _summaries(url: URL) -> dict[str, tuple[str, str | None, bool]]:
     """Every summary by its video: its text, the text beside it, and
     whether a vector is stored."""
@@ -192,8 +208,6 @@ def test_the_summary_stored_in_two_languages_is_parted_and_due_again(
     migrated: URL,
 ) -> None:
     asyncio.run(run_as(migrated, _sown()))
-    # Every row has its vector: nothing is due.
-    assert _due(migrated) == []
 
     up = alembic(migrated, "upgrade", REVISION)
     assert up.returncode == 0, up.stdout + up.stderr
@@ -202,6 +216,14 @@ def test_the_summary_stored_in_two_languages_is_parted_and_due_again(
     # thing in Cyrillic, one in English alone and one from a Russian track
     # are not that, and keep their vectors.
     assert _summaries(migrated) == PARTED
+
+    # What the embedding job finds due, by its own selection: the parted
+    # row alone, by what the revision cleared — its vector and the
+    # model's name — every other row having its vectors, of both its
+    # texts where two are stored, and the model's name.
+    up = alembic(migrated, "upgrade", SELECTION_AT)
+    assert up.returncode == 0, up.stdout + up.stderr
+    asyncio.run(run_as(migrated, _russian_vectors()))
     assert _due(migrated) == [video_id(1)]
 
     # What the unmended pass stored is not a later deploy's to touch: the
@@ -209,7 +231,7 @@ def test_the_summary_stored_in_two_languages_is_parted_and_due_again(
     asyncio.run(
         run_as(migrated, _video(6, "en") + _summary(6, GLUED, None, "en"))
     )
-    later = alembic(migrated, "upgrade", REVISION)
+    later = alembic(migrated, "upgrade", SELECTION_AT)
     assert later.returncode == 0, later.stdout + later.stderr
     assert "Running upgrade" not in later.stdout + later.stderr
     assert _summaries(migrated)[video_id(6)] == (GLUED, None, True)

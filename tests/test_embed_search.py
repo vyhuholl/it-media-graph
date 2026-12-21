@@ -9,8 +9,10 @@ once, with the chunk's time and a link to the video there; a video
 found by both its vectors is listed once, by the better; a source
 asked for alone lists its platform alone — and, for summaries: a video
 found by its summary alone is listed with its title and no time; found
-by all three of its vectors, once, by the best; a summary of another
-model is not ranked.
+by its title, its summary and a chunk, once, by the best; a summary of
+another model is not ranked — and, for the Russian text beside a
+summary: found by it alone, a video is listed with its title and no
+time; found by all four of its vectors, once, by the best.
 """
 
 from datetime import UTC, datetime
@@ -458,7 +460,7 @@ async def _seed_summaries(database: Database) -> None:
     - 8, found three times, the chunk the best of them: its title and
       description leaning, its summary sideways, one chunk aligned;
     - 9, whose summary alone was embedded, under a model that is no
-      longer the configured one;
+      longer the configured one — its Russian text's vector too;
     - 10, found three times, the summary the best of them: its title and
       description sideways, a chunk leaning, the summary aligned.
     """
@@ -489,11 +491,17 @@ async def _seed_summaries(database: Database) -> None:
                 )
             )
         await session.flush()
-        for number, (text, vec, model) in {
-            7: ("An invented summary.", aligned, THE_MODEL),
-            8: ("Another invented summary.", sideways, THE_MODEL),
-            9: ("A third invented summary.", aligned, "the-old-model"),
-            10: ("A fourth invented summary.", aligned, THE_MODEL),
+        for number, (text, vec, vec_ru, model) in {
+            7: ("An invented summary.", aligned, None, THE_MODEL),
+            8: ("Another invented summary.", sideways, None, THE_MODEL),
+            # The old model made the Russian text's vector of video 9 too.
+            9: (
+                "A third invented summary.",
+                aligned,
+                aligned,
+                "the-old-model",
+            ),
+            10: ("A fourth invented summary.", aligned, None, THE_MODEL),
         }.items():
             session.add(
                 YtVideoSummary(
@@ -506,6 +514,7 @@ async def _seed_summaries(database: Database) -> None:
                     output_tokens=1,
                     summarized_at=NOW,
                     vec=vec,
+                    vec_ru=vec_ru,
                     model_key=model,
                 )
             )
@@ -628,8 +637,146 @@ async def test_a_summary_under_another_model_is_not_ranked(
     database: Database,
 ) -> None:
     """Aligned with the query, and not among the hits: the summary's row
-    names a model the query was not embedded with."""
+    names a model the query was not embedded with — and neither of its
+    two vectors is ranked."""
     await _seed(database)
     await _seed_summaries(database)
 
     assert "fakevideo09" not in await _youtube_hits(database)
+
+
+# Written for the tests: what stands for the Russian text beside a summary.
+IN_RUSSIAN = "Выдуманная аннотация."
+
+
+async def _seed_russian(database: Database) -> None:
+    """Two videos with the Russian text beside their summaries, beside
+    the others:
+
+    - 11, found by that Russian text alone: no embedding of its title and
+      description, no chunk, its summary leaning and its Russian text
+      aligned with the query;
+    - 12, found four times, the Russian text the best of them: its title
+      and description and a chunk leaning, its summary sideways, its
+      Russian text aligned.
+    """
+    aligned, leaning, sideways = (
+        vector(1.0),
+        vector(0.6, 0.8),
+        vector(0.0, 1.0),
+    )
+    async with database.session() as session:
+        session.add_all(
+            [
+                _video(11, title="The Video Found By Its Russian Text"),
+                _video(
+                    12, title="The Video Found Four Times By Its Russian Text"
+                ),
+            ]
+        )
+        await session.flush()
+        for number in (11, 12):
+            session.add(
+                YtRawSubtitle(
+                    video_id=f"fakevideo{number:02d}",
+                    lang=YtSubtitleLang.EN,
+                    language="en",
+                    kind=YtSubtitleKind.ASR,
+                    lines=LINES,
+                    fetched_at=NOW,
+                )
+            )
+        await session.flush()
+        for number, vec in {11: leaning, 12: sideways}.items():
+            session.add(
+                YtVideoSummary(
+                    video_id=f"fakevideo{number:02d}",
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    summarizer_key="fake-summarizer",
+                    text="An invented summary.",
+                    text_ru=IN_RUSSIAN,
+                    input_tokens=1,
+                    output_tokens=1,
+                    summarized_at=NOW,
+                    vec=vec,
+                    vec_ru=aligned,
+                    model_key=THE_MODEL,
+                )
+            )
+        await session.flush()
+        session.add_all(
+            [
+                YtSubtitleEmbedding(
+                    video_id="fakevideo12",
+                    lang=YtSubtitleLang.EN,
+                    track_read_at=NOW,
+                    model_key=THE_MODEL,
+                ),
+                YtVideoEmbedding(
+                    video_id="fakevideo12",
+                    model_key=THE_MODEL,
+                    content_hash="a" * 64,
+                    vec=leaning,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideo12",
+                    chunk_no=1,
+                    first_line=0,
+                    last_line=1,
+                    vec=sideways,
+                ),
+                YtSubtitleChunkEmbedding(
+                    video_id="fakevideo12",
+                    chunk_no=2,
+                    first_line=2,
+                    last_line=3,
+                    vec=leaning,
+                ),
+            ]
+        )
+
+
+async def test_a_video_found_by_its_russian_text_alone_is_listed_with_its_title(
+    database: Database,
+) -> None:
+    """Its summary leaning, nothing else of it embedded: listed once, by
+    the Russian text beside the summary, with the title where a text goes
+    and a link without a time — as one found by its summary is."""
+    await _seed(database)
+    await _seed_russian(database)
+
+    listed = await _youtube_hits(database)
+
+    hit = listed["fakevideo11"]
+    assert hit.platform == YOUTUBE
+    assert hit.at is None
+    assert hit.link == "https://www.youtube.com/watch?v=fakevideo11"
+    assert hit.body_head == "The Video Found By Its Russian Text"
+    assert hit.score == pytest.approx(1.0, abs=1e-3)
+
+
+async def test_a_video_found_four_times_is_listed_once_by_the_best_of_them(
+    database: Database,
+) -> None:
+    await _seed(database)
+    await _seed_fragments(database)
+    await _seed_summaries(database)
+    await _seed_russian(database)
+
+    listed = await _youtube_hits(database)
+
+    # Every video once: the eight there were, and these two.
+    assert len(listed) == 10
+    # Of video 12 the Russian text ranks highest: listed by it — the
+    # title, a link and no time — and not by its chunk, which ranks lower.
+    best = listed["fakevideo12"]
+    assert best.at is None
+    assert best.link == "https://www.youtube.com/watch?v=fakevideo12"
+    assert best.body_head == "The Video Found Four Times By Its Russian Text"
+    assert best.score == pytest.approx(1.0, abs=1e-3)

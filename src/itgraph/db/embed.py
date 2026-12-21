@@ -10,13 +10,15 @@ the next, and a model change re-embeds the corpus with no special mode.
 The YouTube join and its hash are stated here in SQL, so due rows are
 found without shipping every payload to Python.
 
-Summaries are a fourth. A video's summary is one text that changes only
-by being replaced, whole, in one write — and that write clears its
-vector — so the job selects the rows whose vector is missing or of
-another model. The vector is written only onto the summary that was
-read, named by its moment: one replaced between the selection and here
-is left for the next run, rather than given a vector of the text it
-replaced.
+Summaries are a fourth. A video's summary is one text, or two — the
+summary and the same in Russian beside it — that change only by being
+replaced, whole, in one write, and that write clears both vectors. So
+the job selects the rows whose vector of a stored text is missing or of
+another model, and embeds a due summary whole: every text it holds, both
+vectors in one write under one model key. The vectors are written only
+onto the summary that was read, named by its moment: one replaced
+between the selection and here is left for the next run, rather than
+given a vector of the text it replaced.
 
 Subtitles are a third selection. A video's searchable track is its
 English one where one is stored and otherwise its Russian one, worked
@@ -151,14 +153,20 @@ _DUE_TRACKS = text(
 )
 
 
-# A summary whose vector is missing or was made by another model, with
-# the moment that names the text read.
+# A summary due — its vectors of another model, its text's vector missing,
+# or a Russian text stored beside it with no vector of its own — with the
+# texts and the moment that names the row read.
+_DUE = """
+    s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL
+        OR (s.text_ru IS NOT NULL AND s.vec_ru IS NULL)
+"""
+
 _DUE_SUMMARIES = text(
-    """
-    SELECT s.video_id AS video_id, s.text AS text,
+    f"""
+    SELECT s.video_id AS video_id, s.text AS text, s.text_ru AS text_ru,
            s.summarized_at AS summarized_at
       FROM yt_video_summaries s
-     WHERE s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL
+     WHERE {_DUE}
      ORDER BY s.video_id
      LIMIT :batch
 """
@@ -180,12 +188,12 @@ _DUE_VIDEO_ONE = text(
 )
 
 _DUE_SUMMARY_ONE = text(
-    """
-    SELECT s.video_id AS video_id, s.text AS text,
+    f"""
+    SELECT s.video_id AS video_id, s.text AS text, s.text_ru AS text_ru,
            s.summarized_at AS summarized_at
       FROM yt_video_summaries s
      WHERE s.video_id = :video_id
-       AND (s.model_key IS DISTINCT FROM :model_key OR s.vec IS NULL)
+       AND ({_DUE})
 """
 )
 
@@ -223,10 +231,12 @@ class DueVideo:
 
 @dataclass(frozen=True)
 class DueSummary:
-    """A video's summary to embed, with the moment that names the text."""
+    """A video's summary to embed, whole, with the moment that names the
+    row: its text, and the Russian beside it where one is stored."""
 
     video_id: str
     text: str
+    text_ru: str | None
     summarized_at: datetime
 
 
@@ -288,8 +298,8 @@ async def due_videos(
 async def due_summaries(
     session: AsyncSession, model_key: str, batch: int
 ) -> list[DueSummary]:
-    """Up to ``batch`` summaries due: never embedded, or embedded by
-    another model."""
+    """Up to ``batch`` summaries due: a vector of a stored text missing,
+    or made by another model."""
     rows = await session.execute(
         _DUE_SUMMARIES, {"model_key": model_key, "batch": batch}
     )
@@ -297,6 +307,7 @@ async def due_summaries(
         DueSummary(
             video_id=row.video_id,
             text=row.text,
+            text_ru=row.text_ru,
             summarized_at=row.summarized_at,
         )
         for row in rows
@@ -378,20 +389,46 @@ async def _upsert_videos(
     await session.execute(statement)
 
 
+def _embed_summaries(
+    model: EmbeddingModel, due: Sequence[DueSummary]
+) -> list[tuple[bytes, bytes | None]]:
+    """Each due summary's vectors: its text's, and its Russian text's
+    where one is stored. The model is asked once for every text of the
+    batch, a summary's two texts one after the other."""
+    vectors = iter(
+        model.embed_passages(
+            [
+                text
+                for row in due
+                for text in (row.text, row.text_ru)
+                if text is not None
+            ]
+        )
+    )
+    return [
+        (next(vectors), next(vectors) if row.text_ru is not None else None)
+        for row in due
+    ]
+
+
 async def _write_summaries(
     session: AsyncSession,
-    due: list[DueSummary],
-    vecs: list[bytes],
+    due: Sequence[DueSummary],
+    vectors: Sequence[tuple[bytes, bytes | None]],
     model_key: str,
 ) -> None:
-    """Each vector written onto the summary that was read for it, and
-    onto no other: a summary replaced since the selection keeps its
-    vector absent, and the next run embeds it as it is now."""
+    """A due summary's vectors written together onto the summary that was
+    read for them, and onto no other: a summary replaced since the
+    selection keeps its vectors absent, and the next run embeds it as it
+    is now. One with no Russian text gets none for it."""
     await session.execute(
         update(YtVideoSummary)
         .where(YtVideoSummary.summarized_at == bindparam("_summarized_at"))
         .values(
-            vec=bindparam("_vec"), model_key=model_key, embedded_at=func.now()
+            vec=bindparam("_vec"),
+            vec_ru=bindparam("_vec_ru"),
+            model_key=model_key,
+            embedded_at=func.now(),
         )
         # The session holds no summary it need keep in step: the rows were
         # read as plain ones, and nothing reads them back through it.
@@ -401,8 +438,9 @@ async def _write_summaries(
                 "video_id": row.video_id,
                 "_summarized_at": row.summarized_at,
                 "_vec": vec,
+                "_vec_ru": vec_ru,
             }
-            for row, vec in zip(due, vecs, strict=True)
+            for row, (vec, vec_ru) in zip(due, vectors, strict=True)
         ],
     )
 
@@ -495,8 +533,12 @@ async def run_embed(
                 videos += len(due_yt)
             due_sum = await due_summaries(session, model_key, batch)
             if due_sum:
-                vecs = model.embed_passages([row.text for row in due_sum])
-                await _write_summaries(session, due_sum, vecs, model_key)
+                await _write_summaries(
+                    session,
+                    due_sum,
+                    _embed_summaries(model, due_sum),
+                    model_key,
+                )
                 await session.commit()
                 summaries += len(due_sum)
             due_subs = await due_tracks(session, model_key, tracks)
@@ -596,8 +638,9 @@ async def embed_video(
     What ``embed --fetch`` runs, and what an in-process caller such as the
     topic radar invokes: each of the video's own selections is narrowed to
     it, so no other row of the corpus is read. The video's text, its
-    summary and its searchable track are written in one transaction, as
-    the loop writes one video's track whole.
+    summary — whole, both its texts where two are stored — and its
+    searchable track are written in one transaction, as the loop writes
+    one video's track whole.
 
     ``chunks`` False leaves the track alone: the radar compares a video's
     title and summary with posts, and a track's three hundred chunks are
@@ -644,12 +687,13 @@ async def embed_video(
             due_summary = DueSummary(
                 video_id=row.video_id,
                 text=row.text,
+                text_ru=row.text_ru,
                 summarized_at=row.summarized_at,
             )
             await _write_summaries(
                 session,
                 [due_summary],
-                model.embed_passages([due_summary.text]),
+                _embed_summaries(model, [due_summary]),
                 model_key,
             )
             summaries = 1

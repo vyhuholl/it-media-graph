@@ -341,7 +341,7 @@ If restoring a dump older than the Telegram table rename (`e4df494b6fc4`), `--cl
 
 ## Summaries
 
-`yt summarize` sends public titles, descriptions, and stored subtitle tracks directly over HTTPS (no proxy) to an OpenAI-compatible chat model ([CLI docs](../src/itgraph/README.md#summaries)). No personal or curated data is sent. Where the track is English, the same request asks for the summary and the same in Russian: the Russian text is stored beside the summary and quoted by the [topic radar](#topic-radar)'s messages and by the alert chat's Russian topic; it is not embedded.
+`yt summarize` sends public titles, descriptions, and stored subtitle tracks directly over HTTPS (no proxy) to an OpenAI-compatible chat model ([CLI docs](../src/itgraph/README.md#summaries)). No personal or curated data is sent. Where the track is English, the same request asks for the summary and the same in Russian: the Russian text is stored beside the summary, quoted by the [topic radar](#topic-radar)'s messages and by the alert chat's Russian topic, and embedded beside the summary for `itgraph search`, which lists a video by the best of its vectors; the radar compares by the English summary alone.
 
 | Input | Purpose & default | Where |
 |---|---|---|

@@ -122,7 +122,7 @@ The comparison set SHALL be the Telegram posts published in the `window_days` be
 
 ### Requirement: How Alike A Video And A Post Are
 
-Where a summary is stored the video SHALL be represented by `0.7` times the vector of its summary plus `0.3` times the vector of its title with description, made unit length; otherwise by the vector of its title with description. A post SHALL be close where its cosine with it is at least `threshold` — at least `fallback_threshold` where the title with description stands alone. Vectors of another model and subtitle chunks SHALL NOT be compared.
+Where a summary is stored the video SHALL be represented by `0.7` times the vector of its summary plus `0.3` times the vector of its title with description, made unit length; otherwise by the vector of its title with description. A post SHALL be close where its cosine with it is at least `threshold` — at least `fallback_threshold` where the title with description stands alone. Vectors of another model, of the Russian text beside a summary, and subtitle chunks SHALL NOT be compared.
 
 #### Scenario: The blend
 
@@ -147,6 +147,12 @@ Where a summary is stored the video SHALL be represented by `0.7` times the vect
 - **GIVEN** posts with vectors made by two models
 - **WHEN** a candidate is judged
 - **THEN** only the configured model's are compared
+
+#### Scenario: The Russian text beside the summary
+
+- **GIVEN** a candidate with a stored summary whose vector is below `threshold` with every post of the window, and a Russian text beside it whose vector is at cosine 0.9 with one of them
+- **WHEN** the candidate is judged
+- **THEN** no post is close, and the candidate passes
 
 ### Requirement: A Video Passes While Few Families Have Covered It
 
