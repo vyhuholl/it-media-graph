@@ -74,7 +74,6 @@ class Recorder(Sender):
 
 @pytest.fixture(autouse=True)
 def configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "bot_subscriber_ids", (CHAT_A, CHAT_B))
     monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 0)
     monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 0)
 
@@ -127,7 +126,11 @@ async def seed_video(database: Database, number: int = 101) -> int:
 async def start(database: Database, *chat_ids: int) -> None:
     async with database.session() as session:
         session.add_all(
-            BotSubscriber(subscriber=subscriber_key(chat_id), started_at=NOW)
+            BotSubscriber(
+                subscriber=subscriber_key(chat_id),
+                chat_id=chat_id,
+                started_at=NOW,
+            )
             for chat_id in chat_ids
         )
 
@@ -470,3 +473,84 @@ async def test_nothing_stored_means_no_button(database: Database) -> None:
     await deliver_radar(database, sender, BotStats(), now=NOW)
 
     assert sender.edits == []
+
+
+async def test_lifecycle_closes_expired_copies_and_sends_notices_once(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from itgraph.bot.copy import SUBSCRIPTION_EXPIRED, SUBSCRIPTION_LAST_DAY
+    from itgraph.bot.radar import process_subscription_lifecycle
+    from itgraph.db.bot_subscriptions import compute_expires_at
+
+    monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 2)
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 7)
+    monkeypatch.setattr(settings, "youtube_radar_timezone", "Europe/Moscow")
+
+    # 2026-12-21 15:00 MSK + 1 day -> last active day 2026-12-22, expires 2026-12-23 00:00 MSK
+    granted_at = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    expires_at = compute_expires_at(1, now=granted_at)
+    async with database.session() as session:
+        session.add(
+            BotSubscriber(
+                subscriber=subscriber_key(CHAT_A),
+                chat_id=CHAT_A,
+                started_at=granted_at,
+                expires_at=expires_at,
+            )
+        )
+    alert_id = await seed_video(database, 901)
+    await copy(database, alert_id=alert_id, subscribers=[CHAT_A])
+
+    # Before 10:00 MSK on last day -> nothing sent.
+    sender = Recorder()
+    stats = BotStats()
+    await process_subscription_lifecycle(
+        database, sender, stats, now=datetime(2026, 12, 22, 6, 59, tzinfo=UTC)
+    )
+    assert sender.messages == []
+
+    # At 10:00 MSK on last day -> one reminder.
+    await process_subscription_lifecycle(
+        database, sender, stats, now=datetime(2026, 12, 22, 7, 0, tzinfo=UTC)
+    )
+    await process_subscription_lifecycle(
+        database, sender, stats, now=datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+    )
+    assert [text for text, _ in sender.messages] == [SUBSCRIPTION_LAST_DAY]
+    assert stats.last_day_notices == 1
+
+    # Waking at 03:00 MSK after expiry -> closes copy immediately, holds DM.
+    night_sender = Recorder()
+    night_stats = BotStats()
+    await process_subscription_lifecycle(
+        database,
+        night_sender,
+        night_stats,
+        now=datetime(2026, 12, 23, 0, 0, tzinfo=UTC),
+    )
+    assert night_sender.messages == []
+    assert night_stats.expired_closed == 1
+    assert (await copies(database))[0][:2] == (
+        subscriber_key(CHAT_A),
+        "closed",
+    )
+
+    # At 07:00 MSK -> expiry DM goes out once.
+    morning_sender = Recorder()
+    morning_stats = BotStats()
+    await process_subscription_lifecycle(
+        database,
+        morning_sender,
+        morning_stats,
+        now=datetime(2026, 12, 23, 4, 0, tzinfo=UTC),
+    )
+    await process_subscription_lifecycle(
+        database,
+        morning_sender,
+        morning_stats,
+        now=datetime(2026, 12, 23, 5, 0, tzinfo=UTC),
+    )
+    assert [text for text, _ in morning_sender.messages] == [
+        SUBSCRIPTION_EXPIRED
+    ]
+    assert morning_stats.expiry_notices == 1

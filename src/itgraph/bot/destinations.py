@@ -26,6 +26,7 @@ from itgraph.schedule import in_quiet_window, quiet_until
 __all__ = [
     "Destination",
     "Platform",
+    "admin_destination",
     "subscriber_destination",
     "telegram_destination",
     "youtube_destinations",
@@ -114,6 +115,28 @@ def youtube_destinations(
         for route, topic in topics.items()
         if topic is not None
     }
+
+
+def admin_destination(settings: Settings) -> Destination | None:
+    """The single bot admin's private chat, or ``None`` when unset.
+
+    Manual-review cards, family cards, candidate review cards, and
+    early-access applications go here instead of the alert chat.
+    Quiet hours follow the operator's alert window.
+    """
+    if settings.bot_admin_id is None:
+        return None
+    return Destination(
+        key="admin",
+        platform=Platform.TELEGRAM,
+        chat_id=settings.bot_admin_id,
+        topic_id=None,
+        daily_cap=0,
+        quiet_from=settings.alert_quiet_from_hour,
+        quiet_to=settings.alert_quiet_to_hour,
+        digest_hour=0,
+        zone=settings.watch_timezone,
+    )
 
 
 def subscriber_destination(

@@ -30,7 +30,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardMarkup
 
 from itgraph.bot.app import BotStats, Sender, TooFast
-from itgraph.bot.copy import APPLICATION_SENT, BTN_OPEN_ACCESS
+from itgraph.bot.copy import APPLICATION_SENT, BTN_GRANT_ACCESS
 from itgraph.bot.destinations import Destination, Platform
 from itgraph.bot.tg_review import Keyboard
 from itgraph.db.bot_trials import mark_requested, was_requested
@@ -83,8 +83,8 @@ def format_application_text(
 
 
 def open_access_keyboard(chat_id: int) -> Keyboard:
-    """Inline keyboard under an application: ``✉️ Доступ открыт``."""
-    return (((BTN_OPEN_ACCESS, f"ea:{chat_id}"),),)
+    """Inline keyboard under an application: ``✅ Выдать доступ``."""
+    return (((BTN_GRANT_ACCESS, f"ea:{chat_id}"),),)
 
 
 def _private_destination(chat_id: int) -> Destination:

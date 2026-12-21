@@ -14,6 +14,7 @@ itgraph_tg_collection: true
 itgraph_tg_api_id: 10305070
 itgraph_tg_api_hash: fakeApiHashSetA
 itgraph_bot_token: "111:fakeBotTokenSetA"
+itgraph_bot_admin: 100000091
 itgraph_bot_search_hash_key: fakeSearchHashKeySetA00000000001
 itgraph_alert_chat_id: 100000001
 itgraph_tg_alert_topic: 7103

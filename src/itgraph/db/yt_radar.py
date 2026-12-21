@@ -29,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from itgraph.db.bot_subscriptions import radar_eligible_filter
 from itgraph.db.models import (
     BotSubscriber,
     Channel,
@@ -367,11 +368,11 @@ async def record_verdict(
 async def make_copies(
     session: AsyncSession, *, video_id: str, passed_at: datetime
 ) -> int:
-    """One copy of a passed alert for each started subscriber.
+    """One copy of a passed alert for each active, started subscriber.
 
-    A subscriber that never started gets none, and one already holding a
-    copy of the video keeps it: a second pass adds nothing. Returns how
-    many copies were made.
+    Unstarted, blocked, revoked, and expired subscribers get none, and one
+    already holding a copy of the video keeps it: a second pass adds
+    nothing. Returns how many copies were made.
     """
     made = await session.execute(
         insert(YtRadarDelivery)
@@ -381,7 +382,7 @@ async def make_copies(
                 literal(video_id, type_=YtRadarDelivery.video_id.type),
                 BotSubscriber.subscriber,
                 literal(passed_at, type_=YtRadarDelivery.passed_at.type),
-            ).where(BotSubscriber.stopped_at.is_(None)),
+            ).where(radar_eligible_filter(passed_at)),
         )
         .on_conflict_do_nothing(
             index_elements=[
@@ -503,9 +504,13 @@ class ClaimedCopy:
 
 
 async def claim_copies(
-    session: AsyncSession, *, subscribers: Sequence[str], limit: int
+    session: AsyncSession,
+    *,
+    subscribers: Sequence[str],
+    limit: int,
+    now: datetime,
 ) -> list[ClaimedCopy]:
-    """Up to ``limit`` outstanding copies of started, listed subscribers.
+    """Up to ``limit`` outstanding copies of active, started subscribers.
 
     Oldest first, and each row locked while the caller holds the
     transaction, so a second claimer skips what this one has taken. A copy
@@ -530,7 +535,7 @@ async def claim_copies(
         .where(
             YtRadarDelivery.delivered_at.is_(None),
             YtRadarDelivery.subscriber.in_(subscribers),
-            BotSubscriber.stopped_at.is_(None),
+            radar_eligible_filter(now),
         )
         .order_by(
             YtRadarDelivery.passed_at,
@@ -621,15 +626,36 @@ async def stop_subscriber(
 
 
 async def start_subscriber(
-    session: AsyncSession, *, subscriber: str, at: datetime
+    session: AsyncSession,
+    *,
+    subscriber: str,
+    at: datetime,
+    chat_id: int | None = None,
 ) -> None:
-    """Start a subscription, or start it again after a stop."""
+    """Start a subscription, or restart it after a block.
+
+    When ``chat_id`` is omitted, updates an existing active row without
+    creating a hash-only row lacking ``chat_id``.
+    """
+    if chat_id is None:
+        await session.execute(
+            update(BotSubscriber)
+            .where(BotSubscriber.subscriber == subscriber)
+            .values(started_at=at, stopped_at=None)
+        )
+        return
     await session.execute(
         insert(BotSubscriber)
-        .values(subscriber=subscriber, started_at=at, stopped_at=None)
+        .values(
+            subscriber=subscriber,
+            chat_id=chat_id,
+            added_at=at,
+            started_at=at,
+            stopped_at=None,
+        )
         .on_conflict_do_update(
             index_elements=[BotSubscriber.subscriber],
-            set_={"started_at": at, "stopped_at": None},
+            set_={"chat_id": chat_id, "started_at": at, "stopped_at": None},
         )
     )
 

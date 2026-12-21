@@ -482,6 +482,7 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> None:
     """The chat and its three topics, quiet hours as in production on
     both platforms, the smallest cap there is."""
     monkeypatch.setattr(settings, "alert_chat_id", CHAT)
+    monkeypatch.setattr(settings, "bot_admin_id", 700099)
     monkeypatch.setattr(settings, "telegram_alert_topic", TOPIC_TELEGRAM)
     monkeypatch.setattr(settings, "youtube_alert_topic_en", TOPIC_EN)
     monkeypatch.setattr(settings, "youtube_alert_topic_ru", TOPIC_RU)
@@ -564,7 +565,8 @@ async def test_forty_pairs_are_sent_whatever_the_cap(
         '<a href="https://t.me/fake_other_0">@fake_other_0</a>'
     )
     first = sender.sent[0]
-    assert first[1].topic_id == TOPIC_TELEGRAM
+    assert first[1].chat_id == 700099
+    assert first[1].topic_id is None
     # No link preview: a card of two links previews neither.
     assert first[2] is False
     assert first[3] == pair_step(ids[-1])
@@ -646,7 +648,8 @@ async def test_a_youtube_pair_goes_to_the_topic_of_its_seed_s_language(
     await deliver(database, sender)
 
     [card] = sender.sent
-    assert card[1].topic_id == (TOPIC_RU if ru == SEED_N else TOPIC_EN)
+    assert card[1].chat_id == 700099
+    assert card[1].topic_id is None
     assert headings(sender.sent) == [headings_from(YOUTUBE)]
     assert (
         card[0].splitlines()[1] == "В описании "
@@ -878,7 +881,8 @@ async def test_a_candidate_s_card_a_press_could_not_send_is_sent_under_the_pair(
     assert stats.families == 1
     [card] = sender.sent
     assert card[0] == candidate_card(platform)
-    assert card[1].topic_id == platform.topic
+    assert card[1].chat_id == 700099
+    assert card[1].topic_id is None
     assert card[2] is False
     assert card[3] == first_step(offer_id, offers=platform.pressed_on)
     assert card[4] == 501

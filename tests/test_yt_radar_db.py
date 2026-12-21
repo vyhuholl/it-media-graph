@@ -727,12 +727,29 @@ async def test_copies_go_to_started_subscribers_alone(
     async with database.session() as session:
         session.add_all(
             [
-                BotSubscriber(subscriber="started", started_at=NOW),
                 BotSubscriber(
-                    subscriber="stopped", started_at=NOW, stopped_at=NOW
+                    subscriber="started", chat_id=700001, started_at=NOW
                 ),
                 BotSubscriber(
-                    subscriber="never", started_at=NOW, stopped_at=NOW
+                    subscriber="stopped",
+                    chat_id=700002,
+                    started_at=NOW,
+                    stopped_at=NOW,
+                ),
+                BotSubscriber(
+                    subscriber="unstarted", chat_id=700003, started_at=None
+                ),
+                BotSubscriber(
+                    subscriber="revoked",
+                    chat_id=700004,
+                    started_at=NOW,
+                    revoked_at=NOW,
+                ),
+                BotSubscriber(
+                    subscriber="expired",
+                    chat_id=700005,
+                    started_at=NOW,
+                    expires_at=NOW,
                 ),
             ]
         )

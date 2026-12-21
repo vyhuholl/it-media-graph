@@ -127,20 +127,30 @@ def test_a_given_address_reaches_the_session(
     assert api.base == "http://stub.invalid:8081/bot{token}/{method}"
 
 
+ADMIN = 700099
+
+
 def command_from(
     chat_id: int,
     *,
     text: str,
     kind: str = "private",
     topic: int | None = None,
+    user_id: int | None = None,
 ) -> Update:
     """A command from some chat, as aiogram would deliver it."""
+    sender_id = (
+        user_id
+        if user_id is not None
+        else (ADMIN if kind != "private" else chat_id)
+    )
     return Update(
         update_id=1,
         message=Message(
             message_id=1,
             date=datetime(2026, 8, 4, 12, 0, tzinfo=UTC),
             chat=Chat(id=chat_id, type=kind, is_forum=topic is not None),
+            from_user=User(id=sender_id, is_bot=False, first_name="someone"),
             text=text,
             message_thread_id=topic,
             is_topic_message=topic is not None or None,
@@ -153,19 +163,26 @@ def command_from(
     )
 
 
-def press_from(chat_id: int, *, data: str) -> Update:
+def press_from(
+    chat_id: int,
+    *,
+    data: str,
+    user_id: int | None = None,
+    chat_type: str = "supergroup",
+) -> Update:
     """A press on a button under one of the bot's messages."""
+    sender_id = user_id if user_id is not None else ADMIN
     return Update(
         update_id=2,
         callback_query=CallbackQuery(
             id="1",
-            from_user=User(id=7, is_bot=False, first_name="someone"),
+            from_user=User(id=sender_id, is_bot=False, first_name="someone"),
             chat_instance="1",
             data=data,
             message=Message(
                 message_id=33,
                 date=datetime(2026, 8, 4, 12, 0, tzinfo=UTC),
-                chat=Chat(id=chat_id, type="supergroup"),
+                chat=Chat(id=chat_id, type=chat_type),
                 text="an offer's card",
             ),
         ),
@@ -269,13 +286,16 @@ async def feed(
     *,
     bot: Bot | None = None,
     destinations: list[Destination] | None = None,
+    admin_id: int = ADMIN,
 ) -> tuple[object, OfflineSession]:
     """Drive one update through a real dispatcher — of the configured
     destinations, on a bot of the caller's where one is given. Returns the
     outcome and what the bot asked of the Bot API."""
     database = Database(database_url)
     try:
-        dispatcher = build_dispatcher(database, destinations or ALL)
+        dispatcher = build_dispatcher(
+            database, destinations or ALL, admin_id=admin_id
+        )
         bot = bot if bot is not None else offline_bot()
         session: OfflineSession = bot.session  # type: ignore[assignment]
         try:
@@ -294,9 +314,18 @@ async def status(
     text: str = "/status",
     kind: str = "private",
     topic: int | None = None,
+    user_id: int | None = None,
 ) -> tuple[object, list[str]]:
+    sender_id = (
+        user_id
+        if user_id is not None
+        else (ADMIN if chat_id == CHAT else chat_id)
+    )
     outcome, session = await feed(
-        database_url, command_from(chat_id, text=text, kind=kind, topic=topic)
+        database_url,
+        command_from(
+            chat_id, text=text, kind=kind, topic=topic, user_id=sender_id
+        ),
     )
     return outcome, session.sent
 
@@ -395,7 +424,7 @@ async def test_general_is_answered_too(database_url: str) -> None:
 
 async def test_a_press_from_a_stranger_is_ignored(database_url: str) -> None:
     outcome, session = await feed(
-        database_url, press_from(STRANGER, data="rv:12:seed")
+        database_url, press_from(STRANGER, data="rv:12:seed", user_id=STRANGER)
     )
 
     assert outcome is UNHANDLED
@@ -509,10 +538,12 @@ async def status_under(
 ) -> list[str]:
     database = Database(database_url)
     try:
-        dispatcher = build_dispatcher(database, destinations)
+        dispatcher = build_dispatcher(database, destinations, admin_id=ADMIN)
         bot = offline_bot()
         session: OfflineSession = bot.session  # type: ignore[assignment]
-        await dispatcher.feed_update(bot, command_from(CHAT, text="/status"))
+        await dispatcher.feed_update(
+            bot, command_from(CHAT, text="/status", user_id=ADMIN)
+        )
         return session.sent
     finally:
         await database.dispose()
@@ -638,7 +669,7 @@ CARD = (
     "<b>Fake Rising</b>"
 )
 PRESSER = User(
-    id=7007, is_bot=False, first_name="Fakename", username="fake_presser"
+    id=ADMIN, is_bot=False, first_name="Fakename", username="fake_presser"
 )
 
 
@@ -1348,12 +1379,13 @@ async def test_open_access_button_listed_unlisted_quiet_blocked_and_stranger(
     from aiogram.exceptions import TelegramForbiddenError
 
     from itgraph.bot.copy import (
+        ACCESS_ALREADY_ACTIVE,
         ACCESS_BLOCKED,
-        ACCESS_NOT_LISTED,
+        ACCESS_GRANTED_QUIET_HOURS,
         ACCESS_OPENED,
-        ACCESS_QUIET_HOURS,
     )
     from itgraph.config import settings
+    from itgraph.db.bot_subscriptions import is_active_subscriber
 
     applicant = 8880001
     day = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)  # 15:00 MSK
@@ -1364,38 +1396,65 @@ async def test_open_access_button_listed_unlisted_quiet_blocked_and_stranger(
 
     database = Database(database_url)
     try:
-        # Not listed yet: callback explains, nothing sent.
-        monkeypatch.setattr(settings, "bot_subscriber_ids", ())
-        dp = build_dispatcher(database, ALL, now=lambda: day)
+        dp = build_dispatcher(database, ALL, admin_id=ADMIN, now=lambda: day)
         s = OfflineSession()
         b = bot_on(s)
         try:
-            await dp.feed_update(b, press_from(CHAT, data=f"ea:{applicant}"))
-            assert answered(s) == [ACCESS_NOT_LISTED]
-            assert calls(s, "SendMessage") == []
-            # Stranger press is UNHANDLED.
+            # Non-admin press is UNHANDLED.
             outcome = await dp.feed_update(
-                b, press_from(STRANGER, data=f"ea:{applicant}")
+                b,
+                press_from(STRANGER, data=f"ea:{applicant}", user_id=STRANGER),
             )
             assert outcome is UNHANDLED
+            assert calls(s, "SendMessage") == []
+
+            # Admin press in daytime activates subscription, sends DM, strips button.
+            await dp.feed_update(b, press_from(ADMIN, data=f"ea:{applicant}"))
+            sent = calls(s, "SendMessage")
+            assert len(sent) == 1
+            assert sent[0].chat_id == applicant
+            assert sent[0].text == ACCESS_OPENED
+            edits = calls(s, "EditMessageReplyMarkup")
+            assert len(edits) == 1
+            assert edits[0].reply_markup is None
+            assert answered(s) == [None]
+            async with database.session() as db_sess:
+                assert await is_active_subscriber(db_sess, applicant, now=day)
+
+            # Repeat press reports already active.
+            before_ans = len(s.calls)
+            await dp.feed_update(b, press_from(ADMIN, data=f"ea:{applicant}"))
+            assert [
+                getattr(c, "text", None)
+                for c in s.calls[before_ans:]
+                if type(c).__name__ == "AnswerCallbackQuery"
+            ] == [ACCESS_ALREADY_ACTIVE]
         finally:
             await b.session.close()
 
-        # Quiet hours: nothing sent, callback says so.
-        monkeypatch.setattr(settings, "bot_subscriber_ids", (applicant,))
-        dp_night = build_dispatcher(database, ALL, now=lambda: night)
+        # Quiet hours: activates subscription without sending welcome DM.
+        night_applicant = applicant + 1
+        dp_night = build_dispatcher(
+            database, ALL, admin_id=ADMIN, now=lambda: night
+        )
         s_night = OfflineSession()
         b_night = bot_on(s_night)
         try:
             await dp_night.feed_update(
-                b_night, press_from(CHAT, data=f"ea:{applicant}")
+                b_night, press_from(ADMIN, data=f"ea:{night_applicant}")
             )
-            assert answered(s_night) == [ACCESS_QUIET_HOURS]
+            assert answered(s_night) == [ACCESS_GRANTED_QUIET_HOURS]
             assert calls(s_night, "SendMessage") == []
+            async with database.session() as db_sess:
+                assert await is_active_subscriber(
+                    db_sess, night_applicant, now=night
+                )
         finally:
             await b_night.session.close()
 
-        # Telegram refuses (blocked): callback says so.
+        # Telegram refuses (blocked): activates subscription and reports block.
+        blocked_applicant = applicant + 2
+
         class BlockSendSession(OfflineSession):
             async def make_request(
                 self,
@@ -1413,28 +1472,14 @@ async def test_open_access_button_listed_unlisted_quiet_blocked_and_stranger(
         b_block = bot_on(s_block)
         try:
             await dp.feed_update(
-                b_block, press_from(CHAT, data=f"ea:{applicant}")
+                b_block, press_from(ADMIN, data=f"ea:{blocked_applicant}")
             )
             assert answered(s_block) == [ACCESS_BLOCKED]
+            async with database.session() as db_sess:
+                assert await is_active_subscriber(
+                    db_sess, blocked_applicant, now=day
+                )
         finally:
             await b_block.session.close()
-
-        # Listed and daytime: sends message once and strips the button.
-        s_ok = OfflineSession()
-        b_ok = bot_on(s_ok)
-        try:
-            await dp.feed_update(
-                b_ok, press_from(CHAT, data=f"ea:{applicant}")
-            )
-            sent = calls(s_ok, "SendMessage")
-            assert len(sent) == 1
-            assert sent[0].chat_id == applicant
-            assert sent[0].text == ACCESS_OPENED
-            edits = calls(s_ok, "EditMessageReplyMarkup")
-            assert len(edits) == 1
-            assert edits[0].reply_markup is None
-            assert answered(s_ok) == [None]
-        finally:
-            await b_ok.session.close()
     finally:
         await database.dispose()

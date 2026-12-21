@@ -21,6 +21,7 @@ from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from sqlalchemy import text
 from test_bot_handlers import (
+    ADMIN,
     ALL,
     CHAT,
     STRANGER,
@@ -51,7 +52,7 @@ from itgraph.db.session import Database
 from itgraph.db.yt_channels import store_payloads
 
 PRESSER = User(
-    id=7009, is_bot=False, first_name="Fakename", username="fake_presser"
+    id=ADMIN, is_bot=False, first_name="Fakename", username="fake_presser"
 )
 # The messages the two cards went in, as the seed keeps their ids.
 PAIR_MESSAGE, REVIEW_MESSAGE = 501, 502
@@ -339,7 +340,7 @@ async def test_yes_on_a_pair_with_a_candidate_sends_its_card_at_once(
     assert pair.text == f"{pair_text(platform)}\n\n{FAMILY}"
     (card,) = calls(session, "SendMessage")
     assert card.chat_id == CHAT
-    assert card.message_thread_id == topic
+    assert card.message_thread_id is None
     # Under the pair's card.
     assert card.reply_parameters.message_id == PAIR_MESSAGE
     # The candidate's card, both of its channels linked.
@@ -400,6 +401,17 @@ async def test_a_refused_card_is_counted_and_sent_by_the_next_pass(
             (queue, [one for one in ALL if one.platform is queue.platform])
             for queue in (TelegramQueue(), YoutubeQueue())
         ],
+        admin=Destination(
+            key="admin",
+            platform=ALL[0].platform,
+            chat_id=ADMIN,
+            topic_id=None,
+            daily_cap=0,
+            quiet_from=2,
+            quiet_to=7,
+            digest_hour=0,
+            zone="Europe/Moscow",
+        ),
     )
 
     assert offers_of(sender.sent) == [offer_id]

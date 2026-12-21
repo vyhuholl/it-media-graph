@@ -1026,6 +1026,7 @@ def bot() -> None:
     from itgraph.bot.app import BotStats, run_bot, supervise
     from itgraph.bot.applications import Applications
     from itgraph.bot.destinations import (
+        admin_destination,
         telegram_destination,
         youtube_destinations,
     )
@@ -1043,6 +1044,7 @@ def bot() -> None:
     # environment: `itgraph --help` has to work on a machine that has no
     # `.env` yet, and a module-level `settings` would make it exit 1.
     from itgraph.config import settings
+    from itgraph.db.bot_subscriptions import bootstrap_subscribers
     from itgraph.db.session import Database
 
     if settings.telegram_bot_token is None or settings.alert_chat_id is None:
@@ -1064,10 +1066,21 @@ def bot() -> None:
             err=True,
         )
         raise typer.Exit(1)
+    if settings.bot_admin_id is None:
+        typer.secho(
+            "BOT_ADMIN_ID must be set: manual-review cards, early-access "
+            "applications, /status, and the admin menu are restricted to it; "
+            "see the bot section of src/itgraph/README.md.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
 
     token = settings.telegram_bot_token.get_secret_value()
     telegram_chat = telegram_destination(settings)
+    admin_chat = admin_destination(settings)
     assert telegram_chat is not None  # checked above
+    assert admin_chat is not None  # checked above
     destinations = [telegram_chat, *youtube_destinations(settings).values()]
 
     # Which role the bot connects as is its workload's to say: the role
@@ -1086,9 +1099,7 @@ def bot() -> None:
         sender = BotSender(telegram)
         stats = BotStats()
         searcher = Searcher(url, stats=stats)
-        applications = Applications(
-            database, sender, telegram_chat, stats=stats
-        )
+        applications = Applications(database, sender, admin_chat, stats=stats)
         stop = asyncio.Event()
         dispatcher = build_dispatcher(
             database,
@@ -1096,8 +1107,21 @@ def bot() -> None:
             searcher=searcher,
             applications=applications,
             stats=stats,
+            admin_id=admin_chat.chat_id,
         )
         try:
+            if settings.bot_subscriber_ids:
+                async with database.session() as session:
+                    seeded = await bootstrap_subscribers(
+                        session,
+                        settings.bot_subscriber_ids,
+                        at=datetime.now(UTC),
+                    )
+                if seeded:
+                    logging.getLogger("itgraph.bot").info(
+                        "bootstrapped %d legacy subscriber(s) into bot_subscribers",
+                        seeded,
+                    )
             # Before anything is delivered, listened for or polled: a chat
             # the bot cannot reach is refused now, by the setting an
             # operator changes, rather than at the first alert for it.

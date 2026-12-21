@@ -295,9 +295,14 @@ async def test_copies_go_to_started_subscribers_only(
     async with database.session() as session:
         session.add_all(
             [
-                BotSubscriber(subscriber="started", started_at=NOW),
                 BotSubscriber(
-                    subscriber="stopped", started_at=NOW, stopped_at=NOW
+                    subscriber="started", chat_id=101, started_at=NOW
+                ),
+                BotSubscriber(
+                    subscriber="stopped",
+                    chat_id=102,
+                    started_at=NOW,
+                    stopped_at=NOW,
                 ),
             ]
         )
@@ -319,7 +324,9 @@ async def test_a_covered_candidate_makes_no_copy(database: Database) -> None:
         database, number=101, raised_at=NOW - timedelta(hours=3)
     )
     async with database.session() as session:
-        session.add(BotSubscriber(subscriber="started", started_at=NOW))
+        session.add(
+            BotSubscriber(subscriber="started", chat_id=101, started_at=NOW)
+        )
         session.add(
             Channel(
                 tg_id=11,

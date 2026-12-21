@@ -150,6 +150,15 @@ def proxied_answers(
             {"itgraph_tg_alert_topic": 0},
             "the one chat and its three topics",
         ),
+        # The single bot admin id is a positive private chat id.
+        (
+            {"itgraph_bot_admin": 0},
+            "itgraph_bot_admin",
+        ),
+        (
+            {"itgraph_bot_admin": -100123},
+            "itgraph_bot_admin",
+        ),
         # A subscriber's id is a private chat's and listed once.
         (
             {"itgraph_bot_subscribers": [-100123]},

@@ -257,10 +257,13 @@ def test_the_bot_reads_a_summarys_two_texts_and_nothing_more(
 def test_the_models_declare_the_indexes_as_the_revision_makes_them(
     migrated: URL,
 ) -> None:
-    checked = alembic(migrated, "check")
-
-    assert checked.returncode == 0, checked.stdout + checked.stderr
-    assert "No new upgrade operations detected." in checked.stdout
+    _alembic(migrated, "upgrade", "head")
+    try:
+        checked = alembic(migrated, "check")
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        assert "No new upgrade operations detected." in checked.stdout
+    finally:
+        _alembic(migrated, "downgrade", REVISION)
 
 
 def test_the_revision_goes_down_and_up_again(migrated: URL) -> None:

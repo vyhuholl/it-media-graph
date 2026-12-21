@@ -404,7 +404,7 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 #### Scenario: The bot's pod
 
 - **WHEN** the bot's pod is rendered
-- **THEN** it holds its own database role's URL, the bot's token, the alert chat's id, the ids of its three topics — Telegram's, English and Russian — the ids of its subscribers, and, when webhook routing is configured, `TELEGRAM_WEBHOOK_SECRET`
+- **THEN** it holds its own database role's URL, the bot's token, the alert chat's id, the ids of its three topics — Telegram's, English and Russian — `BOT_ADMIN_ID`, the legacy bootstrap list `BOT_SUBSCRIBER_IDS`, `BOT_SEARCH_HASH_KEY`, and, when webhook routing is configured, `TELEGRAM_WEBHOOK_SECRET`
 - **AND** no superuser URL, Telegram API credential, proxy password, B2 key, YouTube key or summaries key
 
 #### Scenario: The analysis jobs
@@ -416,24 +416,30 @@ Each workload's pods SHALL receive only the configuration that workload reads. A
 
 - **WHEN** the collector's pod is rendered
 - **THEN** it holds the database's URL, the Telegram API credentials and the proxy's settings
-- **AND** no bot token, webhook secret, B2 key, YouTube key, summaries key or alert chat id
+- **AND** no bot token, webhook secret, B2 key, YouTube key, summaries key, alert chat id or bot admin id
 
 #### Scenario: The subtitles job
 
 - **WHEN** the subtitles job's pod is rendered
 - **THEN** it holds the database's URL and the second proxy's settings
-- **AND** no Telegram API credential, no YouTube key, no summaries key, no bot token, no webhook secret, no alert chat id and no password of the collector's proxy
+- **AND** no Telegram API credential, no YouTube key, no summaries key, no bot token, no webhook secret, no alert chat id, no bot admin id and no password of the collector's proxy
 
 #### Scenario: The summaries job
 
 - **WHEN** the summaries job's pod is rendered
 - **THEN** it holds the database's URL, the summaries' key and the provider's settings
-- **AND** no Telegram API credential, no password of either proxy, no YouTube key, no bot token, no webhook secret and no alert chat id
+- **AND** no Telegram API credential, no password of either proxy, no YouTube key, no bot token, no webhook secret, no alert chat id and no bot admin id
 
 #### Scenario: A new bot token
 
 - **WHEN** the bot's token changes and the role runs
 - **THEN** the bot restarts and the collector does not
+
+#### Scenario: A new bot admin id
+
+- **WHEN** `itgraph_bot_admin` changes and the role runs
+- **THEN** the bot restarts and no other workload does
+- **AND** no workload or Secret other than `itgraph-bot` holds `BOT_ADMIN_ID`
 
 #### Scenario: A new webhook secret
 

@@ -2204,6 +2204,7 @@ def loops(
         "bot_search_hash_key",
         SecretStr("testsearchkeynotrealforthebot"),
     )
+    monkeypatch.setattr(live_settings, "bot_admin_id", 700099)
     monkeypatch.setattr(live_settings, "telegram_alert_topic", 7100)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_en", 7101)
     monkeypatch.setattr(live_settings, "youtube_alert_topic_ru", 7102)

@@ -2,7 +2,7 @@
 pressed through the dispatcher.
 
 The pass is the platforms' (`test_family_delivery.py`'s) with a third
-source behind it: a cross pair's card goes to Telegram's destination, after
+source behind it: a cross pair's card goes to the admin DM, after
 Telegram's own pairs' cards, and says over both platforms what confirming
 the pair would join. A press on it goes as `test_bot_family_handlers`'
 presses do on theirs. What is the pairs' own is a YouTube side the
@@ -29,6 +29,7 @@ from test_bot_family_handlers import (
     holds,
 )
 from test_bot_handlers import (
+    ADMIN,
     ALL,
     CHAT,
     OfflineSession,
@@ -194,8 +195,8 @@ async def test_a_cross_pair_s_card_goes_to_telegram_s_destination(
     database: Database, language: str
 ) -> None:
     """Whatever the language of the YouTube seed — which chooses the topic
-    of a YouTube pair's card: a pair across the platforms goes to
-    Telegram's destination, and to no topic of YouTube's."""
+    of a YouTube alert: a pair across the platforms goes to the admin DM,
+    with no topic."""
     await sown(database)
     async with database.session() as session:
         record = await session.get(YtChannel, X1)
@@ -208,7 +209,8 @@ async def test_a_cross_pair_s_card_goes_to_telegram_s_destination(
 
     [card] = sender.sent
     assert card[1].platform is Platform.TELEGRAM
-    assert card[1].topic_id == TOPIC_TELEGRAM
+    assert card[1].chat_id == ADMIN
+    assert card[1].topic_id is None
     assert card[0] == CARD
     # No link preview: a card of two links previews neither.
     assert card[2] is False
@@ -446,7 +448,8 @@ async def test_the_telegram_destination_sends_telegram_s_cards_and_then_the_cros
         "cf",
         "cf",
     ]
-    assert {card[1].topic_id for card in sender.sent} == {TOPIC_TELEGRAM}
+    assert {card[1].chat_id for card in sender.sent} == {ADMIN}
+    assert {card[1].topic_id for card in sender.sent} == {None}
 
 
 # --- a card that lost its question says so ---------------------------------
@@ -970,8 +973,7 @@ async def test_a_candidate_s_card_a_press_could_not_send_is_sent_by_the_next_pas
 ) -> None:
     """Telegram refused it at the press: the attempt is counted in the
     group of the reviewed channel's platform, and the next pass sends the
-    card under the pair's, to Telegram's destination — and no pass sends
-    it twice."""
+    card under the pair's, to the admin DM — and no pass sends it twice."""
     candidate = await to_review(database, reviewed)
     group = candidate.group
 
@@ -1004,7 +1006,8 @@ async def test_a_candidate_s_card_a_press_could_not_send_is_sent_by_the_next_pas
     assert offers_of(sender.sent) == [candidate.offer_id]
     [card] = sender.sent
     assert card[0] == candidate.card
-    assert card[1].topic_id == TOPIC_TELEGRAM
+    assert card[1].chat_id == ADMIN
+    assert card[1].topic_id is None
     assert card[3] == first_step(
         candidate.offer_id, Offers.CROSS, youtube=group == "yt"
     )

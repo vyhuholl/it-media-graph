@@ -7,6 +7,7 @@ from itgraph.bot.copy import (
     DESCRIPTION_PROFILE,
     PRIVACY_URL,
     TERMS_URL,
+    all_admin_prose,
     all_buttons,
     all_prose,
 )
@@ -14,6 +15,10 @@ from itgraph.bot.search import _LANG_CHOICES, _PERIOD_CHOICES, _SOURCE_CHOICES
 
 _FORMAL_YOU = re.compile(
     r"\b(?:вы|вас|вам|вами|ваш|ваша|ваше|ваши|вашего|вашей|вашему|вашим|ваших|вашу)\b",
+    re.IGNORECASE,
+)
+_INFORMAL_YOU = re.compile(
+    r"\b(?:ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|твоего|твоей|твоему|твоим|твоих|твою)\b",
     re.IGNORECASE,
 )
 _JARGON = re.compile(
@@ -53,6 +58,13 @@ def test_no_formal_address_or_jargon_in_prose() -> None:
     for text in all_prose():
         assert _FORMAL_YOU.search(text) is None, f"formal address in {text!r}"
         assert _JARGON.search(text) is None, f"jargon in {text!r}"
+
+
+def test_no_informal_address_in_admin_prose() -> None:
+    for text in all_admin_prose():
+        assert _INFORMAL_YOU.search(text) is None, (
+            f"informal address in {text!r}"
+        )
 
 
 def test_profile_texts_fit_botfather_limits_and_links() -> None:

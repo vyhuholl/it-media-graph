@@ -55,10 +55,34 @@ async def subscribers(database_url: str) -> list[str]:
         await database.dispose()
 
 
+async def _grant(
+    database_url: str, chat_id: int, *, started: bool = False
+) -> None:
+    from itgraph.db.bot_subscriptions import grant_subscription, subscriber_key
+    from itgraph.db.yt_radar import start_subscriber
+
+    database = Database(database_url)
+    try:
+        async with database.session() as session:
+            await grant_subscription(
+                session,
+                chat_id=chat_id,
+                at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            )
+            if started:
+                await start_subscriber(
+                    session,
+                    subscriber=subscriber_key(chat_id),
+                    at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+                )
+    finally:
+        await database.dispose()
+
+
 async def test_a_listed_start_is_answered_and_recorded(
     database_url: str, monkeypatch
 ) -> None:
-    monkeypatch.setattr(settings, "bot_subscriber_ids", (SUBSCRIBER,))
+    await _grant(database_url, SUBSCRIBER)
 
     _, session = await feed(
         database_url, command_from(SUBSCRIBER, text="/start")
@@ -115,13 +139,19 @@ async def test_a_start_in_the_alert_chat_starts_nothing(
 async def test_a_press_in_a_listed_chat_is_answered_there(
     database_url: str, monkeypatch
 ) -> None:
-    monkeypatch.setattr(settings, "bot_subscriber_ids", (SUBSCRIBER,))
+    await _grant(database_url, SUBSCRIBER, started=True)
     alert = await alerted_video(
         Database(database_url), 1, lang=YtLang.EN, route=YtAlertRoute.EN
     )
 
     _, session = await feed(
-        database_url, press_from(SUBSCRIBER, data=f"yt:{alert}")
+        database_url,
+        press_from(
+            SUBSCRIBER,
+            data=f"yt:{alert}",
+            user_id=SUBSCRIBER,
+            chat_type="private",
+        ),
     )
 
     sent = [
@@ -162,7 +192,7 @@ class _VectorCaptureSearcher:
 async def test_similar_button_blends_summary_and_title_and_handles_missing(
     database_url: str, monkeypatch
 ) -> None:
-    monkeypatch.setattr(settings, "bot_subscriber_ids", (SUBSCRIBER,))
+    await _grant(database_url, SUBSCRIBER, started=True)
     monkeypatch.setattr(settings, "youtube_summaries_model", "fake-summarizer")
     database = Database(database_url)
     now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
@@ -247,7 +277,13 @@ async def test_similar_button_blends_summary_and_title_and_handles_missing(
         try:
             # With summary: blended at SUMMARY_WEIGHT.
             await dp.feed_update(
-                bot, press_from(SUBSCRIBER, data=f"sm:{vid_with}")
+                bot,
+                press_from(
+                    SUBSCRIBER,
+                    data=f"sm:{vid_with}",
+                    user_id=SUBSCRIBER,
+                    chat_type="private",
+                ),
             )
             expected = SUMMARY_WEIGHT * np.array(
                 [0.0, 1.0, 0, 0, 0, 0, 0, 0], dtype=np.float32
@@ -266,7 +302,13 @@ async def test_similar_button_blends_summary_and_title_and_handles_missing(
 
             # Without summary: title vector alone.
             await dp.feed_update(
-                bot, press_from(SUBSCRIBER, data=f"sm:{vid_without}")
+                bot,
+                press_from(
+                    SUBSCRIBER,
+                    data=f"sm:{vid_without}",
+                    user_id=SUBSCRIBER,
+                    chat_type="private",
+                ),
             )
             assert searcher.vectors[1][0] == vid_without
             assert np.allclose(
@@ -277,7 +319,13 @@ async def test_similar_button_blends_summary_and_title_and_handles_missing(
 
             # Stranger press is UNHANDLED.
             outcome = await dp.feed_update(
-                bot, press_from(STRANGER, data=f"sm:{vid_with}")
+                bot,
+                press_from(
+                    STRANGER,
+                    data=f"sm:{vid_with}",
+                    user_id=STRANGER,
+                    chat_type="private",
+                ),
             )
             assert outcome is UNHANDLED
         finally:
@@ -291,7 +339,13 @@ async def test_similar_button_blends_summary_and_title_and_handles_missing(
         b_empty = bot_on(s_empty)
         try:
             await empty_dp.feed_update(
-                b_empty, press_from(SUBSCRIBER, data=f"sm:{vid_with}")
+                b_empty,
+                press_from(
+                    SUBSCRIBER,
+                    data=f"sm:{vid_with}",
+                    user_id=SUBSCRIBER,
+                    chat_type="private",
+                ),
             )
             assert "не нашлось" in s_empty.sent[-1]
         finally:

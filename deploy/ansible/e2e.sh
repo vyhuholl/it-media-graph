@@ -2226,12 +2226,11 @@ telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
 	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
 	message: {message_id: 24, date: $at, chat: {id: 100000002, type: "private"}, text: "about"}}}')"
 ea_arrived() {
-	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
-		and .fields.message_thread_id == "7303"
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093"
 		and (.fields.text | contains("100000002"))
 		and (.fields.text | contains("tg://user?id=100000002")))] | length == 1' >/dev/null
 }
-until_true 60 'the early-access application did not reach the Telegram topic' ea_arrived
+until_true 60 'the early-access application did not reach the admin DM' ea_arrived
 
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
 	id: "e2e-similar", chat_instance: "1", data: "sm:e2eRadarP01",
@@ -2252,8 +2251,8 @@ kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back with the applicant listed'
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
 	id: "e2e-ea-open", chat_instance: "1", data: "ea:100000002",
-	from: {id: 555, is_bot: false, first_name: "Operator"},
-	message: {message_id: 30, date: $at, chat: {id: -100000003, type: "supergroup"}, message_thread_id: 7303, text: "app"}}}')"
+	from: {id: 100000093, is_bot: false, first_name: "Admin"},
+	message: {message_id: 30, date: $at, chat: {id: 100000093, type: "private"}, text: "app"}}}')"
 access_opened() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
 		and (.fields.text | contains("Доступ открыт")))] | length == 1' >/dev/null
@@ -2266,6 +2265,7 @@ psql_in "$namespace" "
 	DELETE FROM tg_channels WHERE tg_id IN (9900000001, 9900000002);
 	DELETE FROM yt_raw_videos WHERE video_id LIKE 'e2eRadar%';
 	DELETE FROM bot_subscribers;
+	DELETE FROM bot_known_chats;
 	DELETE FROM bot_search_trials" >/dev/null
 kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR- YOUTUBE_RADAR_QUIET_TO_HOUR- >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null

@@ -1,12 +1,11 @@
-"""Sending YouTube's rising offers: a card each, to its topic, with
-buttons.
+"""Delivering YouTube's rising offers to the admin DM (`youtube-rising-review`).
 
-The Bot API is a recorder. Ids, handles and titles are fake and spelled
-so.
+Checks rendering, rank order, quiet hours, independence from alert caps,
+retry on refusal, and closing offers already reviewed elsewhere.
 """
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -15,40 +14,36 @@ from yt_alert_seed import seed_alert, seed_channel
 from itgraph.bot.app import BotStats, Sender, deliver_once
 from itgraph.bot.destinations import Destination
 from itgraph.bot.tg_review import Keyboard
-from itgraph.bot.yt_review import first_step
 from itgraph.config import settings
 from itgraph.db.models import (
     ChannelStatus,
-    YtChannel,
     YtChannelKind,
-    YtDiscoverySource,
     YtLang,
-    YtRawChannel,
     YtRisingOffer,
     YtRisingOfferDay,
 )
 from itgraph.db.session import Database
 from itgraph.db.yt_channels import Review, mark_channel
 
-CHAT = -100000000000017
+NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
+DAY = NOW.date()
+CHAT = -1001
+ADMIN = 700099
 TOPIC_EN = 11
 TOPIC_RU = 12
-NOW = datetime(2026, 11, 19, 8, 0, tzinfo=UTC)  # 11:00 in Moscow
-DAY = date(2026, 11, 19)
-
 LINKED_RU = "UCfakeRisingLinks0000001"
 LINKED_NEW = "UCfakeRisingLinks0000002"
 
 
 class CardRecorder(Sender):
-    """Remembers each message with its preview and its buttons; topics
-    in ``refuse`` raise, as a deleted topic does."""
+    """Records each card sent to the admin DM; raises when ``fail`` is set."""
 
-    def __init__(self, *, refuse: frozenset[int] = frozenset()) -> None:
+    def __init__(self, *, fail: bool = False) -> None:
         self.sent: list[
             tuple[str, Destination, str | None, Keyboard | None]
         ] = []
-        self.refuse = refuse
+        self.alerts: list[Destination] = []
+        self.fail = fail
         self.calls = 0
 
     async def send(
@@ -61,19 +56,28 @@ class CardRecorder(Sender):
         keyboard: Keyboard | None = None,
     ) -> None:
         self.calls += 1
-        if destination.topic_id in self.refuse:
-            raise RuntimeError("the topic is gone")
-        assert destination.chat_id == CHAT
+        if self.fail:
+            raise RuntimeError("admin DM unreachable")
+        if destination.chat_id == CHAT:
+            self.alerts.append(destination)
+            return
+        assert destination.chat_id == ADMIN
+        assert destination.topic_id is None
         self.sent.append((text, destination, preview_url, keyboard))
 
 
 @pytest.fixture(autouse=True)
 def configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The chat and both YouTube topics, quiet hours off, in UTC."""
+    """The chat, both YouTube topics, and admin DM; quiet hours off."""
     monkeypatch.setattr(settings, "alert_chat_id", CHAT)
+    monkeypatch.setattr(settings, "bot_admin_id", ADMIN)
     monkeypatch.setattr(settings, "telegram_alert_topic", None)
     monkeypatch.setattr(settings, "youtube_alert_topic_en", TOPIC_EN)
     monkeypatch.setattr(settings, "youtube_alert_topic_ru", TOPIC_RU)
+    monkeypatch.setattr(settings, "alert_quiet_from_hour", 0)
+    monkeypatch.setattr(settings, "alert_quiet_to_hour", 0)
+    monkeypatch.setattr(settings, "alert_digest_hour", 23)
+    monkeypatch.setattr(settings, "watch_timezone", "UTC")
     monkeypatch.setattr(settings, "youtube_alert_quiet_from_hour", 0)
     monkeypatch.setattr(settings, "youtube_alert_quiet_to_hour", 0)
     monkeypatch.setattr(settings, "youtube_alert_digest_hour", 23)
@@ -81,7 +85,6 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def arrange(database: Database) -> None:
-    """A day with no offers yet."""
     async with database.session() as session:
         session.add(YtRisingOfferDay(day=DAY, computed_at=NOW, size_links=3))
         await session.commit()
@@ -96,19 +99,22 @@ async def an_offer(
     families: int | None = None,
     families_before: int | None = None,
 ) -> None:
-    """One offered channel, a candidate record its own."""
     async with database.session() as session:
-        session.add(
-            YtChannel(
-                channel_id=channel,
-                discovered_via=YtDiscoverySource.TELEGRAM,
-            )
+        await session.execute(
+            text(
+                "INSERT INTO yt_channels (channel_id, discovered_via) "
+                "VALUES (:id, 'telegram')"
+            ),
+            {"id": channel},
         )
         if payload is not None:
-            session.add(
-                YtRawChannel(
-                    channel_id=channel, payload=payload, fetched_at=NOW
-                )
+            await session.execute(
+                text(
+                    "INSERT INTO yt_raw_channels "
+                    "(channel_id, payload, fetched_at) "
+                    "VALUES (:id, CAST(:payload AS jsonb), :now)"
+                ),
+                {"id": channel, "payload": json.dumps(payload), "now": NOW},
             )
         session.add(
             YtRisingOffer(
@@ -116,8 +122,8 @@ async def an_offer(
                 channel_id=channel,
                 families=families,
                 families_before=families_before,
-                first_in_window=NOW,
-                discovered_via=YtDiscoverySource.TELEGRAM,
+                first_in_window=NOW - timedelta(days=2),
+                discovered_via="telegram",
                 topic=topic,
                 offered_at=NOW,
             )
@@ -148,7 +154,6 @@ async def deliver(
 
 
 async def state_of(database: Database, channel: str) -> tuple[bool, int]:
-    """The channel's offer: delivered, attempts."""
     async with database.session() as session:
         row = (
             await session.execute(
@@ -175,16 +180,14 @@ def topic_of(sender: CardRecorder) -> list[int | None]:
     return [destination.topic_id for _, destination, _, _ in sender.sent]
 
 
-async def test_a_link_offer_of_a_known_language_reads_it_at_sending(
+async def test_a_russian_offer_goes_to_the_admin_dm(
     database: Database,
 ) -> None:
-    """Offered English by default; the payload fetched since says
-    Russian, and the card follows it to the Russian topic."""
     await arrange(database)
     await an_offer(
         database,
         LINKED_RU,
-        topic="en",
+        topic="ru",
         payload=payload_of(
             "Fake <Rising> & Co", handle="fake_handle", language="ru"
         ),
@@ -195,19 +198,17 @@ async def test_a_link_offer_of_a_known_language_reads_it_at_sending(
 
     await deliver(database, sender)
 
-    assert topic_of(sender) == [TOPIC_RU]
+    assert topic_of(sender) == [None]
     card, _, preview_url, _ = sender.sent[0]
     assert "Fake &lt;Rising&gt; &amp; Co" in card
     assert "3 семьи за 14 дней, 1 раньше" in card
-    # A language a topic takes is not marked: the topic says it.
     assert "Язык" not in card
     assert preview_url == "https://www.youtube.com/@fake_handle"
 
 
-async def test_a_payload_less_link_offer_reads_in_english(
+async def test_a_payload_less_link_offer_goes_to_the_admin_dm(
     database: Database,
 ) -> None:
-    """A day-one card: no payload, no title, the language unknown."""
     await arrange(database)
     await an_offer(
         database,
@@ -220,7 +221,7 @@ async def test_a_payload_less_link_offer_reads_in_english(
 
     await deliver(database, sender)
 
-    assert topic_of(sender) == [TOPIC_EN]
+    assert topic_of(sender) == [None]
     card, _, preview_url, _ = sender.sent[0]
     assert "раньше ни одной" in card
     assert "Язык: не определён" in card
@@ -238,15 +239,11 @@ async def test_a_payload_less_link_offer_reads_in_english(
 async def test_nothing_in_quiet_hours(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "youtube_alert_quiet_from_hour", 2)
-    monkeypatch.setattr(settings, "youtube_alert_quiet_to_hour", 7)
+    monkeypatch.setattr(settings, "alert_quiet_from_hour", 2)
+    monkeypatch.setattr(settings, "alert_quiet_to_hour", 7)
+    monkeypatch.setattr(settings, "watch_timezone", "Europe/Moscow")
     await arrange(database)
-    await an_offer(
-        database,
-        LINKED_NEW,
-        topic="en",
-        families=2,
-    )
+    await an_offer(database, LINKED_NEW, topic="en", families=2)
     sender = CardRecorder()
 
     stats = await deliver(
@@ -260,8 +257,6 @@ async def test_nothing_in_quiet_hours(
 async def test_the_cards_spend_nothing_of_the_topic_s_cap(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A topic that has spent its daily cap of alerts still gets its
-    cards: an offer is no alert."""
     monkeypatch.setattr(settings, "youtube_alert_daily_cap", 1)
     await arrange(database)
     async with database.session() as session:
@@ -270,18 +265,15 @@ async def test_the_cards_spend_nothing_of_the_topic_s_cap(
         )
         for video in (1, 2):
             await seed_alert(session, channel_id=channel, video=video, now=NOW)
-    await an_offer(
-        database,
-        LINKED_NEW,
-        topic="en",
-        families=2,
-    )
+    await an_offer(database, LINKED_NEW, topic="en", families=2)
     sender = CardRecorder()
 
     stats = await deliver(database, sender)
 
-    assert stats.sent == 1  # the cap's one alert
-    assert stats.offers == 1  # and the card, past the cap
+    assert stats.sent == 1
+    assert stats.offers == 1
+    assert [d.topic_id for d in sender.alerts] == [TOPIC_EN]
+    assert [d.chat_id for _, d, _, _ in sender.sent] == [ADMIN]
     async with database.session() as session:
         held = await session.scalar(
             text("SELECT count(*) FROM yt_alerts WHERE held_at IS NOT NULL")
@@ -289,19 +281,11 @@ async def test_the_cards_spend_nothing_of_the_topic_s_cap(
     assert held == 1
 
 
-async def test_a_refused_topic_fails_and_reaches_nowhere_else(
+async def test_a_refused_admin_dm_fails_and_reaches_nowhere_else(
     database: Database,
 ) -> None:
-    """The English topic is gone: its offers fail, nothing of them goes
-    to the Russian topic or to General, and the Russian topic's own
-    cards still go."""
     await arrange(database)
-    await an_offer(
-        database,
-        LINKED_NEW,
-        topic="en",
-        families=2,
-    )
+    await an_offer(database, LINKED_NEW, topic="en", families=2)
     await an_offer(
         database,
         LINKED_RU,
@@ -309,14 +293,14 @@ async def test_a_refused_topic_fails_and_reaches_nowhere_else(
         payload=payload_of("Fake Rising RU", language="ru"),
         families=2,
     )
-    sender = CardRecorder(refuse=frozenset({TOPIC_EN}))
+    sender = CardRecorder(fail=True)
 
     stats = await deliver(database, sender)
 
-    assert stats.offers == 1
-    assert topic_of(sender) == [TOPIC_RU]
+    assert stats.offers == 0
+    assert sender.sent == []
     assert await state_of(database, LINKED_NEW) == (False, 1)
-    assert await state_of(database, LINKED_RU) == (True, 0)
+    assert await state_of(database, LINKED_RU) == (False, 1)
 
 
 async def test_a_failed_card_is_tried_again_and_the_sent_are_not(
@@ -330,7 +314,7 @@ async def test_a_failed_card_is_tried_again_and_the_sent_are_not(
         payload=payload_of("Fake Rising RU", language="ru"),
         families=2,
     )
-    refusing = CardRecorder(refuse=frozenset({TOPIC_RU}))
+    refusing = CardRecorder(fail=True)
 
     await deliver(database, refusing)
 
@@ -339,7 +323,7 @@ async def test_a_failed_card_is_tried_again_and_the_sent_are_not(
     again = CardRecorder()
     await deliver(database, again)
 
-    assert topic_of(again) == [TOPIC_RU]
+    assert topic_of(again) == [None]
     assert await state_of(database, LINKED_RU) == (True, 1)
 
 
@@ -347,12 +331,7 @@ async def test_an_offer_reviewed_elsewhere_is_closed_unsent(
     database: Database,
 ) -> None:
     await arrange(database)
-    await an_offer(
-        database,
-        LINKED_NEW,
-        topic="en",
-        families=2,
-    )
+    await an_offer(database, LINKED_NEW, topic="en", families=2)
     async with database.session() as session:
         await mark_channel(
             session,
@@ -365,26 +344,23 @@ async def test_an_offer_reviewed_elsewhere_is_closed_unsent(
         )
     sender = CardRecorder()
 
-    await deliver(database, sender)
+    stats = await deliver(database, sender)
 
+    assert stats.offers == 0
     assert sender.sent == []
     assert await state_of(database, LINKED_NEW) == (True, 0)
 
 
-async def test_the_cards_carry_the_offer_s_own_buttons(
-    database: Database,
+async def test_a_missing_admin_id_leaves_offers_waiting(
+    database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(settings, "bot_admin_id", None)
     await arrange(database)
-    await an_offer(
-        database,
-        LINKED_NEW,
-        topic="en",
-        families=2,
-    )
+    await an_offer(database, LINKED_NEW, topic="en", families=2)
     sender = CardRecorder()
 
-    await deliver(database, sender)
+    stats = await deliver(database, sender)
 
-    (offer_id,) = await offer_ids(database)
-    _, _, _, keyboard = sender.sent[0]
-    assert keyboard == first_step(offer_id)
+    assert stats.offers == 0
+    assert sender.sent == []
+    assert await state_of(database, LINKED_NEW) == (False, 0)

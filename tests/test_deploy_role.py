@@ -431,6 +431,7 @@ SECRET_KEYS = {
     "TELEGRAM_API_HASH",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_WEBHOOK_SECRET",
+    "BOT_ADMIN_ID",
     "BOT_SEARCH_HASH_KEY",
     "PROXY_PASSWORD",
     "B2_APPLICATION_KEY",
@@ -445,7 +446,7 @@ SECRET_KEYS = {
         (
             "Deployment",
             "itgraph-bot",
-            {"TELEGRAM_BOT_TOKEN", "BOT_SEARCH_HASH_KEY"},
+            {"TELEGRAM_BOT_TOKEN", "BOT_ADMIN_ID", "BOT_SEARCH_HASH_KEY"},
         ),
         ("Deployment", "itgraph-metrics", set()),
         ("CronJob", "itgraph-detect", set()),

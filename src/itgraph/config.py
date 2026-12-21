@@ -651,10 +651,14 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     alert_chat_id: int | None = None
 
-    # The private chats the radar may write to, as chat ids. Given by the
-    # deploy role and held by the bot's pod alone; the database keeps only
-    # a hash of each. Empty is the radar switched off for the bot, and a
-    # listed chat receives nothing until it sends `/start`.
+    # The single bot admin's private chat ID. Given by the deploy role and
+    # held by the bot's pod alone; manual-review cards, early-access
+    # applications, `/status`, and the admin menu are restricted to it.
+    bot_admin_id: int | None = Field(default=None, gt=0)
+
+    # Legacy bootstrap seed of private chat IDs, read once at startup to
+    # populate `bot_subscribers` with unlimited terms for rows missing
+    # `chat_id` or missing entirely. Runtime membership lives in Postgres.
     bot_subscriber_ids: tuple[int, ...] = ()
 
     # The secret the bot hashes a stranger's chat id with, to count the

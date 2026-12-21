@@ -77,6 +77,12 @@ argument_specs:
       itgraph_yt_alert_topic_ru:
         type: int
         description: The alert chat's topic for Russian-language YouTube channels.
+      itgraph_bot_admin:
+        type: int
+        required: true
+        description: >-
+          The single bot admin's private chat ID; manual-review cards, early-access
+          applications, /status, and the admin menu are restricted to it.
       itgraph_bot_subscribers:
         type: list
         elements: int

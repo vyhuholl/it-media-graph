@@ -35,6 +35,7 @@ from itgraph.bot.copy import (
     APPLICATION_ALREADY_SENT,
     APPLICATIONS_FULL,
     BTN_ABOUT,
+    BTN_ADMIN,
     BTN_CANCEL,
     BTN_PRIVACY,
     BTN_REQUEST_ACCESS,
@@ -59,7 +60,6 @@ from itgraph.bot.copy import (
     start_non_subscriber,
     status_non_subscriber,
 )
-from itgraph.bot.radar import subscriber_key
 from itgraph.bot.search import (
     DEFAULT_REPLY_BUTTONS,
     REQUEST_ACCESS_DATA,
@@ -78,6 +78,7 @@ from itgraph.bot.search_render import render_search_page
 from itgraph.bot.searching import Busy
 from itgraph.bot.tg_review import Keyboard
 from itgraph.config import settings
+from itgraph.db.bot_subscriptions import is_active_subscriber, subscriber_key
 from itgraph.db.bot_trials import (
     remaining,
     spend,
@@ -89,7 +90,7 @@ from itgraph.db.session import Database
 from itgraph.db.yt_radar import start_subscriber
 from itgraph.embed.rank import Lists
 
-__all__ = ["SearchRunner", "build_public_router"]
+__all__ = ["SearchRunner", "build_public_router", "reply_default"]
 
 logger = logging.getLogger(__name__)
 
@@ -116,11 +117,15 @@ def _inline_markup(keyboard: Keyboard) -> InlineKeyboardMarkup:
     )
 
 
-def _reply_default() -> ReplyKeyboardMarkup:
+def reply_default(
+    chat_id: int, *, admin_id: int | None
+) -> ReplyKeyboardMarkup:
+    rows = list(DEFAULT_REPLY_BUTTONS)
+    if admin_id is not None and chat_id == admin_id:
+        rows.append((BTN_ADMIN,))
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=label) for label in row]
-            for row in DEFAULT_REPLY_BUTTONS
+            [KeyboardButton(text=label) for label in row] for row in rows
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -184,10 +189,6 @@ def _without_button(
     return InlineKeyboardMarkup(inline_keyboard=kept) if kept else None
 
 
-def _is_listed(chat_id: int) -> bool:
-    return chat_id in settings.bot_subscriber_ids
-
-
 def _message_gone(exc: TelegramBadRequest) -> bool:
     text = exc.message.lower()
     return (
@@ -236,6 +237,9 @@ def build_public_router(
     searcher: SearchRunner | None = None,
     applications: Applications | None = None,
     stats: BotStats | None = None,
+    admin_id: int | None = None,
+    search_mode: set[int] | None = None,
+    clear_admin: Callable[[], None] | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> Router:
     """Router answering private chats for onboarding, search, and early access."""
@@ -244,13 +248,22 @@ def build_public_router(
     router.callback_query.filter(F.message.chat.type == "private")
 
     clock = now or (lambda: datetime.now(UTC))
-    search_mode: set[int] = set()
+    active_search: set[int] = search_mode if search_mode is not None else set()
     records = RecordStore(clock=clock)
 
+    def _default_kb(chat_id: int) -> ReplyKeyboardMarkup:
+        return reply_default(chat_id, admin_id=admin_id)
+
+    async def _is_subscriber(chat_id: int) -> bool:
+        async with database.session() as session:
+            return await is_active_subscriber(session, chat_id, now=clock())
+
     async def enter_search(message: Message, chat_id: int) -> None:
+        if clear_admin is not None and chat_id == admin_id:
+            clear_admin()
         limit = settings.bot_search_trial_queries
-        if _is_listed(chat_id):
-            search_mode.add(chat_id)
+        if await _is_subscriber(chat_id):
+            active_search.add(chat_id)
             await message.answer(
                 search_prompt(None, limit),
                 parse_mode="HTML",
@@ -261,14 +274,14 @@ def build_public_router(
         async with database.session() as session:
             left = await remaining(session, account, limit=limit)
         if left <= 0:
-            search_mode.discard(chat_id)
+            active_search.discard(chat_id)
             await message.answer(
                 quota_exhausted(limit),
                 parse_mode="HTML",
                 reply_markup=_quota_markup(),
             )
             return
-        search_mode.add(chat_id)
+        active_search.add(chat_id)
         await message.answer(
             search_prompt(left, limit),
             parse_mode="HTML",
@@ -278,8 +291,10 @@ def build_public_router(
     @router.message(Command("start"))
     async def start(message: Message) -> None:
         chat_id = message.chat.id
-        search_mode.discard(chat_id)
-        if _is_listed(chat_id):
+        active_search.discard(chat_id)
+        if clear_admin is not None and chat_id == admin_id:
+            clear_admin()
+        if await _is_subscriber(chat_id):
             async with database.session() as session:
                 await start_subscriber(
                     session,
@@ -289,13 +304,13 @@ def build_public_router(
             await message.answer(
                 START_SUBSCRIBER,
                 parse_mode="HTML",
-                reply_markup=_reply_default(),
+                reply_markup=_default_kb(chat_id),
             )
             return
         await message.answer(
             start_non_subscriber(settings.bot_search_trial_queries),
             parse_mode="HTML",
-            reply_markup=_reply_default(),
+            reply_markup=_default_kb(chat_id),
         )
 
     @router.message(F.text == BTN_SEARCH)
@@ -304,17 +319,17 @@ def build_public_router(
 
     @router.message(F.text == BTN_CANCEL)
     async def cancel_search(message: Message) -> None:
-        search_mode.discard(message.chat.id)
+        active_search.discard(message.chat.id)
         await message.answer(
             SEARCH_CANCELLED,
-            reply_markup=_reply_default(),
+            reply_markup=_default_kb(message.chat.id),
         )
 
     @router.message(F.text == BTN_ABOUT)
     async def about(message: Message) -> None:
         chat_id = message.chat.id
         limit = settings.bot_search_trial_queries
-        if _is_listed(chat_id):
+        if await _is_subscriber(chat_id):
             async with database.session() as session:
                 row = (
                     await session.execute(
@@ -326,7 +341,7 @@ def build_public_router(
                         )
                     )
                 ).one_or_none()
-            started = row is not None and row[1] is None
+            started = row is not None and row[0] is not None and row[1] is None
             status_line = (
                 STATUS_SUBSCRIBER if started else STATUS_LISTED_UNSTARTED
             )
@@ -353,18 +368,18 @@ def build_public_router(
     @router.message(F.text & ~F.text.startswith("/"))
     async def plain_text(message: Message) -> None:
         chat_id = message.chat.id
-        if chat_id not in search_mode:
+        if chat_id not in active_search:
             await message.answer(PLAIN_TEXT_OUTSIDE_MODE, parse_mode="HTML")
             return
         query_text = (message.text or "").strip()
-        listed = _is_listed(chat_id)
+        listed = await _is_subscriber(chat_id)
         if not is_topic(query_text):
             await message.answer(
                 query_too_short(is_subscriber=listed),
                 parse_mode="HTML",
             )
             return
-        search_mode.discard(chat_id)
+        active_search.discard(chat_id)
         limit = settings.bot_search_trial_queries
         account = None if listed else trial_key(chat_id)
         if account is not None:
@@ -384,13 +399,13 @@ def build_public_router(
             await message.answer(
                 SEARCH_ERROR,
                 parse_mode="HTML",
-                reply_markup=_reply_default(),
+                reply_markup=_default_kb(chat_id),
             )
             return
 
         placeholder = await message.answer(
             SEARCHING,
-            reply_markup=_reply_default(),
+            reply_markup=_default_kb(chat_id),
         )
         bot = message.bot
         searched_at = clock()
@@ -496,7 +511,7 @@ def build_public_router(
             await message.answer(
                 RESULTS_STALE,
                 parse_mode="HTML",
-                reply_markup=_reply_default(),
+                reply_markup=_default_kb(chat_id),
             )
             return
 
@@ -512,7 +527,7 @@ def build_public_router(
 
         limit = settings.bot_search_trial_queries
         left: int | None = None
-        if not _is_listed(chat_id):
+        if not await _is_subscriber(chat_id):
             async with database.session() as session:
                 left = await remaining(
                     session, trial_key(chat_id), limit=limit

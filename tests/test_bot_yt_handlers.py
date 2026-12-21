@@ -22,6 +22,7 @@ from aiogram.types import (
 )
 from sqlalchemy import text
 from test_bot_handlers import (
+    ADMIN,
     CHAT,
     OfflineSession,
     calls,
@@ -33,7 +34,7 @@ from itgraph.db.session import Database
 
 CHANNEL = "UCfakeRisingLinks0000001"
 PRESSER = User(
-    id=7008, is_bot=False, first_name="Fakename", username="fake_presser"
+    id=ADMIN, is_bot=False, first_name="Fakename", username="fake_presser"
 )
 CARD = (
     '📈 Растёт: <a href="https://www.youtube.com/@fake_handle">'

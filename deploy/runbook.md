@@ -374,11 +374,12 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 
 ## Topic radar
 
-A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each started subscriber, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. The subscriber ids are the bot's alone and the database keeps a hash of each.
+A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each active, started, non-expired subscriber in `bot_subscribers`, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. Subscriptions are managed through `🛠️ Админка` in the bot admin's DM (`itgraph_bot_admin`).
 
 | Input | Purpose & default | Where |
 |---|---|---|
-| `itgraph_bot_subscribers` | Private chat ids the radar writes to (`[]` = off for the bot) | inventory |
+| `itgraph_bot_admin` | Single bot admin's private chat id (`BOT_ADMIN_ID`; receives manual-review cards, early-access applications, `/status`, and `🛠️ Админка`) | vault |
+| `itgraph_bot_subscribers` | Legacy one-time startup bootstrap seed (`[]` = none; does not overwrite or re-activate rows once `chat_id` is stored) | inventory |
 | `itgraph_bot_search_hash_key` | Secret keying the blake2b hash of a stranger's chat id for trial counts (20–64 letters and digits; generate 32 random chars) | vault |
 | `itgraph_yt_radar_window_days` | Days of Russian Telegram compared (`14`) | inventory |
 | `itgraph_yt_radar_max_families` | Families that may hold a close post and still pass (`1`) | inventory |
@@ -388,10 +389,10 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_yt_radar_replay_days` | Days a replay judges (`30`) | inventory |
 
 **Rollout:**
-1. Set `itgraph_bot_search_hash_key` in the test environment's vault (32 random letters and digits), then in production's vault (its own key).
-2. Deploy (test → prod) with no subscriber listed; strangers can run `/start`, `ℹ️ О боте`, up to 10 trial searches (`🔍 Поиск`), and request early access (`🙋 Хочу ранний доступ`), while radar alerts go to nobody until listed.
+1. Set `itgraph_bot_admin` and `itgraph_bot_search_hash_key` in the test environment's vault, then in production's vault (its own key).
+2. Deploy (test → prod). On startup, `BOT_SUBSCRIBER_IDS` bootstraps any existing subscribers into `bot_subscribers` with unlimited terms (`expires_at = NULL`).
 3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
-4. Calibrate the radar with `scripts/on-host.sh yt radar --replay --since 30 --list`, then list a subscriber (or add an applicant's ID after they press `🙋 Хочу ранний доступ`), redeploy, and press `✉️ Доступ открыт` (they still send `/start` to turn radar alerts on).
+4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn radar alerts on).
 
 
 ## Monitoring

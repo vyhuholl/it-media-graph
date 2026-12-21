@@ -1,9 +1,10 @@
-"""External-facing Russian copy and button labels for the bot.
+"""Russian copy and button labels for the bot.
 
 Kept in one pure module so every rule of `AGENTS.md` (`### Bot texts`)
-can be tested directly: informal `ты`, plain language without internal
-jargon, clear next step on every limit and error, and button labels of
-one to three words after a leading emoji with no trailing punctuation.
+can be tested directly: informal `ты` for external users, formal `вы`
+for admin messages, plain language without internal jargon, clear next
+step on every limit and error, and button labels of one to three words
+after a leading emoji with no trailing punctuation.
 
 Strings that quote the trial query limit take ``limit`` from the
 caller's setting (`settings.bot_search_trial_queries`) so the number
@@ -12,27 +13,43 @@ lives in one place.
 
 __all__ = [
     "ABOUT_PROFILE",
+    "ACCESS_ALREADY_ACTIVE",
     "ACCESS_BLOCKED",
-    "ACCESS_NOT_LISTED",
+    "ACCESS_GRANTED_QUIET_HOURS",
     "ACCESS_OPENED",
-    "ACCESS_QUIET_HOURS",
+    "ADMIN_MENU",
     "APPLICATIONS_FULL",
     "APPLICATION_ALREADY_SENT",
     "APPLICATION_SENT",
     "BTN_ABOUT",
+    "BTN_ADD_7D",
+    "BTN_ADD_30D",
+    "BTN_ADD_SUB",
+    "BTN_ADMIN",
+    "BTN_BACK",
     "BTN_CANCEL",
+    "BTN_DELETE",
+    "BTN_GRANT_ACCESS",
+    "BTN_MANAGE_SUBS",
     "BTN_NEW_SEARCH",
     "BTN_NEXT",
-    "BTN_OPEN_ACCESS",
+    "BTN_NO",
     "BTN_PREV",
     "BTN_PRIVACY",
     "BTN_REQUEST_ACCESS",
+    "BTN_RESET_QUERIES",
     "BTN_SEARCH",
     "BTN_SIMILAR",
+    "BTN_TERM",
     "BTN_TERMS",
+    "BTN_UNLIMITED",
+    "BTN_YES",
     "DESCRIPTION_PROFILE",
     "PLAIN_TEXT_OUTSIDE_MODE",
     "PRIVACY_URL",
+    "RESET_CANCELLED",
+    "RESET_MISMATCH",
+    "RESET_PHRASE",
     "RESULTS_STALE",
     "SEARCHING",
     "SEARCH_BUSY",
@@ -45,16 +62,32 @@ __all__ = [
     "START_SUBSCRIBER",
     "STATUS_LISTED_UNSTARTED",
     "STATUS_SUBSCRIBER",
+    "SUBSCRIBER_ADD_INVALID",
+    "SUBSCRIBER_ADD_PROMPT",
+    "SUBSCRIBER_LIST_EMPTY",
+    "SUBSCRIPTION_EXPIRED",
+    "SUBSCRIPTION_LAST_DAY",
+    "SUBSCRIPTION_REVOKED",
     "TERMS_URL",
     "about_text",
+    "all_admin_prose",
     "all_buttons",
     "all_prose",
     "query_too_short",
     "quota_exhausted",
     "remaining_counter",
+    "reset_confirm_prompt",
+    "reset_done",
     "search_prompt",
     "start_non_subscriber",
     "status_non_subscriber",
+    "subscriber_added",
+    "subscriber_delete_confirm",
+    "subscriber_deleted",
+    "subscriber_duration_prompt",
+    "subscriber_duration_updated",
+    "subscriber_username_ambiguous",
+    "subscriber_username_not_found",
 ]
 
 TERMS_URL = "https://vyhuholl.github.io/it-media-graph/terms.html?lang=ru"
@@ -78,18 +111,31 @@ DESCRIPTION_PROFILE = (
 BTN_SEARCH = "🔍 Поиск"
 BTN_ABOUT = "ℹ️ О боте"
 BTN_CANCEL = "↩️ Отмена"
+BTN_ADMIN = "🛠️ Админка"
+BTN_MANAGE_SUBS = "📋 Управление подписками"
+BTN_RESET_QUERIES = "🔄 Сбросить поисковые запросы"
+BTN_BACK = "↩️ Назад"
 
 # Inline button labels.
 BTN_NEW_SEARCH = "🔍 Новый поиск"
 BTN_REQUEST_ACCESS = "🙋 Хочу ранний доступ"
-BTN_OPEN_ACCESS = "✉️ Доступ открыт"
+BTN_GRANT_ACCESS = "✅ Выдать доступ"
 BTN_SIMILAR = "🔎 Похожее"
 BTN_TERMS = "📄 Условия"
 BTN_PRIVACY = "🔒 Приватность"
 BTN_PREV = "⬅️ Назад"
 BTN_NEXT = "➡️ Дальше"
+BTN_ADD_SUB = "➕ Добавить"
+BTN_TERM = "⏳ Срок"
+BTN_DELETE = "🗑 Удалить"
+BTN_ADD_7D = "➕ 7 дней"
+BTN_ADD_30D = "➕ 30 дней"
+BTN_UNLIMITED = "♾ Бессрочно"
+BTN_YES = "✅ Да"
+BTN_NO = "❌ Нет"
 
 SEARCH_PLACEHOLDER = "Тема или вопрос"
+RESET_PHRASE = "Сбросить поисковые запросы"
 
 START_SUBSCRIBER = (
     "Готово. Сюда будут приходить свежие горячие темы с EN YouTube, "
@@ -134,14 +180,59 @@ APPLICATION_SENT = "Заявка отправлена! Когда открою �
 APPLICATION_ALREADY_SENT = (
     "Твоя заявка уже отправлена — повторно слать не нужно."
 )
-ACCESS_NOT_LISTED = "Этот чат ещё не в списке — сначала добавь его ID в itgraph_bot_subscribers."
 ACCESS_OPENED = "Доступ открыт: поиск уже без лимита. Отправь /start, чтобы получать и радар."
-ACCESS_BLOCKED = "Не получилось отправить: пользователь заблокировал бота."
-ACCESS_QUIET_HOURS = "Сейчас тихие часы — нажми после 7:00 МСК."
+
+# External-user subscription lifecycle notices (informal `ты`, gender-neutral).
+SUBSCRIPTION_LAST_DAY = (
+    "❗️ Сегодня последний день твоей подписки на ITGraph. "
+    "С завтрашнего дня радар остановится, а поиск вернётся к бесплатному "
+    "остатку запросов."
+)
+SUBSCRIPTION_EXPIRED = (
+    "Подписка закончилась. 🙁 Спасибо, что с ITGraph! "
+    "Радар остановился, а поиск вернулся к остатку пробных запросов — "
+    "проверить его можно в <code>ℹ️ О боте</code>."
+)
+SUBSCRIPTION_REVOKED = (
+    "Твоя подписка на ITGraph отключена. 🙁 "
+    "Радар остановился, а поиск вернулся к остатку пробных запросов — "
+    "проверить его можно в <code>ℹ️ О боте</code>."
+)
 
 RESULTS_STALE = "Эти результаты устарели. Нажми <code>🔍 Поиск</code>, чтобы найти их заново."
 SIMILAR_EMPTY = "Похожих постов и видео пока не нашлось."
 SIMILAR_HEADING = "🔎 <b>Похожее</b>"
+
+# Admin messages (formal `вы`).
+ADMIN_MENU = "Админка ITGraph. Выберите раздел."
+RESET_MISMATCH = (
+    "Фраза не совпала, сброс отменён. "
+    "Нажмите <code>🔄 Сбросить поисковые запросы</code>, если хотите попробовать снова."
+)
+RESET_CANCELLED = "Сброс отменён."
+SUBSCRIBER_LIST_EMPTY = "Подписчиков пока нет. Нажмите <code>➕ Добавить</code>, чтобы выдать доступ."
+SUBSCRIBER_ADD_PROMPT = (
+    "Отправьте <code>@username</code> (для тех, кто уже писал боту) или "
+    "числовой ID пользователя.\n"
+    "При необходимости укажите срок в днях через пробел — например: "
+    "<code>@alice 30</code> или <code>123456789 7</code>. "
+    "Без числа подписка будет бессрочной."
+)
+SUBSCRIBER_ADD_INVALID = (
+    "Не удалось распознать ввод. Отправьте <code>@username</code> или "
+    "положительный числовой ID (и при желании число дней, например "
+    "<code>@alice 30</code>)."
+)
+ACCESS_ALREADY_ACTIVE = "У этого пользователя уже активна подписка."
+ACCESS_GRANTED_QUIET_HOURS = (
+    "Подписка выдана (бессрочно). Сейчас тихие часы — приветственное "
+    "сообщение не отправлялось; пользователь может сразу пользоваться "
+    "поиском и /start."
+)
+ACCESS_BLOCKED = (
+    "Подписка выдана, но отправить сообщение не получилось: "
+    "пользователь заблокировал бота."
+)
 
 
 def start_non_subscriber(limit: int) -> str:
@@ -220,20 +311,89 @@ def quota_exhausted(limit: int) -> str:
     )
 
 
+def reset_confirm_prompt(limit: int) -> str:
+    return (
+        f"Вы уверены? Это сбросит счётчик пробных запросов всем не-подписчикам "
+        f"снова до <b>{limit}</b> (отметки о заявках на ранний доступ и "
+        "подписки не затронутся).\n\n"
+        f"Чтобы подтвердить, введите точно: <code>{RESET_PHRASE}</code>"
+    )
+
+
+def reset_done(count: int, limit: int) -> str:
+    return (
+        f"Готово: счётчик сброшен у <b>{count}</b> не-подписчиков "
+        f"(теперь снова доступно {limit} запросов)."
+    )
+
+
+def subscriber_username_not_found(username: str) -> str:
+    return (
+        f"Пользователь <code>{username}</code> ещё не писал боту. "
+        "Telegram Bot API не позволяет найти ID по юзернейму — попросите его "
+        "нажать /start или добавьте по числовому ID."
+    )
+
+
+def subscriber_username_ambiguous(username: str, lines: str) -> str:
+    return (
+        f"На <code>{username}</code> найдено несколько чатов. "
+        f"Укажите нужный числовой ID:\n{lines}"
+    )
+
+
+def subscriber_added(target: str, term: str, radar_status: str) -> str:
+    return f"Подписка выдана: <code>{target}</code> · {term} · {radar_status}."
+
+
+def subscriber_duration_prompt(target: str) -> str:
+    return (
+        f"Выберите продление для <code>{target}</code> или отправьте число "
+        "дней (от 1; отсчёт от сегодня по МСК):"
+    )
+
+
+def subscriber_duration_updated(target: str, term: str) -> str:
+    return f"Срок обновлён для <code>{target}</code>: {term}."
+
+
+def subscriber_delete_confirm(target: str) -> str:
+    return (
+        f"Удалить подписчика <code>{target}</code> и отключить ему подписку? "
+        "Он получит уведомление в личку."
+    )
+
+
+def subscriber_deleted(target: str) -> str:
+    return f"Подписка отключена для <code>{target}</code>."
+
+
 def all_buttons() -> tuple[str, ...]:
     """Every static button label, for style checks."""
     return (
         BTN_SEARCH,
         BTN_ABOUT,
         BTN_CANCEL,
+        BTN_ADMIN,
+        BTN_MANAGE_SUBS,
+        BTN_RESET_QUERIES,
+        BTN_BACK,
         BTN_NEW_SEARCH,
         BTN_REQUEST_ACCESS,
-        BTN_OPEN_ACCESS,
+        BTN_GRANT_ACCESS,
         BTN_SIMILAR,
         BTN_TERMS,
         BTN_PRIVACY,
         BTN_PREV,
         BTN_NEXT,
+        BTN_ADD_SUB,
+        BTN_TERM,
+        BTN_DELETE,
+        BTN_ADD_7D,
+        BTN_ADD_30D,
+        BTN_UNLIMITED,
+        BTN_YES,
+        BTN_NO,
     )
 
 
@@ -264,8 +424,35 @@ def all_prose(limit: int = 10) -> tuple[str, ...]:
         APPLICATION_SENT,
         APPLICATION_ALREADY_SENT,
         ACCESS_OPENED,
+        SUBSCRIPTION_LAST_DAY,
+        SUBSCRIPTION_EXPIRED,
+        SUBSCRIPTION_REVOKED,
         RESULTS_STALE,
         SIMILAR_EMPTY,
         SIMILAR_HEADING,
         remaining_counter(9, limit),
+    )
+
+
+def all_admin_prose(limit: int = 10) -> tuple[str, ...]:
+    """Every admin-facing prose string, for style checks (`вы`)."""
+    return (
+        ADMIN_MENU,
+        reset_confirm_prompt(limit),
+        RESET_MISMATCH,
+        reset_done(3, limit),
+        RESET_CANCELLED,
+        SUBSCRIBER_LIST_EMPTY,
+        SUBSCRIBER_ADD_PROMPT,
+        SUBSCRIBER_ADD_INVALID,
+        subscriber_username_not_found("@alice"),
+        subscriber_username_ambiguous("@alice", "• ID 1 · 21 дек"),
+        subscriber_added("@alice", "бессрочно", "ждёт /start"),
+        subscriber_duration_prompt("@alice"),
+        subscriber_duration_updated("@alice", "до 28 дек"),
+        subscriber_delete_confirm("@alice"),
+        subscriber_deleted("@alice"),
+        ACCESS_ALREADY_ACTIVE,
+        ACCESS_GRANTED_QUIET_HOURS,
+        ACCESS_BLOCKED,
     )

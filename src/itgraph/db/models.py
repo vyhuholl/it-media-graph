@@ -4443,29 +4443,67 @@ class BotDailySummary(Base):
 
 
 class BotSubscriber(Base):
-    """One private chat that has started receiving the radar's alerts.
+    """One private chat with a subscription managed in PostgreSQL.
 
-    ``subscriber`` is a hash of the chat's id, never the id: the bot alone is
-    given the ids, in its Secret, and finds a chat by hashing its own list.
-    The hash is blake2b of the id, sixteen bytes as hex. ``started_at`` is
-    when the chat last sent ``/start``; ``stopped_at`` is when Telegram said
-    it had blocked the bot, or null while the subscription runs. A new
-    ``/start`` clears it.
-
-    A subscription has no end of its own: a listed chat that never started
-    is not a subscriber, and the bot writes to none but started ones.
+    ``subscriber`` stays the unkeyed blake2b hash of ``chat_id`` (16 bytes
+    as hex) so ``yt_radar_deliveries`` keeps its key unchanged.
+    ``chat_id`` is nullable only until the one-time startup bootstrap
+    backfills legacy hash-only rows. ``username`` is lowercased without a
+    leading ``@`` and refreshed from private-chat updates. ``started_at``
+    is null until the chat sends ``/start``; ``stopped_at`` records that
+    Telegram said the user blocked the bot. ``expires_at`` is null for an
+    unlimited subscription or the UTC instant of ``00:00 Europe/Moscow``
+    after its last active day; ``revoked_at`` records manual removal.
     """
 
     __tablename__ = "bot_subscribers"
 
     subscriber: Mapped[str] = mapped_column(Text, primary_key=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    username: Mapped[str | None] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     stopped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    last_day_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    expired_notified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
 
     def __repr__(self) -> str:
         return f"BotSubscriber(subscriber={self.subscriber!r})"
+
+
+class BotKnownChat(Base):
+    """Private chats seen by the bot, enabling ``@username`` lookup.
+
+    Updated on private-chat updates without storing message bodies, query
+    text, or any link to ``bot_search_trials``. ``username`` is lowercased
+    without ``@`` and intentionally non-unique so recycled usernames do
+    not fail upserts; ambiguous lookups surface candidate IDs to the admin.
+    """
+
+    __tablename__ = "bot_known_chats"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    username: Mapped[str | None] = mapped_column(Text, index=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"BotKnownChat(chat_id={self.chat_id!r})"
 
 
 class BotSearchTrial(Base):

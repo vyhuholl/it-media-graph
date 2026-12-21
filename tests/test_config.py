@@ -1340,3 +1340,15 @@ def test_a_subscriber_list_parses(env: pytest.MonkeyPatch) -> None:
 
 def test_no_subscriber_is_listed_by_default(env: pytest.MonkeyPatch) -> None:
     assert build().bot_subscriber_ids == ()
+
+
+def test_bot_admin_id_parses_positive_and_refuses_non_positive(
+    env: pytest.MonkeyPatch,
+) -> None:
+    assert build().bot_admin_id is None
+    env.setenv("BOT_ADMIN_ID", "700001")
+    assert build().bot_admin_id == 700001
+    for bad in ("0", "-100123"):
+        env.setenv("BOT_ADMIN_ID", bad)
+        with pytest.raises(ValidationError, match="bot_admin_id"):
+            build()

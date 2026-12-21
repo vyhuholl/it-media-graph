@@ -105,21 +105,21 @@ Computing a day's selection SHALL rank from what is stored alone: the ranking it
 - **WHEN** the day's selection is computed
 - **THEN** it completes, offering what the stored ranking's data supports, and makes no request
 
-### Requirement: An Offer Is A Card In The Topic Of Its Language
+### Requirement: An Offer Is A Card For The Admin
 
-The bot SHALL send each offer as one message to the YouTube chat, into the topic matching its payload's `defaultLanguage` when `en` or `ru`, and otherwise into the English topic with the card noting the language is unknown or neither.
+The bot SHALL send each YouTube rising offer — regardless of whether its payload's `defaultLanguage` is `en`, `ru`, or unknown — as one message to `BOT_ADMIN_ID`'s private chat. Where the language is neither `en` nor `ru` (or unknown), the card SHALL note that.
 
 #### Scenario: An offer of a known language
 
-- **GIVEN** an offer whose payload's `defaultLanguage` is `ru`
+- **GIVEN** an offer whose payload's `defaultLanguage` is `ru` or `en`
 - **WHEN** the bot sends it
-- **THEN** the card goes to the Russian topic, links the channel, and shows its title and evidence
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat, links the channel, and shows its title and evidence
 
 #### Scenario: An offer of an unknown language
 
 - **GIVEN** an offer with no stored payload
 - **WHEN** the bot sends it
-- **THEN** the card goes to the English topic, links the channel by its id, shows no title, and marks the language unknown
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat, links the channel by its id, shows no title, and marks the language unknown
 
 ### Requirement: An Offer Card Shows The Channel And Its Evidence
 
@@ -136,35 +136,6 @@ Each offer card SHALL link the channel (by handle if a stored payload has one, e
 - **GIVEN** a channel titled with angle brackets and an ampersand
 - **WHEN** its card is sent
 - **THEN** the title is shown as written, and nothing in it is read as markup
-
-### Requirement: Offers Are Delivered Outside Quiet Hours, Uncapped
-
-The bot SHALL send offers in rank order, each to its topic, outside that topic's quiet hours, neither counted against a cap nor held for a digest. Each offer SHALL be marked delivered once sent; one that failed SHALL be tried again, and SHALL NOT be sent twice once marked. A topic that refuses SHALL fail the send, and the offer SHALL NOT go to any other topic or chat. With no YouTube chat configured, an offer SHALL wait undelivered.
-
-#### Scenario: The day's selection
-
-- **GIVEN** six offers computed at 11:00 and a topic that has sent its daily cap of alerts
-- **WHEN** the bot next polls
-- **THEN** the cards are sent, in rank order, and no alert is sent past the cap because of them
-
-#### Scenario: Quiet hours
-
-- **GIVEN** an offer not yet delivered at 03:00 Moscow time
-- **WHEN** the bot polls
-- **THEN** nothing is sent until the topic's quiet hours end
-
-#### Scenario: A failed send
-
-- **GIVEN** a card Telegram refused to send
-- **WHEN** the bot next polls
-- **THEN** it is tried again, and the cards sent before it are not sent again
-
-#### Scenario: A deleted topic
-
-- **GIVEN** the English topic deleted in Telegram
-- **WHEN** an offer whose topic is English is due
-- **THEN** the send fails and is recorded against the offer
-- **AND** no message of it reaches the Russian topic, General or the Telegram chat
 
 ### Requirement: An Offer Reviewed Elsewhere Is Not Sent
 
@@ -251,3 +222,31 @@ A decision SHALL be applied to the channel's review by the detection pass that f
 - **GIVEN** a decision applied by a detection pass
 - **WHEN** the next pass runs
 - **THEN** the channel's review is not touched again
+
+### Requirement: Offers Are Delivered To The Admin Outside Quiet Hours, Uncapped
+
+The bot SHALL send YouTube rising offers of both routes in rank order to `BOT_ADMIN_ID`'s private chat, outside its quiet hours, neither counted against any alert cap nor held for a digest. Each offer SHALL be marked delivered once sent; one that failed SHALL be tried again, and SHALL NOT be sent twice once marked. Presses SHALL be accepted only from `BOT_ADMIN_ID`.
+
+#### Scenario: The day's selection
+
+- **GIVEN** six offers computed at 11:00 and alert caps already reached in the alert chat
+- **WHEN** the bot next polls
+- **THEN** the cards are sent to `BOT_ADMIN_ID`'s private chat in rank order, and no alert cap is changed
+
+#### Scenario: Quiet hours
+
+- **GIVEN** an offer not yet delivered at 03:00 Moscow time
+- **WHEN** the bot polls
+- **THEN** nothing is sent until the admin destination's quiet hours end
+
+#### Scenario: A failed send
+
+- **GIVEN** a card Telegram refused to send
+- **WHEN** the bot next polls
+- **THEN** it is tried again, and the cards sent before it are not sent again
+
+#### Scenario: Non-admin press ignored
+
+- **GIVEN** an undecided offer card
+- **WHEN** a user whose ID is not `BOT_ADMIN_ID` presses a button on it
+- **THEN** nothing is recorded and the card stays unchanged

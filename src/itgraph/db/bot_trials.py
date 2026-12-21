@@ -12,9 +12,10 @@ database either — lost, it costs the counts and the markers alone.
 """
 
 import hashlib
+from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,7 @@ from itgraph.db.models import BotSearchTrial
 __all__ = [
     "mark_requested",
     "remaining",
+    "reset_non_subscriber_trials",
     "spend",
     "trial_key",
     "was_requested",
@@ -115,3 +117,21 @@ async def mark_requested(
         .returning(BotSearchTrial.access_requested_at)
     )
     return marked is not None
+
+
+async def reset_non_subscriber_trials(
+    session: AsyncSession, *, exclude_accounts: Sequence[str] = ()
+) -> int:
+    """Reset ``used`` to ``0`` for non-subscribers without wiping markers.
+
+    Preserves ``access_requested_at`` so users who already applied cannot
+    spam repeat requests, and leaves active subscribers' historical counts
+    untouched. Returns how many rows had ``used > 0`` reset.
+    """
+    stmt = update(BotSearchTrial).where(BotSearchTrial.used > 0)
+    if exclude_accounts:
+        stmt = stmt.where(BotSearchTrial.account.not_in(exclude_accounts))
+    reset = await session.execute(
+        stmt.values(used=0).returning(BotSearchTrial.account)
+    )
+    return len(reset.all())

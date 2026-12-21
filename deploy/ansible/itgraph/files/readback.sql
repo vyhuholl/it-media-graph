@@ -72,6 +72,8 @@ DECLARE
      $q$SELECT count(*) FROM bot_subscribers$q$],
     ['bot search trials',
      $q$SELECT count(*) FROM bot_search_trials$q$],
+    ['known bot chats',
+     $q$SELECT count(*) FROM bot_known_chats$q$],
     ['recorded alert message ids',
      $q$SELECT count(*) FROM tg_alerts WHERE message_id IS NOT NULL$q$],
     ['recorded YouTube alert message ids',

@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import numpy as np
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import (
@@ -66,11 +66,13 @@ from aiogram.types import (
     LinkPreviewOptions,
     Message,
     ReplyParameters,
+    TelegramObject,
 )
 from numpy.typing import NDArray
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.bot import family
+from itgraph.bot.admin import AdminState, build_admin_router
 from itgraph.bot.app import (
     Blocked,
     BotStats,
@@ -81,10 +83,10 @@ from itgraph.bot.app import (
 )
 from itgraph.bot.applications import OPEN_ACCESS_BUTTON, Applications
 from itgraph.bot.copy import (
+    ACCESS_ALREADY_ACTIVE,
     ACCESS_BLOCKED,
-    ACCESS_NOT_LISTED,
+    ACCESS_GRANTED_QUIET_HOURS,
     ACCESS_OPENED,
-    ACCESS_QUIET_HOURS,
     SEARCH_BUSY,
     SEARCH_ERROR,
     SIMILAR_EMPTY,
@@ -94,7 +96,7 @@ from itgraph.bot.destinations import (
     Platform,
     subscriber_destination,
 )
-from itgraph.bot.public import build_public_router
+from itgraph.bot.public import build_public_router, reply_default
 from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
 from itgraph.bot.search_render import render_similar_page
 from itgraph.bot.searching import Busy
@@ -142,6 +144,11 @@ from itgraph.config import settings
 from itgraph.db import affiliation_offers as cross_families
 from itgraph.db import tg_affiliation_offers as tg_families
 from itgraph.db import yt_affiliation_offers as yt_families
+from itgraph.db.bot_subscriptions import (
+    ensure_unlimited_subscription,
+    is_active_subscriber,
+    upsert_known_chat,
+)
 from itgraph.db.models import (
     AffiliationDecision,
     ChannelKind,
@@ -416,6 +423,61 @@ async def check_chats(bot: Bot, destinations: Sequence[Destination]) -> None:
         )
 
 
+class _KnownChatMiddleware(BaseMiddleware):
+    """Record ``(chat_id, lowercased username, seen_at)`` on private updates.
+
+    Reads no message text and never fails an update if recording raises.
+    """
+
+    def __init__(
+        self, database: Database, *, clock: Callable[[], datetime]
+    ) -> None:
+        self._database = database
+        self._clock = clock
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Any],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        chat_id: int | None = None
+        username: str | None = None
+        if (
+            isinstance(event, Message)
+            and event.chat.type == "private"
+            and event.from_user is not None
+            and not event.from_user.is_bot
+        ):
+            chat_id = event.chat.id
+            username = event.from_user.username
+        elif (
+            isinstance(event, CallbackQuery)
+            and isinstance(event.message, Message)
+            and event.message.chat.type == "private"
+            and event.from_user is not None
+            and not event.from_user.is_bot
+        ):
+            chat_id = event.from_user.id
+            username = event.from_user.username
+        if chat_id is not None:
+            try:
+                async with self._database.session() as session:
+                    await upsert_known_chat(
+                        session,
+                        chat_id=chat_id,
+                        username=username,
+                        at=self._clock(),
+                    )
+            except Exception:
+                logger.warning(
+                    "could not record known chat %d",
+                    chat_id,
+                    exc_info=True,
+                )
+        return await handler(event, data)
+
+
 def build_dispatcher(
     database: Database,
     destinations: Sequence[Destination],
@@ -423,11 +485,15 @@ def build_dispatcher(
     searcher: SearchRunner | None = None,
     applications: Applications | None = None,
     stats: BotStats | None = None,
+    admin_id: int | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> Dispatcher:
-    """Two routers: ``configured`` first, then ``public`` for private chats."""
+    """Routers in order: ``admin_ops``, ``admin``, ``subscriber``, ``public``."""
     dispatcher = Dispatcher()
     clock = now or (lambda: datetime.now(UTC))
+    effective_admin = (
+        admin_id if admin_id is not None else settings.bot_admin_id
+    )
     telegram = next(
         (d for d in destinations if d.platform is Platform.TELEGRAM), None
     )
@@ -438,12 +504,38 @@ def build_dispatcher(
     }
 
     alert_chats = {d.chat_id for d in destinations}
-    allowed = alert_chats | set(settings.bot_subscriber_ids)
-    configured = Router(name="configured")
-    configured.message.filter(F.chat.id.in_(allowed))
-    configured.callback_query.filter(F.message.chat.id.in_(allowed))
+    operator_chats = (
+        alert_chats | {effective_admin}
+        if effective_admin is not None
+        else alert_chats
+    )
 
-    @configured.message(Command("status"))
+    known_mw = _KnownChatMiddleware(database, clock=clock)
+    dispatcher.message.outer_middleware(known_mw)
+    dispatcher.callback_query.outer_middleware(known_mw)
+
+    def _is_admin_operator_msg(message: Message) -> bool:
+        return (
+            effective_admin is not None
+            and message.from_user is not None
+            and message.from_user.id == effective_admin
+            and message.chat.id in operator_chats
+        )
+
+    def _is_admin_operator_cb(query: CallbackQuery) -> bool:
+        return (
+            effective_admin is not None
+            and query.from_user is not None
+            and query.from_user.id == effective_admin
+            and isinstance(query.message, Message)
+            and query.message.chat.id in operator_chats
+        )
+
+    admin_ops = Router(name="admin_ops")
+    admin_ops.message.filter(_is_admin_operator_msg)
+    admin_ops.callback_query.filter(_is_admin_operator_cb)
+
+    @admin_ops.message(Command("status"))
     async def status(message: Message) -> None:
         """What the alerting of both platforms is doing, in one answer.
 
@@ -483,7 +575,7 @@ def build_dispatcher(
                 )
         await message.answer("\n\n".join(parts))
 
-    @configured.callback_query(F.data.regexp(REVIEW_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(REVIEW_BUTTON))
     async def review(query: CallbackQuery) -> None:
         """A press on a Telegram rising offer's card.
 
@@ -544,7 +636,7 @@ def build_dispatcher(
                 reply_markup=markup(_step(press)),
             )
 
-    @configured.callback_query(F.data.regexp(YT_REVIEW_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(YT_REVIEW_BUTTON))
     async def yt_review(query: CallbackQuery) -> None:
         """A press on a YouTube rising offer's card.
 
@@ -611,42 +703,42 @@ def build_dispatcher(
                 reply_markup=markup(_yt_step(press, state.known_language)),
             )
 
-    @configured.callback_query(F.data.regexp(TG_FAMILY_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(TG_FAMILY_BUTTON))
     async def tg_family(query: CallbackQuery) -> None:
         """A press on a Telegram pair's card."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.TELEGRAM
         )
 
-    @configured.callback_query(F.data.regexp(YT_FAMILY_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(YT_FAMILY_BUTTON))
     async def yt_family(query: CallbackQuery) -> None:
         """A press on a YouTube pair's card."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.YOUTUBE
         )
 
-    @configured.callback_query(F.data.regexp(CROSS_FAMILY_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(CROSS_FAMILY_BUTTON))
     async def cross_family(query: CallbackQuery) -> None:
         """A press on the card of a pair across the platforms."""
         await _decide_pair(
             query, database, destinations, offers=family.Offers.CROSS
         )
 
-    @configured.callback_query(F.data.regexp(TG_FAMILY_REVIEW_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(TG_FAMILY_REVIEW_BUTTON))
     async def tg_family_review(query: CallbackQuery) -> None:
         """A press on a Telegram candidate's card."""
         await _review_family(
             query, database, offers=family.Offers.TELEGRAM, youtube=False
         )
 
-    @configured.callback_query(F.data.regexp(YT_FAMILY_REVIEW_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(YT_FAMILY_REVIEW_BUTTON))
     async def yt_family_review(query: CallbackQuery) -> None:
         """A press on a YouTube candidate's card."""
         await _review_family(
             query, database, offers=family.Offers.YOUTUBE, youtube=True
         )
 
-    @configured.callback_query(F.data.regexp(CROSS_FAMILY_REVIEW_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(CROSS_FAMILY_REVIEW_BUTTON))
     async def cross_family_review(query: CallbackQuery) -> None:
         """A press on a candidate's card under a pair across the platforms:
         of whichever platform's channel the card is for, as its prefix
@@ -658,7 +750,23 @@ def build_dispatcher(
             youtube=(query.data or "").startswith(family.CROSS_YT_REVIEW),
         )
 
-    @configured.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
+    async def _is_alert_or_active_sub(query: CallbackQuery) -> bool:
+        message = query.message
+        if message is None:
+            return False
+        if message.chat.id in alert_chats:
+            return True
+        if message.chat.type != "private":
+            return False
+        async with database.session() as session:
+            return await is_active_subscriber(
+                session, message.chat.id, now=clock()
+            )
+
+    subscriber = Router(name="subscriber")
+    subscriber.callback_query.filter(_is_alert_or_active_sub)
+
+    @subscriber.callback_query(F.data.regexp(TOP_COMMENTS_BUTTON))
     async def top_comments(query: CallbackQuery) -> None:
         """A press on an alert's top-comments button.
 
@@ -722,40 +830,42 @@ def build_dispatcher(
             return
         await query.answer()
 
-    @configured.callback_query(F.data.regexp(OPEN_ACCESS_BUTTON))
+    @admin_ops.callback_query(F.data.regexp(OPEN_ACCESS_BUTTON))
     async def open_access(query: CallbackQuery) -> None:
-        """Operator presses ``✉️ Доступ открыт`` under an application."""
+        """Admin presses ``✅ Выдать доступ`` under an application."""
         message = query.message
         bot = query.bot
         if bot is None or not isinstance(message, Message):
             await query.answer()
             return
-        if message.chat.id not in alert_chats:
-            await query.answer()
-            return
         applicant_id = int((query.data or "").removeprefix("ea:"))
-        if applicant_id not in settings.bot_subscriber_ids:
-            await query.answer(ACCESS_NOT_LISTED, show_alert=True)
-            return
-        if subscriber_destination(
-            settings, key="access", chat_id=applicant_id
-        ).is_quiet(clock()):
-            await query.answer(ACCESS_QUIET_HOURS, show_alert=True)
-            return
-        try:
-            await bot.send_message(applicant_id, ACCESS_OPENED)
-        except TelegramForbiddenError:
-            await query.answer(ACCESS_BLOCKED, show_alert=True)
-            return
+        moment = clock()
+        async with database.session() as session:
+            _view, created = await ensure_unlimited_subscription(
+                session, chat_id=applicant_id, at=moment
+            )
         with suppress(TelegramBadRequest):
             await bot.edit_message_reply_markup(
                 chat_id=message.chat.id,
                 message_id=message.message_id,
                 reply_markup=None,
             )
+        if not created:
+            await query.answer(ACCESS_ALREADY_ACTIVE, show_alert=True)
+            return
+        if subscriber_destination(
+            settings, key="access", chat_id=applicant_id
+        ).is_quiet(moment):
+            await query.answer(ACCESS_GRANTED_QUIET_HOURS, show_alert=True)
+            return
+        try:
+            await bot.send_message(applicant_id, ACCESS_OPENED)
+        except TelegramForbiddenError:
+            await query.answer(ACCESS_BLOCKED, show_alert=True)
+            return
         await query.answer()
 
-    @configured.callback_query(F.data.regexp(SIMILAR_BUTTON))
+    @subscriber.callback_query(F.data.regexp(SIMILAR_BUTTON))
     async def similar(query: CallbackQuery) -> None:
         """A subscriber presses ``🔎 Похожее`` under a radar alert."""
         message = query.message
@@ -819,13 +929,31 @@ def build_dispatcher(
         )
         await query.answer()
 
-    dispatcher.include_router(configured)
+    search_mode: set[int] = set()
+    admin_state = AdminState()
+    dispatcher.include_router(admin_ops)
+    dispatcher.include_router(
+        build_admin_router(
+            database,
+            admin_id=effective_admin,
+            state=admin_state,
+            default_reply_markup=lambda cid: reply_default(
+                cid, admin_id=effective_admin
+            ),
+            clear_search=search_mode.discard,
+            now=clock,
+        )
+    )
+    dispatcher.include_router(subscriber)
     dispatcher.include_router(
         build_public_router(
             database,
             searcher=searcher,
             applications=applications,
             stats=stats,
+            admin_id=effective_admin,
+            search_mode=search_mode,
+            clear_admin=admin_state.clear,
             now=clock,
         )
     )
@@ -915,27 +1043,30 @@ async def _decide_pair(
             bot, message, family.pair_decision_line(press.decision)
         )
         if started:
-            # The topic the pair's card is in is among the destinations;
-            # the others have nothing due for this offer and send none. A
-            # pair across the platforms has its card in Telegram's.
-            platform = (
-                Platform.YOUTUBE
-                if offers is family.Offers.YOUTUBE
-                else Platform.TELEGRAM
+            # Reply under the pair's card in whichever chat holds it: the
+            # admin DM for new cards, or the alert group for legacy ones.
+            reply_dest = Destination(
+                key="family_reply",
+                platform=(
+                    Platform.YOUTUBE
+                    if offers is family.Offers.YOUTUBE
+                    else Platform.TELEGRAM
+                ),
+                chat_id=message.chat.id,
+                topic_id=message.message_thread_id,
+                daily_cap=0,
+                quiet_from=0,
+                quiet_to=0,
+                digest_hour=0,
+                zone=settings.watch_timezone,
             )
-            sender = BotSender(bot)
-            for destination in destinations:
-                if (
-                    destination.platform is platform
-                    and destination.chat_id == message.chat.id
-                ):
-                    await send_family_review(
-                        database,
-                        destination,
-                        sender,
-                        press.offer_id,
-                        offers=offers,
-                    )
+            await send_family_review(
+                database,
+                reply_dest,
+                BotSender(bot),
+                press.offer_id,
+                offers=offers,
+            )
         return
     if state.decision is not None:
         await query.answer(DECIDED)

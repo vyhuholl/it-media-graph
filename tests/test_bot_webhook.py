@@ -24,6 +24,7 @@ from aiogram.methods import TelegramMethod
 from aiogram.types import Message, Update
 from aiohttp import ClientSession
 from test_bot_handlers import (
+    ADMIN,
     ALL,
     CHAT,
     STRANGER,
@@ -146,7 +147,7 @@ async def listening(
     database = Database(database_url)
     bound: asyncio.Future[int] = asyncio.get_running_loop().create_future()
     stop = asyncio.Event()
-    dispatcher = build_dispatcher(database, ALL)
+    dispatcher = build_dispatcher(database, ALL, admin_id=ADMIN)
     session: OfflineSession = bot.session  # type: ignore[assignment]
     task = asyncio.create_task(
         serve_bot(
@@ -265,7 +266,9 @@ async def test_a_request_with_the_secret_reaches_the_configured_chats_alone(
     """By the handlers polling feeds, filters included: the token says
     who sent the update, and never which chat it is from."""
     async with listening(database_url, bot_on(OfflineSession())) as up:
-        status, _ = await up.post(command_from(chat, text="/status"))
+        status, _ = await up.post(
+            command_from(chat, text="/status", user_id=ADMIN)
+        )
 
         assert status == 200
         up.stop.set()

@@ -15,6 +15,7 @@ itgraph_tg_collection: false
 itgraph_tg_api_id: 20406080
 itgraph_tg_api_hash: fakeApiHashSetB
 itgraph_bot_token: "222:fakeBotTokenSetB"
+itgraph_bot_admin: 100000092
 itgraph_bot_search_hash_key: fakeSearchHashKeySetB00000000002
 itgraph_alert_chat_id: 100000002
 itgraph_tg_alert_topic: 7203

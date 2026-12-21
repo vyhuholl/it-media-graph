@@ -270,6 +270,7 @@ __itgraph_secrets:
     TELEGRAM_ALERT_TOPIC: "{{ itgraph_tg_alert_topic | string }}"
     YOUTUBE_ALERT_TOPIC_EN: "{{ itgraph_yt_alert_topic_en | string }}"
     YOUTUBE_ALERT_TOPIC_RU: "{{ itgraph_yt_alert_topic_ru | string }}"
+    BOT_ADMIN_ID: "{{ itgraph_bot_admin | string }}"
     BOT_SUBSCRIBER_IDS: "{{ itgraph_bot_subscribers | to_json }}"
     BOT_SEARCH_HASH_KEY: "{{ itgraph_bot_search_hash_key }}"
   itgraph-metrics:

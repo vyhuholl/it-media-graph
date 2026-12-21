@@ -547,8 +547,14 @@ async def test_quota_exhausted_listed_unstarted_and_removed_from_list(
     searcher = FakeSearcher(_sample_lists(post_count=2, video_count=0))
     listed_account = trial_key(LISTED, secret=HASH_KEY)
     try:
-        # Seed 7 spent queries for LISTED chat that has never sent /start.
+        # Seed 7 spent queries and an active unstarted subscription for LISTED.
+        from itgraph.db.bot_subscriptions import (
+            grant_subscription,
+            revoke_subscription,
+        )
+
         async with database.session() as db_session:
+            await grant_subscription(db_session, chat_id=LISTED, at=NOW)
             for _ in range(7):
                 await spend(db_session, listed_account, limit=10, at=NOW)
 
@@ -579,8 +585,9 @@ async def test_quota_exhausted_listed_unstarted_and_removed_from_list(
                 ).scalar_one()
                 assert row.used == 7
 
-            # Now remove LISTED from `bot_subscriber_ids`: 3 left, 4th refused at 0/10.
-            monkeypatch.setattr(settings, "bot_subscriber_ids", ())
+            # Now revoke LISTED: 3 left, 4th refused at 0/10.
+            async with database.session() as db_session:
+                await revoke_subscription(db_session, chat_id=LISTED, at=NOW)
             for i in range(3):
                 await dp.feed_update(
                     b, _text_from(LISTED, BTN_SEARCH, update_id=100 + i)
@@ -610,7 +617,10 @@ async def test_about_for_non_subscriber_and_subscriber(
 ) -> None:
     database = Database(database_url)
     try:
+        from itgraph.db.bot_subscriptions import grant_subscription
+
         async with database.session() as db_session:
+            await grant_subscription(db_session, chat_id=LISTED, at=NOW)
             for _ in range(4):
                 await spend(
                     db_session,
@@ -702,7 +712,7 @@ async def test_request_early_access_with_and_without_username_and_repeat(
             assert "Alice &lt;Dev&gt;" in op_text
             assert "@alice_it" in op_text
             assert str(STRANGER) in op_text
-            assert op_kb == ((("✉️ Доступ открыт", f"ea:{STRANGER}"),),)
+            assert op_kb == ((("✅ Выдать доступ", f"ea:{STRANGER}"),),)
             # Confirmation sent to applicant.
             assert sender.sent[1][0] == APPLICATION_SENT
 

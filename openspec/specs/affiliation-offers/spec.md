@@ -88,19 +88,19 @@ The system SHALL raise for the bot every candidate pair that awaits review, has 
 
 ### Requirement: A Card Per Pair Outside Quiet Hours
 
-The bot SHALL send each raised pair as one message to the platform's place in the chat: Telegram's topic for a Telegram pair, and for a YouTube pair the Russian topic when a seed on a side is `ru` and otherwise the English one. Cards SHALL go outside that place's quiet hours, strongest first, neither counted against the alert cap nor held for a digest, with no ceiling on a day. Each SHALL be marked sent once sent; one that failed SHALL be tried again and SHALL NOT be sent twice once marked.
+The bot SHALL send each raised pair (Telegram or YouTube, either language) as one message to `BOT_ADMIN_ID`'s private chat, outside its quiet hours, strongest first, uncapped, and never held for a digest. Each SHALL be marked sent once sent; one that failed SHALL be tried again and not sent twice. Presses SHALL be accepted only from `BOT_ADMIN_ID`.
 
 #### Scenario: Whatever the cap
 
-- **GIVEN** forty raised pairs and an alert cap already reached
+- **GIVEN** forty raised pairs and an alert cap already reached in the alert chat
 - **WHEN** the bot next polls outside quiet hours
-- **THEN** forty cards are sent, in order of score, and the cap is unchanged
+- **THEN** forty cards are sent to `BOT_ADMIN_ID`'s private chat in order of score, and the alert cap is unchanged
 
 #### Scenario: Quiet hours
 
 - **GIVEN** a raised pair at 03:00 Moscow time
 - **WHEN** the bot polls
-- **THEN** nothing is sent until the quiet hours end
+- **THEN** nothing is sent until the admin destination's quiet hours end
 
 #### Scenario: A failed send
 
@@ -112,13 +112,19 @@ The bot SHALL send each raised pair as one message to the platform's place in th
 
 - **GIVEN** a YouTube pair with a seed of language `ru` on a side
 - **WHEN** the bot sends it
-- **THEN** the card goes to the Russian topic
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat and not to the alert chat
 
 #### Scenario: A YouTube pair of any other seed
 
 - **GIVEN** a YouTube pair with no seed of language `ru` on a side
 - **WHEN** the bot sends it
-- **THEN** the card goes to the English topic
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat and not to the alert chat
+
+#### Scenario: Non-admin press ignored
+
+- **GIVEN** a sent pair card in the alert group (from before this change)
+- **WHEN** a user whose ID is not `BOT_ADMIN_ID` presses `✅ Да` or `❌ Нет`
+- **THEN** nothing is recorded and the card stays unchanged
 
 ### Requirement: A Card Names The Pair And Says Why
 
@@ -308,18 +314,18 @@ A pair's decision SHALL be applied by the detection pass that follows it, as a f
 
 ### Requirement: A Candidate Of A Confirmed Pair Is Reviewed At Once
 
-When «✅ Да» is pressed on a pair in which a channel is still a `candidate`, the bot SHALL send at once, as a reply to the pair's card, a card for that channel — whatever the hour, in the topic the pair's card is in. For any other status it SHALL send none. The card SHALL be marked sent once sent, and one that failed SHALL be tried again. It is no rising offer: a channel offered as rising before and left undecided is reviewed here all the same.
+When `BOT_ADMIN_ID` presses `✅ Да` on a pair in which a channel is still a `candidate`, the bot SHALL send at once, as a reply to the pair's card in the same chat, a card for that channel — whatever the hour. For any other status it SHALL send none. The card SHALL be marked sent once sent, and one that failed SHALL be tried again.
 
 #### Scenario: A candidate
 
-- **GIVEN** a pair of a seed and a `candidate`
-- **WHEN** «✅ Да» is pressed on its card at 03:00 Moscow time
-- **THEN** a card for the candidate is sent at once as a reply to the pair's card
+- **GIVEN** a pair of a seed and a `candidate` sent to `BOT_ADMIN_ID`'s private chat
+- **WHEN** `BOT_ADMIN_ID` presses `✅ Да` at 03:00 Moscow time
+- **THEN** a card for the candidate is sent at once as a reply to the pair's card in `BOT_ADMIN_ID`'s private chat
 
 #### Scenario: No candidate
 
 - **GIVEN** a pair of two seeds, or of a seed and a `maybe` or a rejected channel
-- **WHEN** «✅ Да» is pressed on its card
+- **WHEN** `BOT_ADMIN_ID` presses `✅ Да`
 - **THEN** no second card is sent
 
 #### Scenario: A failed send
@@ -426,27 +432,27 @@ The bot's database role SHALL write an affiliation offer's delivery, a review ca
 - **WHEN** a statement of the bot's role sets a candidate's decision
 - **THEN** the database refuses it
 
-### Requirement: A Cross Pair's Card Goes To Telegram's Topic
+### Requirement: A Cross Pair's Card Goes To The Admin
 
-The bot SHALL send a pair across the platforms — a Telegram channel and a YouTube one — as one card to Telegram's topic, whatever the language of a YouTube seed on a side. It SHALL go as the other cards do: outside that topic's quiet hours, and under no ceiling on a day.
+The bot SHALL send a pair across the platforms — a Telegram channel and a YouTube one — as one card to `BOT_ADMIN_ID`'s private chat, whatever the language of a YouTube seed on a side. It SHALL go outside that destination's quiet hours and under no ceiling on a day.
 
 #### Scenario: A YouTube seed of any language
 
 - **GIVEN** a raised pair of a Telegram channel and a YouTube seed of language `ru`
 - **WHEN** the bot sends it
-- **THEN** the card goes to Telegram's topic
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat and not to the alert chat
 
 #### Scenario: A YouTube seed of another language
 
 - **GIVEN** a raised pair of a Telegram channel and a YouTube seed of language `en`
 - **WHEN** the bot sends it
-- **THEN** the card goes to Telegram's topic
+- **THEN** the card goes to `BOT_ADMIN_ID`'s private chat and not to the alert chat
 
 #### Scenario: Quiet hours
 
 - **GIVEN** a cross pair raised at 03:00 Moscow time
 - **WHEN** the bot polls
-- **THEN** nothing is sent until Telegram's topic's quiet hours end
+- **THEN** nothing is sent until the admin destination's quiet hours end
 
 ### Requirement: A Cross Card Says What It Joins
 
@@ -527,13 +533,13 @@ A pair's decision confirmed on a card, whose YouTube channel the inventory does 
 
 ### Requirement: A Missing YouTube Channel Is Reviewed On The Pair's Card
 
-When «✅ Да» is pressed on a pair whose YouTube channel the inventory does not hold, the bot SHALL send at once, as a reply to the pair's card, a card for that channel, as it does for a `candidate`. The card SHALL carry YouTube's review buttons and name the channel as the pair's card does. The review SHALL be applied by the detection pass once the pair's decision has created the record; where the pair's decision was not applied, the review SHALL NOT be.
+When `BOT_ADMIN_ID` presses `✅ Да` on a pair whose YouTube channel the inventory does not hold, the bot SHALL send at once, as a reply to the pair's card in the same chat, a card for that channel with YouTube's review buttons. The review SHALL be applied by the detection pass once the pair's decision creates the record; otherwise it SHALL NOT be applied.
 
 #### Scenario: The card at once
 
 - **GIVEN** a pair whose YouTube channel the inventory does not hold
-- **WHEN** «✅ Да» is pressed on its card at 03:00 Moscow time
-- **THEN** a card for the YouTube channel is sent at once as a reply to the pair's card, in the topic the pair's card is in
+- **WHEN** `BOT_ADMIN_ID` presses `✅ Да` at 03:00 Moscow time
+- **THEN** a card for the YouTube channel is sent at once as a reply to the pair's card in that chat
 
 #### Scenario: A seed decided on it
 

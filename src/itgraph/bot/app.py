@@ -99,6 +99,7 @@ from itgraph.bot import family
 from itgraph.bot.destinations import (
     Destination,
     Platform,
+    admin_destination,
     telegram_destination,
     youtube_destinations,
 )
@@ -323,6 +324,9 @@ class BotStats:
     # one blocked the bot.
     radar: int = 0
     stopped: int = 0
+    last_day_notices: int = 0
+    expiry_notices: int = 0
+    expired_closed: int = 0
     # Alerts whose top-comments button could not be put, or whose summary
     # could not be written in: the chat no longer holds their message.
     given_up: int = 0
@@ -361,6 +365,12 @@ class BotStats:
             line += f", {self.radar} radar alert(s)"
         if self.stopped:
             line += f", {self.stopped} subscription(s) stopped"
+        if self.last_day_notices:
+            line += f", {self.last_day_notices} last-day notice(s)"
+        if self.expiry_notices:
+            line += f", {self.expiry_notices} expiry notice(s)"
+        if self.expired_closed:
+            line += f", {self.expired_closed} inactive copy(ies) closed"
         if self.given_up:
             line += f", {self.given_up} given up"
         if self.searched:
@@ -405,16 +415,20 @@ async def deliver_once(
     *,
     now: datetime | None = None,
     queues: Queues | None = None,
+    admin: Destination | None = None,
 ) -> None:
-    """One pass over every queue: send what is due, hold what is not.
+    """One pass over every queue: send alerts to the group, review cards
+    to the admin DM, and radar alerts to active subscribers.
 
     Per queue: first close what no destination takes, then for each
-    destination send what may go directly and the digest if it is due,
-    then settle every fold whose head has gone out — on every pass and
-    whatever the pass did, so a fold recorded after its head was sent is
-    settled by the same statement as one that was counted in it.
+    destination send what may go directly, the digest if due, buttons,
+    summaries, day summary, and weekly lists; then settle every fold
+    whose head has gone out. Manual-review offers, family pair cards,
+    and closing sweeps go solely to ``admin`` (or ``admin_destination``
+    from settings when unset).
     """
     moment = now or datetime.now(UTC)
+    admin_dest = admin if admin is not None else admin_destination(settings)
     for queue, destinations in (
         configured_queues() if queues is None else queues
     ):
@@ -454,20 +468,35 @@ async def deliver_once(
                 stats,
                 now=moment,
             )
-            await _deliver_offers(
-                database, destination, sender, stats, now=moment
-            )
-            await _deliver_yt_offers(
-                database, destination, sender, stats, now=moment
-            )
-            await _deliver_family_cards(
-                database, destination, sender, stats, now=moment
-            )
-            await _close_family_cards(database, destination, sender, stats)
         async with database.session() as session:
             await queue.settle(session, at=datetime.now(UTC))
-    # The radar's own copies, once a pass: they are not a queue of the topics
-    # and keep no digest or cap.
+
+    if admin_dest is not None:
+        await _deliver_offers(database, admin_dest, sender, stats, now=moment)
+        for route in (YtAlertRoute.EN, YtAlertRoute.RU):
+            await _deliver_yt_offers(
+                database, admin_dest, sender, stats, route=route, now=moment
+            )
+        for families, fam_route in _ALL_ADMIN_FAMILIES:
+            await _deliver_family_cards(
+                database,
+                admin_dest,
+                sender,
+                stats,
+                families=families,
+                route=fam_route,
+                now=moment,
+            )
+            await _close_family_cards(
+                database,
+                admin_dest,
+                sender,
+                stats,
+                families=families,
+                route=fam_route,
+            )
+
+    # Subscription lifecycle and radar copies, once a pass.
     from itgraph.bot.radar import deliver_radar
 
     await deliver_radar(database, sender, stats, now=moment)
@@ -1236,15 +1265,13 @@ async def _deliver_offers(
 ) -> None:
     """Send Telegram's undelivered rising offers, a card each, in order.
 
-    Only to Telegram's chat and outside its quiet hours; no alert, so
-    neither the cap nor the digest counts it. A card that fails counts an
-    attempt and ends this pass's try, so that the cards after it are not
-    sent ahead of it. An offer whose channel was reviewed some other way,
-    or lost its username, before its card went is closed unsent.
+    Sent to the admin DM outside its quiet hours; no alert, so neither
+    the cap nor the digest counts it. A card that fails counts an attempt
+    and ends this pass's try, so that the cards after it are not sent
+    ahead of it. An offer whose channel was reviewed some other way, or
+    lost its username, before its card went is closed unsent.
     """
-    if destination.platform is not Platform.TELEGRAM or destination.is_quiet(
-        now
-    ):
+    if destination.is_quiet(now):
         return
     async with database.session() as session:
         claimed = await claim_offers(session)
@@ -1323,28 +1350,21 @@ async def _deliver_yt_offers(
     sender: Sender,
     stats: BotStats,
     *,
+    route: YtAlertRoute,
     now: datetime,
 ) -> None:
-    """Send this topic's undelivered YouTube rising offers, a card each,
-    in order.
+    """Send ``route``'s undelivered YouTube rising offers to the admin DM.
 
-    Only outside this topic's quiet hours; no alert, so neither the cap
-    nor the digest counts it. A card that fails counts an attempt and
-    ends this pass's try, so the cards after it are not sent ahead of
-    it. An offer whose channel was reviewed some other way before its
-    card went is closed unsent. Each topic claims its own offers — the
-    offer's, by its payload's language when that names one — so a topic
-    that refuses fails the send and nothing of the offer goes to any
-    other topic or chat.
+    Sent outside the destination's quiet hours; no alert, so neither the
+    cap nor the digest counts it. A card that fails counts an attempt and
+    ends this pass's try, so the cards after it are not sent ahead of it.
+    An offer whose channel was reviewed some other way before its card
+    went is closed unsent.
     """
-    if (
-        destination.platform is not Platform.YOUTUBE
-        or destination.route is None
-        or destination.is_quiet(now)
-    ):
+    if destination.is_quiet(now):
         return
     async with database.session() as session:
-        claimed = await claim_yt_offers(session, destination.route)
+        claimed = await claim_yt_offers(session, route)
     for offer in claimed:
         if offer.status not in OFFERABLE:
             logger.info(
@@ -1827,20 +1847,18 @@ _CROSS_FAMILIES = _Families(
 )
 
 
-def _families_of(destination: Destination) -> tuple[_Families, ...]:
-    """The family offers a destination takes, in the order it sends them:
-    to Telegram's destination its own pairs' and then the pairs across the
-    platforms' — a pair of which always has a Telegram channel; to a topic
-    of YouTube's chat YouTube's pairs'. Nothing where this destination
-    takes none."""
-    if destination.platform is Platform.TELEGRAM:
-        return _TELEGRAM_FAMILIES, _CROSS_FAMILIES
-    if (
-        destination.platform is Platform.YOUTUBE
-        and destination.route is not None
-    ):
-        return (_YOUTUBE_FAMILIES,)
-    return ()
+_ALL_ADMIN_FAMILIES: tuple[tuple[_Families, YtAlertRoute | None], ...] = (
+    (_TELEGRAM_FAMILIES, None),
+    (_CROSS_FAMILIES, None),
+    (_YOUTUBE_FAMILIES, YtAlertRoute.EN),
+    (_YOUTUBE_FAMILIES, YtAlertRoute.RU),
+)
+
+_FAMILIES_BY_OFFER: dict[family.Offers, _Families] = {
+    family.Offers.TELEGRAM: _TELEGRAM_FAMILIES,
+    family.Offers.CROSS: _CROSS_FAMILIES,
+    family.Offers.YOUTUBE: _YOUTUBE_FAMILIES,
+}
 
 
 async def _deliver_family_cards(
@@ -1849,58 +1867,40 @@ async def _deliver_family_cards(
     sender: Sender,
     stats: BotStats,
     *,
+    families: _Families,
+    route: YtAlertRoute | None,
     now: datetime,
 ) -> None:
-    """Send this destination's possible families, raised by the unattended
-    detection: each source's candidate's cards, then its pairs'.
+    """Send ``families``' possible families to the admin DM.
 
-    A candidate's card was asked for by a press — the operator's own act
-    — and goes whatever the hour, under its pair's card where that
-    message is known; one whose channel was reviewed some other way in
-    the meantime is closed unsent. It goes on the turn a press takes too
-    (``_family_turn``).
-
-    A pair's cards go outside quiet hours only, strongest first, with no
-    bound: there is no ceiling on a day. A pair decided some other way,
-    or made one family, before its card went is closed unsent; one with
-    no seed on a side any more waits, as the review list drops it. On
-    Telegram a card also waits for a channel that has no identity yet and
-    was never tried — the claim leaves it out, and the poll loop resolves
-    the channel ahead of its ranking; one that was tried and failed is
-    sent naming the channel by its id. A YouTube channel the inventory
-    does not hold waits for nothing: its card names it by its id.
-
-    Telegram's pairs go to Telegram's destination, and the pairs across
-    the platforms after them, whatever the language of a YouTube seed on a
-    side. A YouTube pair goes to the Russian topic when a seed on a side
-    is `ru` and to the English one otherwise, each topic claiming its own.
+    Candidate review cards go whatever the hour; pair cards go outside
+    quiet hours only, strongest first, uncapped.
     """
-    for families in _families_of(destination):
-        await _send_family_reviews(
-            database, destination, sender, stats, families
-        )
-        if destination.is_quiet(now):
-            continue
-        async with database.session() as session:
-            cards = await families.due_cards(session, destination.route)
-        for card in cards:
-            if card.closed:
-                logger.info(
-                    "family card %d (%s) closed unsent: its pair was decided "
-                    "or made one family some other way",
-                    card.id,
-                    families.said,
-                )
-        await _send_family_cards(
-            database,
-            destination,
-            sender,
-            stats,
-            cards,
-            said=families.said,
-            mark=families.card_sent,
-            fail=families.card_failed,
-        )
+    await _send_family_reviews(
+        database, destination, sender, stats, families, route=route
+    )
+    if destination.is_quiet(now):
+        return
+    async with database.session() as session:
+        cards = await families.due_cards(session, route)
+    for card in cards:
+        if card.closed:
+            logger.info(
+                "family card %d (%s) closed unsent: its pair was decided "
+                "or made one family some other way",
+                card.id,
+                families.said,
+            )
+    await _send_family_cards(
+        database,
+        destination,
+        sender,
+        stats,
+        cards,
+        said=families.said,
+        mark=families.card_sent,
+        fail=families.card_failed,
+    )
 
 
 async def _send_family_reviews(
@@ -1910,17 +1910,13 @@ async def _send_family_reviews(
     stats: BotStats,
     families: _Families,
     *,
+    route: YtAlertRoute | None,
     offer_id: int | None = None,
 ) -> None:
-    """The candidate's cards due to this destination, sent on the turn of
-    ``_family_turn``: read, sent and marked before another sender
-    reads one due. A pass sends every one, closing unsent a card whose
-    channel was reviewed some other way; a press, with ``offer_id``,
-    sends the card it asked for alone, and none where that one is not
-    due here."""
+    """Send due candidate review cards under ``_family_turn``."""
     async with _family_turn():
         async with database.session() as session:
-            due = await families.due_reviews(session, destination.route)
+            due = await families.due_reviews(session, route)
         if offer_id is not None:
             due = [
                 card for card in due if card.id == offer_id and not card.closed
@@ -1953,26 +1949,28 @@ async def send_family_review(
     *,
     offers: family.Offers,
 ) -> None:
-    """Send the candidate's card a press on a pair's card just asked for,
-    on the offers the press is on — its id alone would name an offer of
-    another source's as well.
+    """Send the candidate review card requested by confirming a pair.
 
-    Whatever the hour — the operator's own act — and under the pair's
-    card, as a later pass would send it: the same drawing and the same
-    records, and the same turn, so a send that fails counts an attempt on
-    the card and the pass sends it later, once. Nothing is sent where the
-    card is not due to this destination: its channel was reviewed some
-    other way in the meantime, or it belongs to another topic.
+    Replies into ``destination`` (the admin DM for new cards, or the
+    alert chat for a previously sent card confirmed there) whatever the
+    hour. For YouTube pairs, checks both routes.
     """
-    families = next(
-        (one for one in _families_of(destination) if one.offers is offers),
-        None,
+    families = _FAMILIES_BY_OFFER[offers]
+    routes: tuple[YtAlertRoute | None, ...] = (
+        (YtAlertRoute.EN, YtAlertRoute.RU)
+        if offers is family.Offers.YOUTUBE
+        else (None,)
     )
-    if families is None:
-        return
-    await _send_family_reviews(
-        database, destination, sender, BotStats(), families, offer_id=offer_id
-    )
+    for route in routes:
+        await _send_family_reviews(
+            database,
+            destination,
+            sender,
+            BotStats(),
+            families,
+            route=route,
+            offer_id=offer_id,
+        )
 
 
 async def _send_family_cards(
@@ -2033,54 +2031,43 @@ async def _close_family_cards(
     destination: Destination,
     sender: Sender,
     stats: BotStats,
+    *,
+    families: _Families,
+    route: YtAlertRoute | None,
 ) -> None:
-    """Retire this destination's sent family cards that lost their
-    question: nothing decided on them, and their pair decided some other
-    way or made one family.
+    """Retire sent family cards that lost their question.
 
-    An edit, and not a message: nothing arrives in the chat, so this
-    waits for no quiet hour and is counted nowhere but the bot's own
-    line. Each card is drawn again as it would be drawn now — the Bot API
-    gives a bot no way to read a message's text back without a press on
-    it — and the line saying its question is closed goes under it; one
-    edit sets the text and takes the buttons off. At most ``BATCH`` a
-    pass. Each is marked on its offer once the edit is answered, so no
-    message is edited twice.
-
-    A failure as the top-comments button's, and for the same reasons: one
-    card's failure must not hold another's, so it stays due for the next
-    pass; a message the chat no longer holds — deleted by hand — is given
-    up and marked, so that it is not asked for on every pass for ever.
+    An edit, and not a message: waits for no quiet hour. At most
+    ``BATCH`` a pass, each marked once answered.
     """
-    for families in _families_of(destination):
+    async with database.session() as session:
+        due = await families.retired(session, route, BATCH)
+    for card in due:
+        try:
+            outcome = await sender.close_card(
+                destination, card.message_id, card.text
+            )
+        except Exception:
+            logger.warning(
+                "could not close family card %d (%s)",
+                card.id,
+                families.said,
+                exc_info=True,
+            )
+            stats.failed += 1
+            continue
+        if outcome is Edit.GONE:
+            logger.info(
+                "the message of family card %d (%s) is gone; its closing "
+                "is given up",
+                card.id,
+                families.said,
+            )
+            stats.given_up += 1
+        else:
+            stats.closed += 1
         async with database.session() as session:
-            due = await families.retired(session, destination.route, BATCH)
-        for card in due:
-            try:
-                outcome = await sender.close_card(
-                    destination, card.message_id, card.text
-                )
-            except Exception:
-                logger.warning(
-                    "could not close family card %d (%s)",
-                    card.id,
-                    families.said,
-                    exc_info=True,
-                )
-                stats.failed += 1
-                continue
-            if outcome is Edit.GONE:
-                logger.info(
-                    "the message of family card %d (%s) is gone; its closing "
-                    "is given up",
-                    card.id,
-                    families.said,
-                )
-                stats.given_up += 1
-            else:
-                stats.closed += 1
-            async with database.session() as session:
-                await families.card_lost(session, card.id, datetime.now(UTC))
+            await families.card_lost(session, card.id, datetime.now(UTC))
 
 
 # What one item of a list's parts is: an entry, a second wind entry, or the

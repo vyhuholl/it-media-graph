@@ -37,6 +37,9 @@ SEEDS = (1000000001, 1000000002, 1000000003, 1000000004)
 OFFERED = tuple(2000000001 + n for n in range(5))
 
 
+ADMIN = 700099
+
+
 class CardRecorder(Sender):
     """Remembers each message with its preview and its buttons."""
 
@@ -57,15 +60,16 @@ class CardRecorder(Sender):
         self.calls += 1
         if self.calls in self.fail_on:
             raise RuntimeError("telegram is unreachable")
-        assert destination.chat_id == CHAT
+        assert destination.chat_id == ADMIN
         self.sent.append((text, preview_url, keyboard))
 
 
 @pytest.fixture(autouse=True)
 def configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Telegram's chat alone, quiet hours as in production, the smallest
-    cap there is."""
+    """Telegram's chat and admin DM, quiet hours as in production, the
+    smallest cap there is."""
     monkeypatch.setattr(settings, "alert_chat_id", CHAT)
+    monkeypatch.setattr(settings, "bot_admin_id", ADMIN)
     monkeypatch.setattr(settings, "telegram_alert_topic", None)
     monkeypatch.setattr(settings, "youtube_alert_topic_en", None)
     monkeypatch.setattr(settings, "youtube_alert_topic_ru", None)

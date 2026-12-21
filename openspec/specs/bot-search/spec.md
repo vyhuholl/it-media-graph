@@ -8,7 +8,7 @@ Search for the readers of the Telegram bot: how a query is asked for in a privat
 
 ### Requirement: Search Entry Uses Reply Keyboard And Explicit Mode
 
-Private chats SHALL show a persistent compact reply keyboard with `🔍 Поиск` and `ℹ️ О боте`. Pressing `🔍 Поиск` enters single-shot search mode (swapping the keyboard to `↩️ Отмена`) and sends cross-lingual usage examples plus remaining trial count for non-subscribers. `↩️ Отмена` exits search mode without spending a query. Plain text outside search mode MUST NOT run search or spend a query; the bot SHALL ask the user to press `🔍 Поиск`.
+Private chats SHALL show a persistent compact reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (plus `🛠️ Админка` solely for `BOT_ADMIN_ID`). Pressing `🔍 Поиск` enters single-shot search mode (swapping the keyboard to `↩️ Отмена`) and sends cross-lingual usage examples plus remaining trial count for non-subscribers. `↩️ Отмена` exits search mode without spending a query. Plain text outside search mode MUST NOT run search or spend a query; the bot SHALL ask the user to press `🔍 Поиск`.
 
 #### Scenario: User presses search button
 
@@ -20,7 +20,7 @@ Private chats SHALL show a persistent compact reply keyboard with `🔍 Поис
 
 - **GIVEN** a private chat waiting for a search query
 - **WHEN** the user presses `↩️ Отмена`
-- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored
+- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored (including `🛠️ Админка` for `BOT_ADMIN_ID`)
 
 #### Scenario: Non-subscriber sends greeting outside search mode
 
@@ -208,7 +208,7 @@ A Telegram post whose text, trimmed, is under 10 characters SHALL not be a resul
 
 ### Requirement: Non-Subscribers Get Ten Lifetime Queries, Subscribers Are Unlimited
 
-A non-subscriber — a private chat not in `bot_subscriber_ids` — SHALL get 10 lifetime queries, never reset; a listed chat SHALL be unlimited, started or not, with no counter. Only a new query of two words or more, yielding at least one hit, SHALL spend 1 query: filter/page edits, 0 hits, errors and queries refused as too short MUST NOT spend one. At 0/10, search SHALL be refused with `🙋 Хочу ранний доступ`.
+A non-subscriber SHALL get 10 trial queries unless reset via `bot-admin`; an active subscriber in `bot_subscribers` SHALL be unlimited, started or not, with no counter. Only a new query of 2+ words with at least one hit spends 1 query; edits, 0 hits, errors, and too-short queries spend nothing. At 0/10, search shows `🙋 Хочу ранний доступ`.
 
 #### Scenario: Non-subscriber runs a query with matches
 
@@ -242,21 +242,27 @@ A non-subscriber — a private chat not in `bot_subscriber_ids` — SHALL get 10
 
 #### Scenario: Listed subscriber sees no quota
 
-- **GIVEN** a listed subscriber who has run more than 10 searches
+- **GIVEN** an active subscriber who has run more than 10 searches
 - **WHEN** they run another search
 - **THEN** the search succeeds and no remaining-query counter is shown
 
 #### Scenario: A listed chat that has not started
 
-- **GIVEN** a chat listed in `bot_subscriber_ids` that never sent `/start`, with 7 queries spent before it was listed
+- **GIVEN** an active subscriber in `bot_subscribers` that never sent `/start`, with 7 queries spent before subscribing
 - **WHEN** it searches
 - **THEN** the search succeeds with no counter, and no count is written for it
 
 #### Scenario: A chat taken off the list
 
-- **GIVEN** a chat removed from `bot_subscriber_ids`, with 7 queries spent
+- **GIVEN** a subscriber whose subscription was revoked or expired, with 7 queries spent prior to subscribing
 - **WHEN** it searches three times with results, and then once more
 - **THEN** the fourth is refused at 0/10
+
+#### Scenario: Admin resets non-subscriber queries
+
+- **GIVEN** a non-subscriber at 0/10
+- **WHEN** the admin confirms `🔄 Сбросить поисковые запросы`
+- **THEN** the non-subscriber can search again and sees 10 of 10 remaining
 
 ### Requirement: Radar Alerts Offer One-Tap Similar Search
 

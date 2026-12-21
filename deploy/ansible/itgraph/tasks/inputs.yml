@@ -147,6 +147,14 @@
       itgraph_yt_alert_topic_ru go together: the one chat and its three topics, all four.
     quiet: true
 
+- name: Assert the bot admin id is a positive private chat id
+  ansible.builtin.assert:
+    that: itgraph_bot_admin | int > 0
+    fail_msg: >-
+      itgraph_bot_admin must be a positive whole number: a private chat's id
+      is positive, and a group's is not.
+    quiet: true
+
 # A subscriber's id is a private chat's, positive, and listed once: a group's
 # id would be a message thread answered with no thread, and a repeated id
 # makes one hash of two entries. The failure names the input, never a value.
