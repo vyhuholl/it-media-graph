@@ -4,6 +4,8 @@ version = "0.21.3"
 description = "IT media graph"
 readme = "README.md"
 requires-python = ">=3.14"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 dependencies = [
     "aiogram>=3.30.0",
     "aiohttp>=3.14.3",
