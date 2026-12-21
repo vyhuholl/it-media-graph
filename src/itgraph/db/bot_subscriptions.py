@@ -54,6 +54,7 @@ __all__ = [
     "radar_subscribers",
     "revoke_subscription",
     "set_duration",
+    "set_subscriber_username",
     "subscriber_key",
     "upsert_known_chat",
 ]
@@ -236,6 +237,22 @@ async def upsert_known_chat(
         .where(BotSubscriber.chat_id == chat_id)
         .values(username=normalized)
     )
+
+
+async def set_subscriber_username(
+    session: AsyncSession,
+    *,
+    chat_id: int,
+    username: str | None,
+) -> str | None:
+    """Update ``bot_subscribers.username`` alone, leaving ``bot_known_chats`` untouched."""
+    normalized = normalize_username(username)
+    await session.execute(
+        update(BotSubscriber)
+        .where(BotSubscriber.chat_id == chat_id)
+        .values(username=normalized)
+    )
+    return normalized
 
 
 async def lookup_username(

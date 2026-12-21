@@ -16,7 +16,7 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -81,8 +81,10 @@ from itgraph.db.bot_subscriptions import (
     last_active_date,
     list_active_subscribers,
     lookup_username,
+    normalize_username,
     revoke_subscription,
     set_duration,
+    set_subscriber_username,
 )
 from itgraph.db.bot_trials import reset_non_subscriber_trials, trial_key
 from itgraph.db.session import Database
@@ -254,6 +256,15 @@ def _escape(text: str) -> str:
     return html.escape(text, quote=False)
 
 
+def _page_window(
+    total: int, page: int, page_size: int
+) -> tuple[int, int, int, int]:
+    total_pages = (total + page_size - 1) // page_size
+    clamped = min(max(page, 1), total_pages)
+    start = (clamped - 1) * page_size
+    return clamped, total_pages, start, start + page_size
+
+
 def render_subscriber_list(
     subscribers: Sequence[SubscriberView],
     *,
@@ -265,10 +276,8 @@ def render_subscriber_list(
     if not subscribers:
         return SUBSCRIBER_LIST_EMPTY, (((BTN_ADD_SUB, "adm:add"),),)
     total = len(subscribers)
-    total_pages = (total + page_size - 1) // page_size
-    clamped = min(max(page, 1), total_pages)
-    start = (clamped - 1) * page_size
-    chunk = subscribers[start : start + page_size]
+    clamped, total_pages, start, end = _page_window(total, page, page_size)
+    chunk = subscribers[start:end]
 
     lines = [f"<b>Подписчики ({total})</b>"]
     rows: list[tuple[tuple[str, str], ...]] = []
@@ -416,6 +425,70 @@ async def _edit_or_send(
         )
 
 
+async def _resolve_chat_username(bot: Bot, chat_id: int) -> str | None:
+    try:
+        chat = await bot.get_chat(chat_id)
+    except TelegramAPIError as exc:
+        logger.debug("could not fetch username for %d: %s", chat_id, exc)
+        return None
+    return normalize_username(chat.username)
+
+
+async def _refresh_missing_usernames(
+    database: Database,
+    bot: Bot | None,
+    subscribers: Sequence[SubscriberView],
+    *,
+    require_started: bool = True,
+) -> list[SubscriberView]:
+    """Backfill missing ``bot_subscribers.username`` via Bot API ``getChat``.
+
+    Never touches ``bot_known_chats`` so ``seen_at`` stays strictly the
+    time of an actual private-chat update.
+    """
+    result = list(subscribers)
+    if bot is None:
+        return result
+    found: list[tuple[int, str]] = []
+    for idx, sub in enumerate(result):
+        if sub.username is not None:
+            continue
+        if require_started and sub.started_at is None:
+            continue
+        username = await _resolve_chat_username(bot, sub.chat_id)
+        if username is not None:
+            found.append((idx, username))
+    if not found:
+        return result
+    async with database.session() as session:
+        for idx, username in found:
+            await set_subscriber_username(
+                session, chat_id=result[idx].chat_id, username=username
+            )
+            result[idx] = replace(result[idx], username=username)
+    return result
+
+
+async def _load_subscriber_list(
+    database: Database,
+    bot: Bot | None,
+    *,
+    page: int,
+    now: datetime,
+) -> tuple[str, Keyboard]:
+    async with database.session() as session:
+        subs = await list_active_subscribers(session, now=now)
+    if subs:
+        _clamped, _total_pages, start, end = _page_window(
+            len(subs), page, SUBS_PAGE_SIZE
+        )
+        refreshed = await _refresh_missing_usernames(
+            database, bot, subs[start:end], require_started=True
+        )
+        subs = [*subs[:start], *refreshed, *subs[end:]]
+    return render_subscriber_list(subs, page=page, now=now)
+
+
 def build_admin_router(
     database: Database,
     *,
@@ -472,9 +545,9 @@ def build_admin_router(
         clear_search(message.chat.id)
         state.mode = "menu"
         moment = clock()
-        async with database.session() as session:
-            subs = await list_active_subscribers(session, now=moment)
-        text, kb = render_subscriber_list(subs, page=1, now=moment)
+        text, kb = await _load_subscriber_list(
+            database, message.bot, page=1, now=moment
+        )
         await message.answer(
             text,
             parse_mode="HTML",
@@ -582,6 +655,15 @@ def build_admin_router(
                     at=moment,
                     zone=settings.youtube_radar_timezone,
                 )
+            if parsed.username is None and view.username is None:
+                view = (
+                    await _refresh_missing_usernames(
+                        database,
+                        message.bot,
+                        (view,),
+                        require_started=False,
+                    )
+                )[0]
             state.mode = "menu"
             target = format_subscriber_target(view.chat_id, view.username)
             term = format_term(view.expires_at, now=moment)
@@ -643,10 +725,8 @@ def build_admin_router(
 
         if action.kind == "list":
             state.mode = "menu"
-            async with database.session() as session:
-                subs = await list_active_subscribers(session, now=moment)
-            text, kb = render_subscriber_list(
-                subs, page=action.page, now=moment
+            text, kb = await _load_subscriber_list(
+                database, bot, page=action.page, now=moment
             )
             await query.answer()
             await _edit_or_send(bot, message, text, keyboard=kb)
@@ -672,11 +752,16 @@ def build_admin_router(
                 sub = await get_subscriber(session, chat_id)
             await query.answer()
             if sub is None or not sub.is_active(moment):
-                async with database.session() as session:
-                    subs = await list_active_subscribers(session, now=moment)
-                text, kb = render_subscriber_list(subs, page=1, now=moment)
+                text, kb = await _load_subscriber_list(
+                    database, bot, page=1, now=moment
+                )
                 await _edit_or_send(bot, message, text, keyboard=kb)
                 return
+            sub = (
+                await _refresh_missing_usernames(
+                    database, bot, (sub,), require_started=True
+                )
+            )[0]
             text, kb = render_subscriber_card(sub, now=moment)
             await _edit_or_send(bot, message, text, keyboard=kb)
             return

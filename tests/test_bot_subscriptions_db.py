@@ -29,6 +29,7 @@ from itgraph.db.bot_subscriptions import (
     mark_last_day_notified,
     revoke_subscription,
     set_duration,
+    set_subscriber_username,
     subscriber_key,
     upsert_known_chat,
 )
@@ -164,6 +165,15 @@ def test_bot_role_exercises_subscriptions_known_chats_and_reset(
         active = await list_active_subscribers(session, now=NOW)
         by_id = {s.chat_id: s for s in active}
         assert by_id[UNSTARTED_ID].username == "renamed"
+
+        # set_subscriber_username updates bot_subscribers alone without touching bot_known_chats.
+        await set_subscriber_username(
+            session, chat_id=LEGACY_ID, username="@LegacyUser"
+        )
+        active = await list_active_subscribers(session, now=NOW)
+        by_id = {s.chat_id: s for s in active}
+        assert by_id[LEGACY_ID].username == "legacyuser"
+        assert await lookup_username(session, "legacyuser") == []
 
         # Grant dated subscription & ensure_unlimited leaves active untouched.
         view = await grant_subscription(

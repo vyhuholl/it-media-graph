@@ -77,7 +77,7 @@ In the admin's private chat, the default reply keyboard SHALL show `🔍 Пои�
 
 ### Requirement: Admin Lists Active Subscribers
 
-Inside `📋 Управление подписками`, the bot SHALL display every active (non-revoked, non-expired) subscriber showing `@username` when known, numeric `chat_id`, radar state (started, awaiting `/start`, or blocked), and term (`бессрочно` or last active Moscow date).
+Inside `📋 Управление подписками`, the bot SHALL display every active (non-revoked, non-expired) subscriber showing `@username` when known, numeric `chat_id`, radar state (started, awaiting `/start`, or blocked), and term (`бессрочно` or last active Moscow date). When opening a list page or subscriber card, for any started subscriber on that page (or that card) whose `username` is missing, the bot SHALL call Telegram Bot API `getChat` by numeric `chat_id`, save any returned username to `bot_subscribers.username` without modifying `bot_known_chats`, and tolerate refusals or missing usernames.
 
 #### Scenario: Active subscribers with mixed terms and states
 
@@ -85,6 +85,14 @@ Inside `📋 Управление подписками`, the bot SHALL display e
 - **WHEN** the admin presses `📋 Управление подписками`
 - **THEN** only the two active subscribers are listed with their radar states and terms
 - **AND** the revoked subscriber is omitted
+
+#### Scenario: Started subscriber without cached username is backfilled lazily
+
+- **GIVEN** an active started subscriber whose `username` is null and who is absent from `bot_known_chats`, and an unstarted subscriber whose `username` is null
+- **WHEN** the admin opens `📋 Управление подписками` or that started subscriber's card
+- **THEN** the bot calls `getChat` for the started subscriber alone, stores the returned lowercased username in `bot_subscribers.username`, and renders it immediately
+- **AND** `bot_known_chats` is not modified
+- **AND** a `getChat` error or empty username leaves `ID <chat_id>` displayed without failing
 
 #### Scenario: No active subscribers
 
@@ -94,7 +102,7 @@ Inside `📋 Управление подписками`, the bot SHALL display e
 
 ### Requirement: Admin Adds A Subscriber By Username Or Chat ID
 
-From `📋 Управление подписками`, pressing `➕ Добавить` SHALL let the admin enter `@username` or a positive numeric `chat_id`, optionally followed by a positive integer duration in days (defaulting to unlimited). `@username` SHALL be resolved case-insensitively from previously seen private chats; an unseen `@username` SHALL be refused with guidance to ask the user for `/start` or enter a numeric ID.
+From `📋 Управление подписками`, pressing `➕ Добавить` SHALL let the admin enter `@username` or a positive numeric `chat_id`, optionally followed by a positive integer duration in days (defaulting to unlimited). `@username` SHALL be resolved case-insensitively from previously seen private chats; an unseen `@username` SHALL be refused with guidance to ask the user for `/start` or enter a numeric ID. When adding by numeric `chat_id` and no username is known yet, the bot SHALL try Bot API `getChat` by `chat_id` and save any returned username in `bot_subscribers.username` without modifying `bot_known_chats`.
 
 #### Scenario: Add by known username with duration
 

@@ -2,15 +2,21 @@
 known-chat recording, and one-tap early-access approval.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from aiogram.exceptions import TelegramForbiddenError
-from aiogram.methods import EditMessageReplyMarkup, SendMessage
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import (
+    EditMessageReplyMarkup,
+    EditMessageText,
+    GetChat,
+    SendMessage,
+)
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    ChatFullInfo,
     InlineKeyboardMarkup,
     Message,
     ReplyKeyboardMarkup,
@@ -21,6 +27,7 @@ from sqlalchemy import text
 from test_bot_handlers import OfflineSession, bot_on
 
 from itgraph.bot.admin import (
+    SUBS_PAGE_SIZE,
     AddInput,
     AdminAction,
     format_date_msk,
@@ -66,6 +73,7 @@ from itgraph.db.bot_trials import (
     was_requested,
 )
 from itgraph.db.models import (
+    BotSubscriber,
     YtAlert,
     YtAlertKind,
     YtRadarCandidate,
@@ -569,6 +577,251 @@ async def test_reset_queries_requires_exact_phrase_and_preserves_markers(
         assert (
             await remaining(db_sess, trial_key(700020, SECRET), limit=10) == 3
         )
+
+
+class _PrivateChatSession(OfflineSession):
+    """Answers ``getChat`` for private users by id; refuses anything else."""
+
+    def __init__(
+        self,
+        users: dict[int, str | None | Exception],
+    ) -> None:
+        super().__init__()
+        self.users = users
+
+    async def make_request(
+        self, bot: object, method: object, timeout: int | None = None
+    ) -> object:
+        if isinstance(method, GetChat):
+            self.calls.append(method)
+            chat_id = int(method.chat_id)
+            if chat_id not in self.users:
+                raise TelegramBadRequest(method, "Bad Request: chat not found")
+            entry = self.users[chat_id]
+            if isinstance(entry, Exception):
+                raise entry
+            return ChatFullInfo(
+                id=chat_id,
+                type="private",
+                username=entry,
+                accent_color_id=0,
+                max_reaction_count=11,
+                accepted_gift_types={
+                    "unlimited_gifts": False,
+                    "limited_gifts": False,
+                    "unique_gifts": False,
+                    "premium_subscription": False,
+                    "gifts_from_channels": False,
+                },
+            )
+        return await super().make_request(bot, method, timeout)  # type: ignore[arg-type]
+
+
+def _get_chat_ids(session: OfflineSession) -> list[int]:
+    return [int(c.chat_id) for c in session.calls if isinstance(c, GetChat)]
+
+
+def _edits(session: OfflineSession) -> list[EditMessageText]:
+    return [c for c in session.calls if isinstance(c, EditMessageText)]
+
+
+async def test_lazy_get_chat_backfills_list_page_card_and_add_by_id(
+    database: Database, admin_env: None
+) -> None:
+    started_id = 700101
+    no_username_id = 700102
+    refused_id = 700103
+    unstarted_id = 700104
+    known_id = 700105
+    page2_id = 700112
+    card_id = 700120
+    add_hit_id = 700130
+    add_miss_id = 700131
+
+    async with database.session() as db_sess:
+        # Page 1: 10 rows (started_id, no_username_id, refused_id,
+        # unstarted_id, known_id, plus 5 already-named fillers).
+        db_sess.add_all(
+            [
+                BotSubscriber(
+                    subscriber=subscriber_key(started_id),
+                    chat_id=started_id,
+                    username=None,
+                    added_at=DAY,
+                    started_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(no_username_id),
+                    chat_id=no_username_id,
+                    username=None,
+                    added_at=DAY + timedelta(seconds=1),
+                    started_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(refused_id),
+                    chat_id=refused_id,
+                    username=None,
+                    added_at=DAY + timedelta(seconds=2),
+                    started_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(unstarted_id),
+                    chat_id=unstarted_id,
+                    username=None,
+                    added_at=DAY + timedelta(seconds=3),
+                    started_at=None,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(known_id),
+                    chat_id=known_id,
+                    username="alreadyknown",
+                    added_at=DAY + timedelta(seconds=4),
+                    started_at=DAY,
+                ),
+            ]
+        )
+        for offset in range(SUBS_PAGE_SIZE - 5):
+            cid = 700106 + offset
+            db_sess.add(
+                BotSubscriber(
+                    subscriber=subscriber_key(cid),
+                    chat_id=cid,
+                    username=f"filler{offset}",
+                    added_at=DAY + timedelta(seconds=5 + offset),
+                    started_at=DAY,
+                )
+            )
+        # Page 2: one started subscriber missing username.
+        db_sess.add(
+            BotSubscriber(
+                subscriber=subscriber_key(page2_id),
+                chat_id=page2_id,
+                username=None,
+                added_at=DAY + timedelta(seconds=20),
+                started_at=DAY,
+            )
+        )
+
+    session = _PrivateChatSession(
+        {
+            started_id: "LegacyAlice",
+            no_username_id: None,
+            refused_id: TelegramForbiddenError(
+                method=GetChat(chat_id=refused_id),
+                message="Forbidden: bot was blocked by the user",
+            ),
+            unstarted_id: "ShouldNotBeAsked",
+            known_id: "ChangedButSkipped",
+            page2_id: "PageTwoUser",
+            card_id: "CardUser",
+            add_hit_id: "AddedByIdUser",
+        }
+    )
+    bot = bot_on(session)
+    dp = build_dispatcher(database, _dests(), admin_id=ADMIN, now=lambda: DAY)
+
+    # 1) Opening 📋 Управление подписками queries only page 1 started rows
+    # missing username, persists found usernames in bot_subscribers alone.
+    await dp.feed_update(
+        bot,
+        _msg_update(1, chat_id=ADMIN, user_id=ADMIN, text=BTN_MANAGE_SUBS),
+    )
+    assert _get_chat_ids(session) == [started_id, no_username_id, refused_id]
+    first_page = _sent(session)[-1].text
+    assert "@legacyalice · ID 700101" in first_page
+    assert "ID 700102" in first_page
+    assert "ID 700103" in first_page
+    assert "ID 700104" in first_page
+    assert "alreadyknown" in first_page
+    assert "@pagetwouser" not in first_page
+
+    async with database.session() as db_sess:
+        sub = await get_subscriber(db_sess, started_id)
+        assert sub is not None and sub.username == "legacyalice"
+        assert await lookup_username(db_sess, "legacyalice") == []
+        known_rows = await db_sess.scalars(
+            text("SELECT chat_id FROM bot_known_chats")
+        )
+        assert started_id not in set(known_rows)
+
+    # 2) Opening page 2 fetches only page 2's missing started subscriber.
+    before = len(session.calls)
+    await dp.feed_update(
+        bot,
+        _cb_update(2, chat_id=ADMIN, user_id=ADMIN, data="adm:list:2"),
+    )
+    assert [
+        int(c.chat_id)
+        for c in session.calls[before:]
+        if isinstance(c, GetChat)
+    ] == [page2_id]
+    assert "@pagetwouser · ID 700112" in _edits(session)[-1].text
+
+    # 3) Opening adm:sub:<id> resolves a started subscriber missing username
+    # and skips unstarted rows.
+    async with database.session() as db_sess:
+        db_sess.add(
+            BotSubscriber(
+                subscriber=subscriber_key(card_id),
+                chat_id=card_id,
+                username=None,
+                added_at=DAY + timedelta(seconds=30),
+                started_at=DAY,
+            )
+        )
+    before = len(session.calls)
+    await dp.feed_update(
+        bot,
+        _cb_update(
+            3, chat_id=ADMIN, user_id=ADMIN, data=f"adm:sub:{unstarted_id}"
+        ),
+    )
+    assert [
+        int(c.chat_id)
+        for c in session.calls[before:]
+        if isinstance(c, GetChat)
+    ] == []
+    await dp.feed_update(
+        bot,
+        _cb_update(4, chat_id=ADMIN, user_id=ADMIN, data=f"adm:sub:{card_id}"),
+    )
+    assert [
+        int(c.chat_id)
+        for c in session.calls[before:]
+        if isinstance(c, GetChat)
+    ] == [card_id]
+    assert f"@carduser · ID {card_id}" in _edits(session)[-1].text
+    async with database.session() as db_sess:
+        sub = await get_subscriber(db_sess, card_id)
+        assert sub is not None and sub.username == "carduser"
+        assert await lookup_username(db_sess, "carduser") == []
+
+    # 4) Adding by numeric ID calls get_chat once when unknown: hit stores
+    # username in bot_subscribers alone; miss still grants by ID.
+    await dp.feed_update(
+        bot, _cb_update(5, chat_id=ADMIN, user_id=ADMIN, data="adm:add")
+    )
+    await dp.feed_update(
+        bot,
+        _msg_update(6, chat_id=ADMIN, user_id=ADMIN, text=f"{add_hit_id} 7"),
+    )
+    assert f"@addedbyiduser · ID {add_hit_id}" in _sent(session)[-1].text
+    async with database.session() as db_sess:
+        sub = await get_subscriber(db_sess, add_hit_id)
+        assert sub is not None and sub.username == "addedbyiduser"
+        assert await lookup_username(db_sess, "addedbyiduser") == []
+
+    await dp.feed_update(
+        bot, _cb_update(7, chat_id=ADMIN, user_id=ADMIN, data="adm:add")
+    )
+    await dp.feed_update(
+        bot,
+        _msg_update(8, chat_id=ADMIN, user_id=ADMIN, text=f"{add_miss_id}"),
+    )
+    assert f"ID {add_miss_id}" in _sent(session)[-1].text
+    async with database.session() as db_sess:
+        sub = await get_subscriber(db_sess, add_miss_id)
+        assert sub is not None and sub.username is None
 
 
 async def test_grant_access_button_handles_day_night_active_and_blocked(
