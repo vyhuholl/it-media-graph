@@ -1,5 +1,9 @@
 # Spec Delta
 
+## Purpose
+
+Search for the readers of the Telegram bot: how a query is asked for in a private chat, what it may find and what is left out of it, how filters and pages answer without spending a second query, what a stranger may run and what the bot keeps in mind alone, and the similar posts and videos a radar alert leads to.
+
 ## ADDED Requirements
 
 ### Requirement: Search Entry Uses Reply Keyboard And Explicit Mode
@@ -30,9 +34,41 @@ Private chats SHALL show a persistent compact reply keyboard with `🔍 Поис
 - **WHEN** the user sends a query text
 - **THEN** the bot runs the search, exits search mode, and restores the default reply keyboard
 
+### Requirement: A Group Is Left Alone
+
+In a group — the alert chat included — the bot SHALL answer none of the search's part: `🔍 Поиск`, `ℹ️ О боте`, `↩️ Отмена` and plain text send nothing, and no search mode is entered. What a group is answered for is `alert-delivery`'s alone.
+
+#### Scenario: A group is left alone
+
+- **GIVEN** the alert chat, or any group the bot is in
+- **WHEN** someone sends `🔍 Поиск`, `ℹ️ О боте` or any other plain text there
+- **THEN** no search runs, no search mode is entered, and nothing is sent
+
+### Requirement: A Query Is A Topic Phrase
+
+A query of fewer than two words — a word being a stretch of text holding a letter or a digit — SHALL be refused before any search runs: the bot asks for at least two words and shows an example, search mode stays, and nothing is spent.
+
+#### Scenario: A greeting as a query
+
+- **GIVEN** a non-subscriber with 10 queries remaining, in search mode
+- **WHEN** they send «привет»
+- **THEN** no search runs, the bot asks for at least two words and shows an example, still 10 queries remain, and search mode stays
+
+#### Scenario: One word
+
+- **GIVEN** a subscriber in search mode
+- **WHEN** they send «Docker»
+- **THEN** no search runs, and the bot asks for at least two words
+
+#### Scenario: Two words
+
+- **GIVEN** a private chat in search mode
+- **WHEN** the user sends «Rust вместо C++»
+- **THEN** the search runs
+
 ### Requirement: Results Come First With Inline Filters And Pagination
 
-Bot search SHALL run immediately on query receipt (`All`, `All languages`, `All time`), returning 5 hits per page (max 20) with link previews disabled and no custom date bounds. Inline rows SHALL edit in place: source (`✅ Всё` · `✈️ Telegram` · `▶️ YouTube`), language (`✅ Все языки` · `🇷🇺 Русский` · `🇺🇸 Английский`), period (`🕒 7 дней` · `🗓 30 дней` · `✅ Всё время`), pagination if >5 hits (`⬅️ Назад` · `📄 X/Y` · `➡️ Дальше`), and `🔍 Новый поиск`.
+Bot search SHALL run at once (`All`, `All languages`, `All time`): 5 hits/page (max 20), no link previews or custom dates. Inline rows SHALL edit in place: source (`✅ Всё` · `✈️ Telegram` · `▶️ YouTube`), lang (`✅ Все языки` · `🇷🇺 Русский` · `🇺🇸 Английский`), period (`🕒 7 дней` · `🗓 30 дней` · `♾ Всё время`), >5 hits (`⬅️ Назад` · `📄 X/Y` · `➡️ Дальше`), and `🔍 Новый поиск`.
 
 #### Scenario: Default search runs with no wizard
 
@@ -56,7 +92,13 @@ Bot search SHALL run immediately on query receipt (`All`, `All languages`, `All 
 
 - **GIVEN** a search result message showing all time
 - **WHEN** the user presses `🕒 7 дней`
-- **THEN** the message is edited in place to show only results published within the last 7 days, reset to page 1, with `✅ 7 дней` marked active
+- **THEN** the message is edited in place to show only results published in the 7 days before the search, reset to page 1, with `✅ 7 дней` marked active
+
+#### Scenario: The active choice alone carries the check mark
+
+- **GIVEN** a search result message whose source is `▶️ YouTube`
+- **WHEN** it is shown
+- **THEN** `✅ YouTube` alone carries `✅`, and `Всё`, `Все языки` and `Всё время` carry `♾`
 
 #### Scenario: Pagination shows five results per page
 
@@ -72,7 +114,7 @@ Bot search SHALL run immediately on query receipt (`All`, `All languages`, `All 
 
 ### Requirement: Result Presentation Hides Internals And Identifies Subtitle Hits
 
-Each result SHALL show platform icon (`▶️` or `✈️`), channel, human Russian date (`18 дек`, with year for prior years), and link, with no raw similarity score or `UTC`. Subtitle-chunk hits MUST show the video title, timestamp (`⏱ 12:34`), a short fragment quote, and a timestamped link.
+Each result SHALL show platform icon (`▶️` or `✈️`), channel, human Russian date (`18 дек`, with year for prior years) by Moscow time, and link, with no raw similarity score or `UTC`. Subtitle-chunk hits MUST show the video title, timestamp (`⏱ 12:34`), a short fragment quote, and a timestamped link.
 
 #### Scenario: Subtitle chunk match
 
@@ -83,29 +125,90 @@ Each result SHALL show platform icon (`▶️` or `✈️`), channel, human Russ
 
 #### Scenario: Telegram post match
 
-- **GIVEN** a Telegram post match published on 16 December 2026
+- **GIVEN** a Telegram post match published on 16 December 2026, Moscow time
 - **WHEN** the result is rendered in the bot
 - **THEN** the item displays `✈️`, channel, `16 дек`, a short excerpt of the post, and a link to the post
 
-### Requirement: Bot Search Excludes Vacancy Channels
+#### Scenario: A date is Moscow's
 
-User-facing bot search — both `🔍 Поиск` and `🔎 Похожее` — SHALL exclude Telegram channels whose `kind` is `vacancies`. Other Telegram channel kinds and YouTube channels remain searchable.
+- **GIVEN** a post published at 23:30 UTC on 16 December 2026
+- **WHEN** the result is rendered in the bot
+- **THEN** its date reads `17 дек`, and `UTC` appears nowhere in the message
+
+### Requirement: A Query Is Kept In Memory Alone
+
+The text of a query SHALL NOT be written to the database: it lives in the bot's memory, tied to the message that carries its results. A press under a results message the bot no longer remembers — one sent before it was last started — SHALL be answered with a request to start a new search, and SHALL spend nothing.
+
+#### Scenario: The bot restarts under a results message
+
+- **GIVEN** a results message, and the bot started again since it was sent
+- **WHEN** the user presses a filter or a page button under it
+- **THEN** the bot asks them to start a new search, and no query is spent
+
+#### Scenario: Nothing of a query reaches the database
+
+- **WHEN** a non-subscriber has searched, changed a filter under the results and moved to a second page
+- **THEN** no table the bot may write holds the query's text, while its count is one more
+
+### Requirement: Bot Search Covers Only What A Stranger Can Open
+
+User-facing bot search — both `🔍 Поиск` and `🔎 Похожее` — SHALL rank the Telegram posts of `seed` channels alone, and among them neither a vacancy feed's nor a channel's without a username, whose post links open for its members only. Other Telegram channel kinds and YouTube channels remain searchable.
 
 #### Scenario: Vacancy channel would rank first
 
-- **GIVEN** a Telegram channel with `kind = 'vacancies'` whose post is the closest vector to a query, and a non-vacancy post slightly below it
+- **GIVEN** a `seed` channel with `kind = 'vacancies'` whose post is the closest vector to a query, and another seed's post slightly below it
 - **WHEN** the user searches in the bot
-- **THEN** the vacancy post is not returned and the non-vacancy post is
+- **THEN** the vacancy post is not returned and the other post is
+
+#### Scenario: A rejected channel would rank first
+
+- **GIVEN** a channel with `status = 'rejected'` whose post is the closest vector to a query, and a seed's post slightly below it
+- **WHEN** the user searches in the bot
+- **THEN** the rejected channel's post is not returned and the seed's is
+
+#### Scenario: A channel without a username
+
+- **GIVEN** the closest post to a query in a `seed` channel that has no username
+- **WHEN** the user searches in the bot
+- **THEN** that post is not returned
 
 #### Scenario: Same exclusion applies to similar-search
 
-- **GIVEN** a vacancy post close to a radar alert video
+- **GIVEN** a vacancy post and a rejected channel's post, both close to a radar alert video
 - **WHEN** a subscriber presses `🔎 Похожее` under that alert
-- **THEN** the vacancy post is not returned
+- **THEN** neither post is returned
+
+### Requirement: A Caption Alone Is No Result
+
+A Telegram post whose text, trimmed, is under 10 characters SHALL not be a result of `🔍 Поиск` or `🔎 Похожее`, however close it ranks. The ranking SHALL go on past it to the next post, and a page SHALL be filled as if it were not there.
+
+#### Scenario: A caption would rank first
+
+- **GIVEN** the closest post to a query with the text «.», and another post slightly below it
+- **WHEN** the user searches in the bot
+- **THEN** «.» is not returned and the other post comes first
+
+#### Scenario: The edge of ten characters
+
+- **GIVEN** two posts close to a query, one of 9 characters and one of 10
+- **WHEN** the user searches in the bot
+- **THEN** the first is not returned and the second is
+
+#### Scenario: A page is filled without it
+
+- **GIVEN** a query with 6 matching results, the second of them a post of «ок»
+- **WHEN** page 1 is shown
+- **THEN** it shows the other five
+
+#### Scenario: A caption under a similar search
+
+- **GIVEN** a post of «ок» close to a radar alert video
+- **WHEN** a subscriber presses `🔎 Похожее` under that alert
+- **THEN** it is not returned
 
 ### Requirement: Non-Subscribers Get Ten Lifetime Queries, Subscribers Are Unlimited
 
-Non-subscribers SHALL get 10 lifetime queries (never reset); subscribers SHALL be unlimited with no counter. Only a new query yielding at least one hit SHALL spend 1 query: filter/page edits, 0 hits, and errors MUST NOT spend one. At 0/10, search SHALL be refused with `🙋 Хочу ранний доступ`.
+A non-subscriber — a private chat not in `bot_subscriber_ids` — SHALL get 10 lifetime queries, never reset; a listed chat SHALL be unlimited, started or not, with no counter. Only a new query of two words or more, yielding at least one hit, SHALL spend 1 query: filter/page edits, 0 hits, errors and queries refused as too short MUST NOT spend one. At 0/10, search SHALL be refused with `🙋 Хочу ранний доступ`.
 
 #### Scenario: Non-subscriber runs a query with matches
 
@@ -123,7 +226,7 @@ Non-subscribers SHALL get 10 lifetime queries (never reset); subscribers SHALL b
 
 - **GIVEN** a non-subscriber with 9 queries remaining
 - **WHEN** they submit a query (or change a filter) yielding 0 results
-- **THEN** the bot says nothing matched, suggests widening the period or changing source/language/phrasing, keeps the filter buttons, notes that the query was not spent, and still 9 queries remain
+- **THEN** the bot says nothing matched, suggests rephrasing the topic or changing the period, source or language, keeps the filter buttons, notes that the query was not spent, and still 9 queries remain
 
 #### Scenario: Technical error spends nothing
 
@@ -143,21 +246,34 @@ Non-subscribers SHALL get 10 lifetime queries (never reset); subscribers SHALL b
 - **WHEN** they run another search
 - **THEN** the search succeeds and no remaining-query counter is shown
 
+#### Scenario: A listed chat that has not started
+
+- **GIVEN** a chat listed in `bot_subscriber_ids` that never sent `/start`, with 7 queries spent before it was listed
+- **WHEN** it searches
+- **THEN** the search succeeds with no counter, and no count is written for it
+
+#### Scenario: A chat taken off the list
+
+- **GIVEN** a chat removed from `bot_subscriber_ids`, with 7 queries spent
+- **WHEN** it searches three times with results, and then once more
+- **THEN** the fourth is refused at 0/10
+
 ### Requirement: Radar Alerts Offer One-Tap Similar Search
 
-Pressing `🔎 Похожее` under a radar alert SHALL search semantically by that video's stored summary/subtitle representation (falling back to title and description), across `All` sources, `All languages`, and `All time`, excluding `vacancies` and the alert video itself, replying with the top 5 results (link previews disabled) while keeping `🔎 Похожее` on the alert.
+Pressing `🔎 Похожее` under a radar alert SHALL rank the corpus against the alert video as `youtube-radar` represents it in a comparison — its stored summary blended with its title and description, the title and description alone where no summary is stored — with no model run, across `All` sources, `All languages`, and `All time`. It SHALL leave the video itself out and reply with the top 5 results, link previews disabled and no filter rows, keeping `🔎 Похожее` on the alert.
 
-#### Scenario: Radar video has summary or subtitles
+#### Scenario: Radar video has a summary
 
-- **GIVEN** a radar alert for a video with stored summary/subtitle vectors
+- **GIVEN** a radar alert for a video with a stored summary
 - **WHEN** the subscriber presses `🔎 Похожее`
-- **THEN** the bot searches using the video's summary/subtitle meaning representation (not title alone) across all sources, all languages, and all time, excludes the alert video itself and vacancy channels, and replies with up to 5 matching posts/videos
+- **THEN** the corpus is ranked against the video's summary blended with its title and description, across all sources, languages and time, the video itself left out
+- **AND** up to 5 results are replied in the subscriber's chat with no filter rows
 
-#### Scenario: Radar video lacks summary and subtitles
+#### Scenario: Radar video lacks a summary
 
-- **GIVEN** a radar alert for a video whose summary and subtitle tracks were unavailable
+- **GIVEN** a radar alert for a video with no stored summary
 - **WHEN** the subscriber presses `🔎 Похожее`
-- **THEN** the bot falls back to the video's title and description representation and returns up to 5 matches excluding the alert video itself and vacancy channels
+- **THEN** the corpus is ranked against the video's title and description alone, and up to 5 results are replied, the video itself left out
 
 #### Scenario: No similar items found
 
@@ -172,4 +288,4 @@ All external-facing bot copy (About, Description, `/start`, `ℹ️ О боте`
 #### Scenario: No jargon or formal address leaks into bot messages
 
 - **WHEN** any user views About, Description, `/start`, `ℹ️ О боте`, search prompts, result messages, or empty/error/quota messages
-- **THEN** the text uses `ты`, names a clear next step on limits and errors, and contains no `вы`/`ваш`, cosine score, `UTC`, `embeddings`, `vectors`, `z-score`, or `chunks`
+- **THEN** the text addresses the reader as `ты`, names a clear next step on limits and errors, and contains no formal address — `вы`, `вас`, `вам`, `ваш` and their forms as whole words — and no cosine score, `UTC`, `embeddings`, `vectors`, `z-score`, or `chunks`

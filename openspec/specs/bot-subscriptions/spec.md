@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Who may receive the bot's messages in a private chat, how that starts and stops, and how a message reaches each of them on its own.
+Who may receive the bot's messages in a private chat, and what any other private chat is answered there: how a subscription starts and stops, how a message reaches each subscriber on its own, and how a stranger asks for early access.
 
 ## Requirements
 

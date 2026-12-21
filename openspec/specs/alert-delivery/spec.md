@@ -1,7 +1,7 @@
 # alert-delivery Specification
 
 ## Purpose
-How an alert reaches the operator: raised once, claimed, sent through the bot and confirmed, held through quiet hours and the daily cap rather than dropped, worded by its kind, and accounted for in the bot's own report. The bot reaches only its configured chats, holds no Telegram session and writes no collection state.
+How an alert reaches the operator: raised once, claimed, sent through the bot and confirmed, held through quiet hours and the daily cap rather than dropped, worded by its kind, and accounted for in the bot's own report. The bot reaches the chats it is configured for — the alert chat and its listed subscribers — and in any other private chat answers onboarding and search alone, as `bot-subscriptions` and `bot-search` say; it holds no Telegram session and writes no collection state.
 
 ## Requirements
 

@@ -4,7 +4,7 @@
 
 ### Requirement: The Bot Writes Only Delivery State And Offer Decisions
 
-The bot's database writes SHALL stay confined to delivery state (alerts, radar alerts, weekly lists, second wind entries, rising and affiliation offers, daily summary markers), subscriber start and stop, rising and affiliation offer decisions, and per-chat trial-search usage counts and one-time early-access markers keyed by a hashed chat id (never raw chat ids or `@username`).
+The bot's database writes SHALL stay confined to delivery state (alerts, radar alerts, weekly lists, second wind entries, rising and affiliation offers, daily summary markers), subscriber start and stop, rising and affiliation offer decisions, and per-chat trial-search usage counts and one-time early-access markers keyed by a keyed hash of the chat id — never the id itself, an `@username` or a query's text.
 
 #### Scenario: The bot can record what it is for
 
@@ -44,12 +44,46 @@ The bot's database writes SHALL stay confined to delivery state (alerts, radar a
 #### Scenario: The bot records trial search usage and early-access markers
 
 - **WHEN** a non-subscriber completes a non-empty search or requests early access
-- **THEN** the bot may update that hashed chat's trial-search count or early-access marker, storing no raw chat id and no `@username`
+- **THEN** the bot may update that hashed chat's trial-search count or early-access marker, storing no chat id, no `@username` and no query's text
 
 #### Scenario: The bot still cannot change inventory or scores
 
 - **WHEN** the bot attempts to insert a rising offer, alter channel status/kind/language, or edit embeddings
 - **THEN** the database refuses it
+
+### Requirement: The Bot Reaches Only The Operator
+
+The system SHALL send each alert to the destination configured for it: a topic of the one alert chat, Telegram's or one of YouTube's two; and a radar alert to the private chat of each subscriber the settings list. It MUST NOT send to any other chat or topic. Beyond these, it MUST NOT act on a message from any chat but as `bot-subscriptions` says: a listed chat's, and a stranger's private chat for onboarding, search and a request for early access alone.
+
+#### Scenario: Alerts go to the configured recipient
+
+- **WHEN** an alert is delivered
+- **THEN** it is sent to the topic configured for its destination and to no other, and to no chat but the one alert chat
+
+#### Scenario: A message from a stranger is ignored
+
+- **GIVEN** a `/status` from a chat that is not the configured one and not listed
+- **WHEN** the bot receives it
+- **THEN** no command is executed
+- **AND** no information about the inventory is sent in reply
+
+#### Scenario: Any topic of a configured chat
+
+- **GIVEN** a command sent in the General topic of the alert chat
+- **WHEN** the bot receives it
+- **THEN** it is answered, in that topic
+
+#### Scenario: A listed private chat is answered
+
+- **GIVEN** a press on a button in a listed subscriber's private chat
+- **WHEN** the bot receives it
+- **THEN** it is answered, in that chat
+
+#### Scenario: A stranger's search is answered
+
+- **GIVEN** a stranger in search mode
+- **WHEN** they send a query
+- **THEN** the results are sent in reply, and nothing else about the inventory
 
 ### Requirement: Alerts Carry No Buttons
 
