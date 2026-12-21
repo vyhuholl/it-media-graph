@@ -1,53 +1,99 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-lang="en"
+      data-title-en="itgraph Terms of Use"
+      data-title-ru="itgraph — Условия использования"
+      data-desc-en="The terms under which itgraph is used, including the YouTube Terms of Service."
+      data-desc-ru="Условия использования itgraph, включая Условия использования YouTube.">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>itgraph Terms of Use</title>
   <meta name="description" content="The terms under which itgraph is used, including the YouTube Terms of Service.">
   <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      var lang = new URLSearchParams(location.search).get("lang") === "ru" ? "ru" : "en";
+      document.documentElement.lang = lang;
+      document.documentElement.setAttribute("data-lang", lang);
+    })();
+  </script>
 </head>
 <body>
   <div class="page">
     <header class="site">
       <a class="name" href="./">itgraph</a>
       <nav>
-        <a href="privacy.html">Privacy Policy</a>
-        <a href="terms.html">Terms of Use</a>
-        <a href="https://github.com/vyhuholl/it-media-graph">Source code</a>
+        <a href="privacy.html"><span data-lang="en">Privacy Policy</span><span data-lang="ru">Политика конфиденциальности</span></a>
+        <a href="terms.html"><span data-lang="en">Terms of Use</span><span data-lang="ru">Условия использования</span></a>
+        <a href="https://github.com/vyhuholl/it-media-graph"><span data-lang="en">Source code</span><span data-lang="ru">Исходный код</span></a>
+        <button type="button" class="lang-toggle" id="lang-toggle" aria-label="Switch language">
+          <span class="lang-opt" data-lang-opt="en">🇺🇸 EN</span> / <span class="lang-opt" data-lang-opt="ru">🇷🇺 RU</span>
+        </button>
       </nav>
     </header>
 
-    <main>
+    <main data-lang="en">
       <h1>Terms of Use</h1>
-      <p class="updated">Last updated: 7 December 2026</p>
+      <p class="updated">Last updated: 21 December 2026</p>
 
       <div class="panel">
         <p><strong>itgraph uses YouTube API Services. By using itgraph, you agree to be bound by the YouTube Terms of Service: <a href="https://www.youtube.com/t/terms">https://www.youtube.com/t/terms</a>.</strong></p>
       </div>
 
       <h2>What itgraph is</h2>
-      <p>itgraph is a private analytics tool developed and operated by an individual developer (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). It follows a hand-reviewed set of public YouTube and Telegram channels about IT and sends alerts about unusually well-received videos and posts to a private Telegram chat. Using itgraph means reading or acting on those alerts. Access is by the developer's invitation only.</p>
+      <p>itgraph is a private analytics tool built and run by an individual developer (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). It follows a curated list of public YouTube and Telegram channels about IT and sends alerts to private Telegram chats when a video or post gets unusually strong engagement. If you read or use those alerts, you are using itgraph. Access is invite-only.</p>
 
       <h2>Your agreement</h2>
       <ul>
-        <li>By using itgraph you agree to these Terms of Use, to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>, and to the itgraph <a href="privacy.html">Privacy Policy</a>.</li>
+        <li>By using itgraph, you agree to these Terms of Use, the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>, and the itgraph <a href="privacy.html">Privacy Policy</a>.</li>
         <li>Data obtained through the YouTube API Services is also subject to the Google Privacy Policy: <a href="http://www.google.com/policies/privacy">http://www.google.com/policies/privacy</a>.</li>
       </ul>
 
       <h2>Content and metrics</h2>
       <ul>
-        <li>Videos, titles and channels belong to their creators. itgraph links to content on YouTube and does not host, download or redistribute videos.</li>
-        <li>Counts of views, likes and comments in itgraph's weekly lists are the counts YouTube reports at the time they were read.</li>
-        <li>Scores in itgraph's alerts and weekly lists are calculated independently by itgraph. They are not YouTube metrics; where one is shown next to the counts YouTube reports, it is labelled as itgraph's own.</li>
-        <li>itgraph is not affiliated with, sponsored or endorsed by YouTube or Google.</li>
+        <li>Videos, titles, and channels belong to their creators. itgraph only links to YouTube content; it does not host, download, or redistribute videos.</li>
+        <li>The view, like, and comment counts in weekly lists are the figures YouTube reported when itgraph read them.</li>
+        <li>Scores in alerts and weekly lists are calculated by itgraph, not YouTube. Whenever a score appears next to YouTube's counts, it is labelled as itgraph's own.</li>
+        <li>itgraph is not affiliated with, sponsored by, or endorsed by YouTube or Google.</li>
       </ul>
 
       <h2>No warranty</h2>
-      <p>itgraph is provided as is, without warranty of any kind. Alerts may be late, missing or wrong. The developer may change, suspend or stop itgraph, or withdraw access to it, at any time.</p>
+      <p>itgraph is provided as is, without warranty of any kind. Alerts can be late, missing, or wrong. The developer may change, pause, or shut down itgraph, or revoke access, at any time.</p>
 
       <h2>Contact</h2>
-      <p>Questions about these terms: open an issue at <a href="https://github.com/vyhuholl/it-media-graph/issues">github.com/vyhuholl/it-media-graph/issues</a>.</p>
+      <p>If you have questions about these terms, open an issue at <a href="https://github.com/vyhuholl/it-media-graph/issues">github.com/vyhuholl/it-media-graph/issues</a>.</p>
+    </main>
+
+    <main data-lang="ru">
+      <h1>Условия использования</h1>
+      <p class="updated">Обновлено: 21 декабря 2026</p>
+
+      <div class="panel">
+        <p><strong>itgraph использует YouTube API Services. Пользуясь itgraph, вы принимаете Условия использования YouTube: <a href="https://www.youtube.com/t/terms">https://www.youtube.com/t/terms</a>.</strong></p>
+      </div>
+
+      <h2>Что такое itgraph</h2>
+      <p>itgraph — закрытый аналитический инструмент, который разрабатывает и поддерживает один человек (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). Он отслеживает отобранный вручную список публичных IT-каналов на YouTube и в Telegram и присылает в закрытые чаты Telegram уведомления, когда видео или пост набирают заметно больше откликов, чем обычно. Если вы читаете эти уведомления или опираетесь на них, вы пользуетесь itgraph. Доступ выдаётся только по приглашению.</p>
+
+      <h2>Ваше согласие</h2>
+      <ul>
+        <li>Пользуясь itgraph, вы соглашаетесь с этими Условиями использования, с <a href="https://www.youtube.com/t/terms">Условиями использования YouTube</a> и с <a href="privacy.html">Политикой конфиденциальности</a> itgraph.</li>
+        <li>К данным, полученным через YouTube API Services, также применяется Политика конфиденциальности Google: <a href="http://www.google.com/policies/privacy">http://www.google.com/policies/privacy</a>.</li>
+      </ul>
+
+      <h2>Контент и метрики</h2>
+      <ul>
+        <li>Видео, заголовки и каналы принадлежат их авторам. itgraph только даёт ссылки на YouTube и не размещает, не скачивает и не распространяет видео.</li>
+        <li>Счётчики просмотров, лайков и комментариев в еженедельных сводках — это числа, которые YouTube возвращал в момент сбора.</li>
+        <li>Оценки (score) в уведомлениях и сводках itgraph считает сам, это не метрики YouTube. Рядом со счётчиками YouTube такая оценка всегда помечена как собственная.</li>
+        <li>itgraph не связан с YouTube или Google, не спонсируется и не одобрен ими.</li>
+      </ul>
+
+      <h2>Отказ от гарантий</h2>
+      <p>itgraph предоставляется «как есть», без каких-либо гарантий. Уведомления могут приходить с задержкой, теряться или ошибаться. Разработчик вправе в любой момент изменить, приостановить или закрыть itgraph, а также отозвать доступ.</p>
+
+      <h2>Контакты</h2>
+      <p>Вопросы по этим условиям можно задать через issue на GitHub: <a href="https://github.com/vyhuholl/it-media-graph/issues">github.com/vyhuholl/it-media-graph/issues</a>.</p>
     </main>
 
     <footer class="site">
@@ -57,9 +103,12 @@
           <img src="assets/developed-with-youtube-sentence-case-dark.png" alt="Developed with YouTube" width="168" height="60">
         </picture>
       </a>
-      <span>itgraph is not affiliated with, sponsored or endorsed by YouTube or Google.<br>
+      <span data-lang="en">itgraph is not affiliated with, sponsored or endorsed by YouTube or Google.<br>
         <a href="privacy.html">Privacy Policy</a> · <a href="terms.html">Terms of Use</a></span>
+      <span data-lang="ru">itgraph не связан с YouTube или Google, не спонсируется и не одобрен ими.<br>
+        <a href="privacy.html">Политика конфиденциальности</a> · <a href="terms.html">Условия использования</a></span>
     </footer>
   </div>
+  <script src="assets/lang.js"></script>
 </body>
 </html>

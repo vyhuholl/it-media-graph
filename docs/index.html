@@ -1,55 +1,103 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-lang="en"
+      data-title-en="itgraph"
+      data-title-ru="itgraph"
+      data-desc-en="itgraph: a private analytics tool that flags IT videos and posts audiences are responding to unusually strongly."
+      data-desc-ru="itgraph: закрытый аналитический инструмент, который находит IT-видео и посты с необычно сильным откликом аудитории.">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>itgraph</title>
   <meta name="description" content="itgraph: a private analytics tool that flags IT videos and posts audiences are responding to unusually strongly.">
   <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      var lang = new URLSearchParams(location.search).get("lang") === "ru" ? "ru" : "en";
+      document.documentElement.lang = lang;
+      document.documentElement.setAttribute("data-lang", lang);
+    })();
+  </script>
 </head>
 <body>
   <div class="page">
     <header class="site">
       <a class="name" href="./">itgraph</a>
       <nav>
-        <a href="privacy.html">Privacy Policy</a>
-        <a href="terms.html">Terms of Use</a>
-        <a href="https://github.com/vyhuholl/it-media-graph">Source code</a>
+        <a href="privacy.html"><span data-lang="en">Privacy Policy</span><span data-lang="ru">Политика конфиденциальности</span></a>
+        <a href="terms.html"><span data-lang="en">Terms of Use</span><span data-lang="ru">Условия использования</span></a>
+        <a href="https://github.com/vyhuholl/it-media-graph"><span data-lang="en">Source code</span><span data-lang="ru">Исходный код</span></a>
+        <button type="button" class="lang-toggle" id="lang-toggle" aria-label="Switch language">
+          <span class="lang-opt" data-lang-opt="en">🇺🇸 EN</span> / <span class="lang-opt" data-lang-opt="ru">🇷🇺 RU</span>
+        </button>
       </nav>
     </header>
 
-    <main>
+    <main data-lang="en">
       <h1>itgraph</h1>
-      <p class="lead">A private analytics tool that follows a hand-reviewed set of IT channels and flags the videos and posts their audiences are responding to unusually strongly right now.</p>
+      <p class="lead">A private analytics tool that tracks a curated list of IT channels and flags videos and posts getting unusually strong engagement right now.</p>
 
       <div class="panel">
-        <p><strong>Status, December 2026.</strong> itgraph has been running for public Telegram channels since summer 2026. The YouTube pipeline is active as well: channel inventory, video statistics tracking, virality alerts, weekly lists, top comments, subtitle summaries, and channel-page link discovery are all in use.</p>
+        <p><strong>Status, December 2026.</strong> itgraph has been tracking public Telegram channels since summer 2026. The YouTube pipeline is active too: channel inventory, video statistics tracking, virality alerts, weekly lists, top comments, subtitle summaries, and channel-page link discovery are all running.</p>
       </div>
 
       <h2>What it does with YouTube</h2>
       <ul>
-        <li><strong>A reviewed inventory.</strong> A list of channels about software development and IT, mostly English-language, with a small number in Russian. A person looks at each channel and labels its kind, language, and whether it is in scope.</li>
-        <li><strong>Public statistics of new and past videos.</strong> For channels in scope, itgraph reads public view, like, and comment counts on recent uploads on an age schedule, lists up to a year of earlier uploads, and periodically refreshes their metadata and counts.</li>
-        <li><strong>Comments and subtitles.</strong> For videos of channels in scope, itgraph reads top public comment threads twice (at 7 and 28 days) for offline review, and fetches public caption tracks from YouTube's site to build semantic search indexes and short LLM summaries.</li>
-        <li><strong>Mentions and channel links.</strong> From upload titles, descriptions, and external links listed on channel pages, itgraph works out which other channels and videos they link to — to map references and find channels to review. Mentions are derived on read from stored descriptions; when a linked channel or video is not in the inventory, itgraph asks YouTube which channel it belongs to, and nothing else.</li>
-        <li><strong>Featured channels.</strong> For channels in scope, itgraph reads which other channels each features on its channel page — to find channels to review.</li>
-        <li><strong>Search.</strong> itgraph searches YouTube for recent videos and channels about software development, with search terms chosen by the developer, keeping only which channel each result belongs to — to find channels to review.</li>
-        <li><strong>Links from Telegram.</strong> When public Telegram channels in scope link to YouTube channels or videos, itgraph asks YouTube which channel each linked video, handle, or name belongs to, caching that answer for 30 days.</li>
-        <li><strong>Alerts.</strong> When a video is doing much better than that channel's own videos usually do at the same age, itgraph sends a short message to a private Telegram chat for YouTube alerts, in a topic for the channel's language (English or Russian): the video's title and channel, a link to it on YouTube, and, where one has been made, a short summary of its subtitles written by a language model. Channels in other languages get no alerts.</li>
-        <li><strong>Weekly lists.</strong> Every Monday, itgraph sends each language's topic a list of up to ten channels whose videos published the previous week performed best against that channel's own baseline, one video per channel, each with the video's counts and itgraph's score.</li>
+        <li><strong>A curated inventory.</strong> Channels about software development and IT — mostly English-language, with a small number in Russian. Each channel is reviewed manually for kind, language, and whether to track it.</li>
+        <li><strong>Public statistics for new and past videos.</strong> For tracked channels, itgraph reads public view, like, and comment counts on new uploads on an age schedule, lists up to a year of earlier uploads, and periodically refreshes their metadata and counts.</li>
+        <li><strong>Comments and subtitles.</strong> For tracked videos, itgraph fetches top public comment threads twice (at 7 and 28 days) for offline review, and reads public caption tracks from YouTube's site to build semantic search indexes and short LLM summaries.</li>
+        <li><strong>Mentions and channel links.</strong> From upload titles, descriptions, and external links on channel pages, itgraph maps which other channels and videos are referenced and spots new channels to review. Mentions are derived on read from stored descriptions; when a linked channel or video is not yet in the inventory, itgraph asks YouTube only which channel it belongs to.</li>
+        <li><strong>Featured channels.</strong> For tracked channels, itgraph reads which other channels appear in their channel sections, to find candidates to review.</li>
+        <li><strong>Search.</strong> itgraph searches YouTube for recent videos and channels about software development using developer-chosen terms, keeping only each result's owning channel ID to find candidates to review.</li>
+        <li><strong>Links from Telegram.</strong> When tracked public Telegram channels link to YouTube channels or videos, itgraph asks YouTube which channel each linked video, handle, or name belongs to and caches the answer for 30 days.</li>
+        <li><strong>Alerts.</strong> When a video outperforms that channel's usual videos at the same age, itgraph sends a short message to a private Telegram chat for YouTube alerts (in the English or Russian topic): the video title, channel title, link to YouTube, and, when available, a short LLM summary of its subtitles. Channels in other languages do not trigger alerts.</li>
+        <li><strong>Weekly lists.</strong> Every Monday, each language topic gets a list of up to ten channels whose videos from the previous week performed best against their own baseline (one video per channel), showing YouTube's counts and itgraph's score.</li>
       </ul>
-      <p>itgraph's score is calculated independently by itgraph and is not a YouTube metric. Where it is shown next to the counts YouTube reports, it is labelled as itgraph's own.</p>
+      <p>itgraph calculates its score independently; it is not a YouTube metric. Wherever it appears next to YouTube's counts, it is labelled as itgraph's own.</p>
 
       <h2>How it uses the YouTube API Services</h2>
       <ul>
-        <li>The YouTube Data API v3, authenticated with an API key. Public data only: itgraph never signs in to a YouTube or Google account, does not use OAuth, and does not access anyone's private data.</li>
-        <li>Methods: <code>channels.list</code> for channel metadata, detecting new uploads, and resolving handles; <code>playlistItems.list</code> and <code>videos.list</code> for new and past uploads and their statistics (plus resolving linked videos); <code>commentThreads.list</code> for public comment threads; <code>search.list</code> and <code>channelSections.list</code> for finding channels to review.</li>
-        <li>Channel and video metadata are refreshed every 25 days, and lookup/featured/search caches expire after 30 days. Stored payloads and time-series statistics remain until YouTube stops returning the object (or are deleted by the developer) and are included in database backups. The <a href="privacy.html">Privacy Policy</a> has the details.</li>
+        <li>The YouTube Data API v3 with an API key. Public data only: itgraph never signs in to a Google or YouTube account, does not use OAuth, and cannot access private data.</li>
+        <li>Methods: <code>channels.list</code> for channel metadata, detecting new uploads, and resolving handles; <code>playlistItems.list</code> and <code>videos.list</code> for new and past uploads, statistics, and resolving linked videos; <code>commentThreads.list</code> for public comment threads; <code>search.list</code> and <code>channelSections.list</code> for finding channels to review.</li>
+        <li>Channel and video metadata are refreshed every 25 days; lookup, featured, and search caches expire after 30 days. Stored payloads and time-series statistics stay until YouTube stops returning the object (or the developer deletes them) and are included in database backups. See the <a href="privacy.html">Privacy Policy</a> for details.</li>
       </ul>
 
       <h2>Access</h2>
-      <p>itgraph is not a public service and has no sign-up. Its alerts go to private Telegram chats whose members are invited by the developer. The source code is public on <a href="https://github.com/vyhuholl/it-media-graph">GitHub</a>.</p>
-      <p>By using itgraph you agree to the <a href="terms.html">Terms of Use</a>, which include the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>, and to the <a href="privacy.html">Privacy Policy</a>.</p>
+      <p>itgraph is not a public service and has no sign-up. Alerts go to private Telegram chats whose members are invited by the developer. The source code is public on <a href="https://github.com/vyhuholl/it-media-graph">GitHub</a>.</p>
+      <p>By using itgraph, you agree to the <a href="terms.html">Terms of Use</a> (including the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>) and the <a href="privacy.html">Privacy Policy</a>.</p>
+    </main>
+
+    <main data-lang="ru">
+      <h1>itgraph</h1>
+      <p class="lead">Закрытый аналитический инструмент, который отслеживает отобранный список IT-каналов и находит видео и посты с необычно сильным откликом аудитории прямо сейчас.</p>
+
+      <div class="panel">
+        <p><strong>Статус на декабрь 2026.</strong> Публичные Telegram-каналы отслеживаются с лета 2026 года. YouTube-часть тоже работает: база каналов, сбор статистики видео, уведомления о взлётах, недельные сводки, топ комментариев, саммари по субтитрам и поиск ссылок со страниц каналов.</p>
+      </div>
+
+      <h2>Что itgraph делает с YouTube</h2>
+      <ul>
+        <li><strong>Отобранная вручную база.</strong> Каналы о разработке и IT — в основном англоязычные, плюс немного русскоязычных. Каждый канал проверяется вручную: тип, язык и нужно ли его отслеживать.</li>
+        <li><strong>Публичная статистика новых и прошлых видео.</strong> Для отслеживаемых каналов itgraph снимает публичные просмотры, лайки и комментарии свежих загрузок по графику после публикации, собирает до года прошлых загрузок и периодически обновляет метаданные и счётчики.</li>
+        <li><strong>Комментарии и субтитры.</strong> Для отслеживаемых видео дважды (через 7 и 28 дней) собираются верхние ветки публичных комментариев для локального просмотра, а с сайта YouTube читаются публичные дорожки субтитров — для поиска по смыслу и коротких LLM-саммари.</li>
+        <li><strong>Упоминания и ссылки каналов.</strong> По заголовкам, описаниям видео и внешним ссылкам на страницах каналов itgraph строит связи между каналами и находит новые для ручной проверки. Упоминания вычисляются при чтении из сохранённых описаний; если канала или видео ещё нет в базе, у YouTube запрашивается только ID канала-владельца.</li>
+        <li><strong>Рекомендованные каналы.</strong> Для отслеживаемых каналов itgraph читает список каналов из разделов их страницы, чтобы находить кандидатов на проверку.</li>
+        <li><strong>Поиск.</strong> itgraph ищет на YouTube свежие видео и каналы о разработке по запросам разработчика, сохраняя только ID канала-владельца каждого результата.</li>
+        <li><strong>Ссылки из Telegram.</strong> Когда отслеживаемые Telegram-каналы ссылаются на YouTube, itgraph узнаёт у YouTube, какому каналу принадлежит видео, хендл или имя, и кэширует ответ на 30 дней.</li>
+        <li><strong>Уведомления.</strong> Когда видео обходит обычный уровень того же канала на том же сроке после публикации, itgraph отправляет короткое сообщение в закрытый Telegram-чат (в английский или русский топик): название видео, канал, ссылку на YouTube и, если оно готово, короткое саммари субтитров. Для других языков уведомлений нет.</li>
+        <li><strong>Недельные сводки.</strong> По понедельникам в каждый языковой топик приходит список до десяти каналов, чьи ролики за прошлую неделю лучше всего обошли собственный фон (по одному видео на канал), со счётчиками YouTube и оценкой itgraph.</li>
+      </ul>
+      <p>Оценку (score) itgraph считает сам — это не метрика YouTube. Рядом со счётчиками YouTube она всегда помечена как собственная.</p>
+
+      <h2>Как используется YouTube API Services</h2>
+      <ul>
+        <li>YouTube Data API v3 с API-ключом. Только публичные данные: itgraph не входит в аккаунты Google или YouTube, не использует OAuth и не получает доступа к закрытым данным.</li>
+        <li>Методы: <code>channels.list</code> для метаданных каналов, поиска новых загрузок и разрешения хендлов; <code>playlistItems.list</code> и <code>videos.list</code> для загрузок, статистики и разрешения ссылок на видео; <code>commentThreads.list</code> для публичных веток комментариев; <code>search.list</code> и <code>channelSections.list</code> для поиска каналов на проверку.</li>
+        <li>Метаданные каналов и видео обновляются каждые 25 дней; кэши проверок ссылок, рекомендованных каналов и поиска устаревают через 30 дней. Сохранённые ответы и временные ряды статистики хранятся, пока YouTube возвращает объект (или до удаления разработчиком), и попадают в резервные копии базы. Подробности — в <a href="privacy.html">Политике конфиденциальности</a>.</li>
+      </ul>
+
+      <h2>Доступ</h2>
+      <p>itgraph — не публичный сервис, открытой регистрации нет. Уведомления приходят в закрытые Telegram-чаты, участников которых приглашает разработчик. Исходный код открыт на <a href="https://github.com/vyhuholl/it-media-graph">GitHub</a>.</p>
+      <p>Пользуясь itgraph, вы соглашаетесь с <a href="terms.html">Условиями использования</a> (включая <a href="https://www.youtube.com/t/terms">Условия использования YouTube</a>) и <a href="privacy.html">Политикой конфиденциальности</a>.</p>
     </main>
 
     <footer class="site">
@@ -59,9 +107,12 @@
           <img src="assets/developed-with-youtube-sentence-case-dark.png" alt="Developed with YouTube" width="168" height="60">
         </picture>
       </a>
-      <span>itgraph is not affiliated with, sponsored or endorsed by YouTube or Google.<br>
+      <span data-lang="en">itgraph is not affiliated with, sponsored or endorsed by YouTube or Google.<br>
         <a href="privacy.html">Privacy Policy</a> · <a href="terms.html">Terms of Use</a></span>
+      <span data-lang="ru">itgraph не связан с YouTube или Google, не спонсируется и не одобрен ими.<br>
+        <a href="privacy.html">Политика конфиденциальности</a> · <a href="terms.html">Условия использования</a></span>
     </footer>
   </div>
+  <script src="assets/lang.js"></script>
 </body>
 </html>
