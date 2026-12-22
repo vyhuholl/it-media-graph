@@ -4,7 +4,7 @@
 
 ### Requirement: Search Entry Uses Reply Keyboard And Explicit Mode
 
-Private chats SHALL show a persistent compact reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (adding `🤖 MCP` immediately after `🔍 Поиск` solely for active subscribers in `bot_subscribers`, and `🛠️ Админка` solely for `BOT_ADMIN_ID`). Pressing `🔍 Поиск` enters single-shot search mode (swapping the keyboard to `↩️ Отмена`) and sends cross-lingual usage examples plus remaining trial count for non-subscribers. `↩️ Отмена` exits search mode without spending a query. Plain text outside search mode MUST NOT run search or spend a query; the bot SHALL ask the user to press `🔍 Поиск`.
+Private chats SHALL show a persistent reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (plus `🤖 MCP` right after `🔍 Поиск` for active subscribers, and `🛠️ Админка` for `BOT_ADMIN_ID`). `🔍 Поиск` enters single-shot search mode (swapping to `↩️ Отмена`), showing cross-lingual examples and remaining trial count for non-subscribers. `↩️ Отмена` exits without spending a query. Plain text outside search mode MUST NOT search or spend a query; the bot SHALL prompt `🔍 Поиск`.
 
 #### Scenario: User presses search button
 

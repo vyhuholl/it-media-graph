@@ -4,7 +4,7 @@
 
 ### Requirement: Nothing Outside The Namespace Reaches Its Services
 
-The database and proxies SHALL accept connections only from the namespace's own workloads that need them, and the proxy only from those speaking to Telegram. The node SHALL reach the database for tunnels. When webhook routing is configured, `Ingress` SHALL expose only `<path>/webhook` and `<path>/healthz` over TLS and `itgraph-bot` ingress SHALL admit the ingress controller alone on TCP `8080`. When MCP routing is configured, `Ingress/itgraph-mcp` SHALL expose only `<mcp_path>/mcp` and `<mcp_path>/healthz` over TLS and `itgraph-mcp` ingress SHALL admit the ingress controller alone on TCP `8080`. Otherwise, nothing SHALL leave the cluster.
+Database and proxies SHALL admit only namespace workloads needing them (proxies: Telegram callers only); the node SHALL reach the database for tunnels. When configured, `Ingress` SHALL expose only `<path>/webhook` and `<path>/healthz` (bot) and `<mcp_path>/mcp` and `<mcp_path>/healthz` (MCP) over TLS, each admitting only the ingress controller on TCP `8080`. Otherwise, nothing SHALL leave the cluster.
 
 #### Scenario: A pod in another namespace
 
@@ -51,13 +51,17 @@ The database and proxies SHALL accept connections only from the namespace's own 
 
 ### Requirement: The MCP Service Runs Isolated With Probes And Least Privilege
 
-The role SHALL deploy `Deployment/itgraph-mcp` and `Service/itgraph-mcp` (`ClusterIP`, port `80` targeting `http` `8080`) in every environment — including test environments where `itgraph_tg_collection` is false — with `restricted` Pod Security Standard compliance, `readOnlyRootFilesystem: true`, `/healthz` startup/readiness/liveness probes, DNS and database egress alone (no internet and no proxy labels), and Secret `itgraph-mcp` carrying only `itgraph_mcp`'s `DATABASE_URL` and non-secret MCP limit/concurrency settings. Changing `itgraph_mcp`'s password or MCP config SHALL restart `itgraph-mcp` alone.
+The role SHALL deploy `Deployment/itgraph-mcp` and `Service/itgraph-mcp` (`ClusterIP`, port `80` -> `http` `8080`) in every environment (including `itgraph_tg_collection: false`) with `restricted` PSS, `readOnlyRootFilesystem: true`, `/healthz` probes, and DNS+database egress only.
 
 #### Scenario: MCP pod holds only its own database role and no external egress
 
 - **WHEN** `Deployment/itgraph-mcp` and `Secret/itgraph-mcp` are rendered
 - **THEN** `Secret/itgraph-mcp` holds only `DATABASE_URL` for `itgraph_mcp` (no bot token, webhook secret, Telegram API credentials, proxy passwords, YouTube key, summaries key, B2 key, or `itgraph_reader` password)
 - **AND** the pod carries `itgraph/database: "true"` and neither `itgraph/internet`, `itgraph/telegram`, nor `itgraph/youtube`
+
+### Requirement: MCP Secret, Config, And Optional Route Are Scoped
+
+`Secret/itgraph-mcp` SHALL hold only `itgraph_mcp`'s `DATABASE_URL`; MCP limits/concurrency live as non-secret config, and changing `itgraph_mcp_postgres_password` or MCP config SHALL restart `itgraph-mcp` alone. Optional public routing mirrors `itgraph-bot` validation and cleanup.
 
 #### Scenario: Changing MCP password restarts only itgraph-mcp
 

@@ -4,7 +4,7 @@
 
 ### Requirement: A Stranger Is Answered With Onboarding And Search Alone
 
-A private chat without an active, non-expired row in `bot_subscribers` MUST NOT receive radar alerts, trigger `🔎 Похожее` / `👄 Топ комментариев`, open `🤖 MCP`, or trigger MCP token callbacks. Unless its ID matches `BOT_ADMIN_ID`, it MUST NOT open `🛠️ Админка` or touch operator/admin callbacks. In its own private chat, it SHALL be answered only for `/start` (without `🙋 Хочу ранний доступ`), `ℹ️ О боте`, `🔍 Поиск` / `↩️ Отмена` and its own search callbacks, `🙋 Хочу ранний доступ`, and plain text prompting `🔍 Поиск`.
+Without an active, non-expired `bot_subscribers` row, a private chat MUST NOT receive radar alerts or use `🔎 Похожее`, `👄 Топ комментариев`, `🤖 MCP`, or MCP token callbacks; unless its ID is `BOT_ADMIN_ID`, it MUST NOT open `🛠️ Админка` or operator/admin callbacks. It SHALL be answered only for `/start` (no `🙋 Хочу ранний доступ`), `ℹ️ О боте`, `🔍 Поиск` / `↩️ Отмена` and its search callbacks, `🙋 Хочу ранний доступ`, and plain text prompting `🔍 Поиск`.
 
 #### Scenario: A stranger's start
 

@@ -44,7 +44,7 @@ Every request to `/mcp` SHALL require `Authorization: Bearer <token>`. The serve
 
 ### Requirement: Public Seed-Only Visibility And Privacy
 
-Every MCP tool SHALL expose only public `seed` channel data and SHALL enforce the same public exclusions as bot search: Telegram channels with `status = 'seed'`, `kind IS DISTINCT FROM 'vacancies'`, and `username IS NOT NULL` (and posts with at least 10 trimmed characters in search and similarity ranking); YouTube channels with `status = 'seed'`. Tools MUST NOT expose `discovered_via`, `reject_reason`, `reject_note`, `kind_note`, `decision_note`, unconfirmed affiliation candidates (`decision != 'confirmed'`), raw payloads, `bot_*` or `yt_quota_*` data, or personal data.
+Every tool SHALL expose only public `seed` data: Telegram channels with `status = 'seed'`, `kind IS DISTINCT FROM 'vacancies'`, and `username IS NOT NULL` (posts `>= 10` trimmed chars in search/similarity), and YouTube channels with `status = 'seed'`. Tools MUST NOT expose `discovered_via`, `reject_*`, `kind_note`, `decision_note`, unconfirmed affiliation pairs, raw payloads, `bot_*`/`yt_quota_*`, or personal data.
 
 #### Scenario: Non-seed, vacancy, and username-less Telegram channels are excluded
 
@@ -64,20 +64,18 @@ Every MCP tool SHALL expose only public `seed` channel data and SHALL enforce th
 - **WHEN** `search_content` or `find_similar` runs
 - **THEN** that post is omitted and the next eligible item takes its place
 
-### Requirement: Ten Curated Read-Only Tools
+### Requirement: Read-Only Tool Surface
 
-The server SHALL expose exactly ten read-only MCP tools with strict per-call bounds and no write actions:
+The server SHALL expose exactly ten read-only MCP tools with strict per-call bounds and no write actions: `search_content`, `get_item`, `get_video_transcript`, `get_top_comments`, `find_similar`, `get_outliers`, `get_radar_gaps`, `get_weekly_top`, `get_channel`, and `search_channels`.
 
-1. `search_content` — searches public posts and videos (titles/descriptions, summaries, Russian summary texts, and subtitle chunks with timestamps). Supports `mode` (`hybrid` default: meaning + words, or `keyword`: PostgreSQL full-text only), `source` (`tg`, `yt`, `all`), `lang` (`ru`, `en`, `all`), `days` or `since`/`until` (mutually exclusive; impossible ranges refused before work), `kind`, `channel`, and `limit` (default 10, max 25). Accepts single-word queries of at least 2 alphanumeric characters. Returns compact snippets and item references.
-2. `get_item` — returns a single public post or video by `ref` (URL or platform + id): full text (TG) or description plus stored `yt_video_summaries` (`text`, `text_ru` where present) (YT), latest metric summary, channel baseline reference where available, outlier alert details if alerted, and for TG posts a compact `spread` listing distinct unaffiliated public families carrying the post (excluding its own family).
-3. `get_video_transcript` — returns stored subtitle segments for a public YT video ordered by time, filtered by optional `start_sec` / `end_sec`, capped by `max_chars` (default 12,000, max 16,000), returning `next_start_sec` and `has_more` when truncated.
-4. `get_top_comments` — returns top comments for a public post or video using the `top-comments` ordering and count rules, capped by `limit` (max 50), with no author names, avatars, URLs, or IDs (marking YT video-author replies with a boolean only).
-5. `find_similar` — ranks public posts and videos against a stored item's embedding vector (without running the embedding model), excluding the item itself, supporting `source`, `lang`, `days`, and `limit` (default 10, max 25).
-6. `get_outliers` — returns alert heads (`folded_into IS NULL`) from `tg_alerts` and `yt_alerts` for public `seed` items, supporting `source`, `lang`, `days`, `kind`, `signal`, and `limit` (default 10, max 25), including `observed`, `expected`, `value`, `band`, and publication moment.
-7. `get_radar_gaps` — returns `yt_radar_candidates` with `verdict = 'passed'` for public `seed` videos, supporting `days` and `limit` (default 10, max 25), with stored summaries (`text`, `text_ru` where present) and alert context.
-8. `get_weekly_top` — returns entries from stored weekly lists (`tg_weekly_*`, `yt_weekly_*`) filtered to public `seed` items, supporting `source`, `lang`, optional `week` (Monday date of an ended week; defaults to latest ended week), and `limit` (default 10, max 25).
-9. `get_channel` — returns a public `seed` channel profile by `@username`, numeric id, YouTube channel id, or channel URL: `kind`, `lang`, latest baseline medians, confirmed cross-platform family (`channel_families`), recent outlier heads, and for TG the top 5 incoming and top 5 outgoing public `seed` citation partners.
-10. `search_channels` — finds public `seed` channels by optional `query` (title/username/handle), `source`, `lang`, `kind`, optional `has_family`, and `limit` (default 10, max 25).
+#### Scenario: Limit above maximum is refused
+
+- **WHEN** a client calls `search_content` with `limit=100` or `get_video_transcript` with `max_chars=50000`
+- **THEN** the tool returns a validation error without executing the query or spending quota
+
+### Requirement: Content Search Tool
+
+`search_content` SHALL search public posts and videos (titles/descriptions, summaries, Russian summary texts, and subtitle chunks with timestamps) via `mode` (`hybrid` default or `keyword` full-text only), `source`, `lang`, mutually exclusive `days` or `since`/`until`, `kind`, `channel`, and `limit` (default 10, max 25). Single-word queries of `>= 2` alphanumeric characters SHALL be accepted; impossible ranges SHALL fail before work.
 
 #### Scenario: Keyword mode runs without loading the embedding model
 
@@ -90,11 +88,9 @@ The server SHALL expose exactly ten read-only MCP tools with strict per-call bou
 - **WHEN** a client calls `search_content` with both `days` and `since`, or with `until < since`
 - **THEN** the tool returns a clear validation error and spends no quota
 
-#### Scenario: Long transcript is sliced safely
+### Requirement: Item Lookup And Telegram Spread Tool
 
-- **GIVEN** a YouTube video whose stored subtitle track exceeds 100,000 characters
-- **WHEN** the client calls `get_video_transcript` without specifying `end_sec`
-- **THEN** at most 12,000 characters (or `max_chars` up to 16,000) are returned along with `has_more: true` and `next_start_sec`
+`get_item` SHALL return a public post or video by `ref` (URL or platform + id): full text (TG) or description plus stored `yt_video_summaries` (`text`, `text_ru`) (YT), latest metric summary, channel baseline reference where available, and outlier alert details if alerted. For TG posts it SHALL embed a compact `spread` of distinct unaffiliated public families carrying the post.
 
 #### Scenario: Get item embeds spread for Telegram posts
 
@@ -102,16 +98,35 @@ The server SHALL expose exactly ten read-only MCP tools with strict per-call bou
 - **WHEN** the client calls `get_item` for that post
 - **THEN** the response includes the post's text, metrics, and a compact `spread` listing two unaffiliated families (excluding the post's own family)
 
+### Requirement: Transcript Slicing And Top Comments Tools
+
+`get_video_transcript` SHALL return stored subtitle segments for a public YT video ordered by time, filtered by optional `start_sec`/`end_sec` and capped at `max_chars` (default 12,000, max 16,000), with `has_more` and `next_start_sec` when truncated. `get_top_comments` SHALL return top comments for a public item under `top-comments` rules (max 50), omitting author names, avatars, URLs, and IDs.
+
+#### Scenario: Long transcript is sliced safely
+
+- **GIVEN** a YouTube video whose stored subtitle track exceeds 100,000 characters
+- **WHEN** the client calls `get_video_transcript` without specifying `end_sec`
+- **THEN** at most 12,000 characters (or `max_chars` up to 16,000) are returned along with `has_more: true` and `next_start_sec`
+
+### Requirement: Similarity, Outliers, Radar, And Weekly Tools
+
+`find_similar` SHALL rank public items by a stored item's vector (no model run, self excluded, `source`/`lang`/`days`, max 25). `get_outliers` SHALL return alert heads (`folded_into IS NULL`) with `observed`, `expected`, `value`, and `band` (`source`/`lang`/`days`/`kind`/`signal`, max 25). `get_radar_gaps` SHALL return `passed` `yt_radar_candidates` with summaries (`days`, max 25). `get_weekly_top` SHALL return ended-week entries (default latest, max 25).
+
 #### Scenario: Radar gaps returns only passed verdicts
 
 - **GIVEN** radar candidates with verdicts `passed` and `covered`
 - **WHEN** the client calls `get_radar_gaps`
 - **THEN** only `passed` candidates are returned
 
-#### Scenario: Limit above maximum is refused
+### Requirement: Channel Profile And Discovery Tools
 
-- **WHEN** a client calls `search_content` with `limit=100` or `get_video_transcript` with `max_chars=50000`
-- **THEN** the tool returns a validation error without executing the query or spending quota
+`get_channel` SHALL return a public `seed` channel profile (`@username`, numeric id, YT channel id, or URL): `kind`, `lang`, latest baseline medians, confirmed `channel_families` members, recent outlier heads, and for TG the top 5 incoming and outgoing public `seed` citation partners. `search_channels` SHALL search public `seed` channels by `query`, `source`, `lang`, `kind`, and `has_family` (max 25).
+
+#### Scenario: Channel profile shows confirmed family and public citations
+
+- **GIVEN** a public `seed` Telegram channel in a confirmed cross-platform family with public `seed` citations
+- **WHEN** the client calls `get_channel`
+- **THEN** the response returns its baseline medians, confirmed family members, recent outlier heads, and up to 5 incoming and 5 outgoing citation partners
 
 ### Requirement: Response Envelope Includes Quota And Follow-Up Hints
 
@@ -122,14 +137,9 @@ Every successful tool call SHALL return structured output containing the tool's 
 - **WHEN** `search_content` returns matching Telegram posts and YouTube videos
 - **THEN** the response includes `quota` for the spent bucket (`vector` or `read`) and `recommended_chain` entries referencing returned item or channel identifiers
 
-### Requirement: Three-Bucket Daily Quotas, Burst Limits, And Concurrency Cap
+### Requirement: Three-Bucket Daily Quotas
 
-The server SHALL enforce configurable per-subscriber daily quotas resetting at `00:00` MSK and persisted across restarts in `mcp_usage_days`:
-- `vector` (default 50/day): `search_content(mode="hybrid")`, `find_similar`
-- `transcript` (default 60 slices/day): `get_video_transcript`
-- `read` (default 300/day): `search_content(mode="keyword")`, `get_item`, `get_top_comments`, `get_outliers`, `get_radar_gaps`, `get_weekly_top`, `get_channel`, `search_channels`
-
-The server SHALL also enforce configurable per-subscriber burst limits (default 20 calls/min total, 6 `vector`/min) and a global vector-scan concurrency cap (default 2 parallel scans). Quota refusal messages SHALL name the bucket, `used`/`limit`, the `00:00` MSK reset time, and cheaper alternative tools. Validation errors, unknown items, burst refusals, and concurrency `busy` responses SHALL NOT spend daily quota.
+The server SHALL enforce configurable daily quotas per subscriber resetting at `00:00` MSK in `mcp_usage_days`: `vector` (50/day: `search_content(mode="hybrid")`, `find_similar`), `transcript` (60/day: `get_video_transcript`), and `read` (300/day: `search_content(mode="keyword")` and the remaining 7 tools). Refusals SHALL name bucket, `used`/`limit`, reset time, and cheaper alternatives.
 
 #### Scenario: Daily quota survives restart
 
@@ -143,6 +153,16 @@ The server SHALL also enforce configurable per-subscriber burst limits (default 
 - **WHEN** two `find_similar` calls arrive concurrently
 - **THEN** exactly one succeeds (`50/50`) and the other is refused as quota exhausted
 
+#### Scenario: Quota resets at midnight Moscow time
+
+- **GIVEN** a subscriber at `50/50` `vector` units at 23:59 MSK
+- **WHEN** they call `search_content(mode="hybrid")` at 00:01 MSK the next day
+- **THEN** the call succeeds with `used: 1` for the new MSK day
+
+### Requirement: Burst Limits, Concurrency Cap, And Non-Spending Errors
+
+The server SHALL enforce configurable per-subscriber burst limits (default 20 calls/min total, 6 `vector`/min) and a global vector-scan concurrency cap (default 2 parallel scans). Validation errors, unknown items, burst refusals, and concurrency `busy` responses SHALL NOT spend daily quota.
+
 #### Scenario: Validation error, missing item, and burst refusal spend nothing
 
 - **GIVEN** a subscriber at `0/300` `read` units and `0/50` `vector` units
@@ -155,12 +175,6 @@ The server SHALL also enforce configurable per-subscriber burst limits (default 
 - **WHEN** another `search_content(mode="hybrid")` call arrives and does not acquire a slot within the short wait
 - **THEN** it returns a `busy` error with retry guidance and spends no `vector` quota
 
-#### Scenario: Quota resets at midnight Moscow time
-
-- **GIVEN** a subscriber at `50/50` `vector` units at 23:59 MSK
-- **WHEN** they call `search_content(mode="hybrid")` at 00:01 MSK the next day
-- **THEN** the call succeeds with `used: 1` for the new MSK day
-
 ### Requirement: No Query Text Or Raw Token Is Stored
 
 Neither `mcp_tokens`, `mcp_usage_days`, nor server logs SHALL store raw Bearer tokens or query text. `mcp_tokens` SHALL store only the token hash, subscriber key, creation/last-used/revocation timestamps, and no `chat_id` or `@username`.
@@ -170,9 +184,19 @@ Neither `mcp_tokens`, `mcp_usage_days`, nor server logs SHALL store raw Bearer t
 - **WHEN** a subscriber runs `search_content` with a distinctive phrase
 - **THEN** `mcp_usage_days` contains only aggregate counters for that subscriber and MSK day, and no MCP table or log line holds the phrase or raw Bearer token
 
-### Requirement: Bot Issues, Displays Once, And Rotates Personal Tokens
+### Requirement: Bot MCP Menu And Setup Instructions
 
-Active subscribers in private chats SHALL access MCP management via `🤖 MCP` in the default reply keyboard. The screen SHALL show token status (none vs active with creation/last-used timestamps), concise setup snippets for Cursor, Claude Code, Kilo Code (using `{env:...}` for the token), and `curl`, plus `🔑 Выдать токен` (when no active token exists) or `🔄 Сменить токен` (when one exists). Generating or rotating a token SHALL immediately revoke any previous token for that subscriber and display the new raw token once. All external-facing Russian text and buttons SHALL follow `AGENTS.md` `### Bot texts` rules (informal `ты`, no internal jargon, buttons 1–3 words with leading emoji and no trailing punctuation).
+Active subscribers in private chats SHALL open MCP management via `🤖 MCP`. The screen SHALL show token status (none vs active with creation/last-used timestamps), setup snippets for Cursor, Claude Code, Kilo Code (using `{env:...}`), and `curl`, plus `🔑 Выдать токен` or `🔄 Сменить токен`. Copy SHALL follow `AGENTS.md` `### Bot texts` rules.
+
+#### Scenario: Non-subscriber cannot access MCP callbacks
+
+- **GIVEN** a private chat without an active subscription
+- **WHEN** it sends `🤖 MCP` or triggers an MCP issue/rotate callback
+- **THEN** no token is created or rotated, and no MCP endpoint credential is returned
+
+### Requirement: One-Time Token Display And Immediate Rotation
+
+Issuing or rotating a token in `🤖 MCP` SHALL immediately revoke any previous token for that subscriber and display the new raw token once with a warning that it will not be shown again. Re-opening `🤖 MCP` MUST show a placeholder, never the raw token.
 
 #### Scenario: Active subscriber issues first token
 
@@ -191,9 +215,3 @@ Active subscribers in private chats SHALL access MCP management via `🤖 MCP` i
 - **GIVEN** a subscriber who already issued a token
 - **WHEN** they press `🤖 MCP` again
 - **THEN** the bot shows active token status and setup instructions with a placeholder instead of the raw token, offering `🔄 Сменить токен`
-
-#### Scenario: Non-subscriber cannot access MCP callbacks
-
-- **GIVEN** a private chat without an active subscription
-- **WHEN** it sends `🤖 MCP` or triggers an MCP issue/rotate callback
-- **THEN** no token is created or rotated, and no MCP endpoint credential is returned
