@@ -24,7 +24,7 @@ STATUS = {
         "chat": {"id": -100000003, "type": "supergroup", "is_forum": True},
         "message_thread_id": 7301,
         "is_topic_message": True,
-        "from": {"id": 7, "is_bot": False, "first_name": "fake"},
+        "from": {"id": 100000093, "is_bot": False, "first_name": "fake"},
         "text": "/status@fake_bot",
         "entities": [{"type": "bot_command", "offset": 0, "length": 16}],
     },

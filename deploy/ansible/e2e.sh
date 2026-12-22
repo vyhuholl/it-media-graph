@@ -1307,7 +1307,7 @@ ok "Telegram's weekly list names the channel once, by its best post, then its ol
 
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 5, date: $at,
 	chat: {id: -100000003, type: "supergroup", is_forum: true}, message_thread_id: 7301, is_topic_message: true,
-	from: {id: 7, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
+	from: {id: 100000093, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
 	entities: [{type: "bot_command", offset: 0, length: 16}]}}')"
 status_answered() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7301"
@@ -1475,7 +1475,7 @@ kubectl -n "$namespace" delete networkpolicy e2e-probe-asks-the-bot e2e-probe-re
 telegram_control reset
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 6, date: $at,
 	chat: {id: -100000003, type: "supergroup", is_forum: true}, message_thread_id: 7301, is_topic_message: true,
-	from: {id: 7, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
+	from: {id: 100000093, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
 	entities: [{type: "bot_command", offset: 0, length: 16}]}}')"
 until_true 60 'the bot did not take updates by polling again' status_answered
 ok 'the bot is back on polling'
@@ -1589,7 +1589,8 @@ kubectl -n "$namespace" delete job e2e-families >/dev/null
 raised="$(read_rows "SELECT string_agg(channel_a::text || '+' || channel_b::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
 [ "$raised" = '9900000011+9900000013 9900000011+9900000014 9900000012+9900000013' ] || fail "the job raised: ${raised:-nothing}"
 ok 'the job run by hand raises the three pairs that await review with a seed on a side, and neither pair confirmed already'
-family_cards_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+family_cards_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093"
+	and (.fields | has("message_thread_id") | not)
 	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 3 ]; }
 until_true 120 'the bot did not send the three cards' family_cards_in_topic
 read -r family_hub family_radio family_notes <<<"$(read_rows "SELECT string_agg(id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
@@ -1600,7 +1601,7 @@ family_pair_text() { # <the channel whose description names the other> <the othe
 	printf '🌳 Возможно, семья: <a href="https://t.me/%s">@%s</a> и <a href="https://t.me/%s">@%s</a>\nВ описании <a href="https://t.me/%s">@%s</a> есть ссылка на <a href="https://t.me/%s">@%s</a>.' "$1" "$1" "$2" "$2" "$1" "$1" "$2" "$2"
 }
 family_message() { # <a button the card was sent with> <the recording>: that card as Telegram gives a bot its own message back — its text with every link of it as an entity, not as markup
-	jq -c -s --arg chat -100000003 --arg held "$1" '
+	jq -c -s --arg chat 100000093 --arg held "$1" '
 		def units: explode | map(if . > 65535 then 2 else 1 end) | add;
 		def given: . as $call | .fields.text as $html
 			| [$html | scan("<a href=\"([^\"]*)\">([^<]*)</a>")] as $links
@@ -1618,9 +1619,8 @@ family_press() { # <callback data> <the message it is on> <a button its card was
 	message="$(family_message "$3" <(telegram_calls) || true)"
 	[ -n "$message" ] && [ "$message" != null ] || fail "no card the stand-in was asked for holds a button $3"
 	telegram_control enqueue "$(jq -c -n --argjson at "$(date +%s)" --arg data "$1" --argjson id "$2" --argjson message "$message" '
-		{callback_query: {id: ("fake-" + ($data | gsub(":"; "-"))), from: {id: 7, is_bot: false, first_name: "fake"},
-			message: ({message_id: $id, date: $at, chat: {id: -100000003, type: "supergroup", is_forum: true},
-				message_thread_id: 7303, is_topic_message: true} + $message),
+		{callback_query: {id: ("fake-" + ($data | gsub(":"; "-"))), from: {id: 100000093, is_bot: false, first_name: "fake"},
+			message: ({message_id: $id, date: $at, chat: {id: 100000093, type: "private"}} + $message),
 			chat_instance: "fake-instance", data: $data}}')"
 }
 family_hub_talks="$(family_pair_text fake_e2e_kern_hub fake_e2e_acme_talks)"
@@ -1630,7 +1630,7 @@ family_talks_card='🌱 Канал из новой семьи
 <a href="https://t.me/fake_e2e_acme_talks">@fake_e2e_acme_talks</a> — «Acme Talks»
 Теперь в одной семье с <a href="https://t.me/fake_e2e_kern_hub">@fake_e2e_kern_hub</a>. Разметить?'
 family_known() { # <a jq program> <the recording>: jq over the recording, told what the database holds of the offers
-	local known=(--arg chat -100000003 --arg hub "$family_hub" --arg radio "$family_radio" --arg notes "$family_notes"
+	local known=(--arg chat 100000093 --arg hub "$family_hub" --arg radio "$family_radio" --arg notes "$family_notes"
 		--arg hub_message "$family_hub_message" --arg radio_message "$family_radio_message" --arg notes_message "$family_notes_message"
 		--arg talks_message "$family_talks_message" --arg hub_talks "$family_hub_talks" --arg hub_radio "$family_hub_radio"
 		--arg notes_talks "$family_notes_talks" --arg talks_card "$family_talks_card")
@@ -1642,7 +1642,7 @@ family_pressed() { # <the recording>: three cards in the topic; the first decide
 	local answered
 	family_known '
 		def card($text; $offer): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and ((.fields.reply_markup | fromjson | .inline_keyboard) == [[
 				{text: "✅ Да", callback_data: "tf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "tf:" + $offer + ":no"}]]));
 		([card($hub_talks; $hub)] | length == 1) and ([card($hub_radio; $radio)] | length == 1) and ([card($notes_talks; $notes)] | length == 1)
@@ -1655,7 +1655,7 @@ family_pressed() { # <the recording>: three cards in the topic; the first decide
 		([edit($hub_message; $hub_talks + "\n\n✅ Семья")] | length == 1)
 		and ([.[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $hub_message)] | length == 1)
 		and ([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and (.fields.text | test("^🌱 Канал из новой семьи")))]
-			| length == 1 and .[0].fields.message_thread_id == "7303" and .[0].fields.text == $talks_card
+			| length == 1 and (.[0].fields | has("message_thread_id") | not) and .[0].fields.text == $talks_card
 			and ((.[0].fields.reply_parameters // "") | test("\"message_id\": ?" + $hub_message))
 			and ((.[0].fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and ((.[0].fields.reply_markup | fromjson | .inline_keyboard) == [[
@@ -1761,7 +1761,8 @@ said="$(kubectl -n "$namespace" logs "job/e2e-cross-family" | sed -n 's/^cross: 
 kubectl -n "$namespace" delete job e2e-cross-family >/dev/null
 case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
 ok 'the job run by hand raises the pair across the platforms, and says so in a line of counts'
-cross_card_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+cross_card_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093"
+	and (.fields | has("message_thread_id") | not)
 	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 1 ]; }
 until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' cross_card_in_topic
 read -r family_cross family_cross_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
@@ -1786,10 +1787,10 @@ cross_review_recorded() { [ "$(read_rows "SELECT review_yt_decision::text FROM a
 until_true 120 '«Может быть» did not record the channel'"'"'s review' cross_review_recorded
 telegram_calls >"$work/cross.txt"
 cross_pressed() { # <the recording>: the pair's card in the topic, decided by a press, the channel's card sent under it, and that decided by a press too
-	jq -s -e --arg chat -100000003 --arg cross "$family_cross" --arg cross_message "$family_cross_message" \
+	jq -s -e --arg chat 100000093 --arg cross "$family_cross" --arg cross_message "$family_cross_message" \
 		--arg review_message "$family_cross_review_message" --arg card "$family_cross_card" --arg review "$family_cross_review" '
 		def sent($text; $reply): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and (($reply == "" or ((.fields.reply_parameters // "") | test("\"message_id\": ?" + $reply)))));
 		def edited($message; $text): .[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $message
 			and (.fields | has("reply_markup") | not) and .fields.text == $text);
@@ -1865,16 +1866,16 @@ family_listed_card='🌳 Возможно, семья: <a href="https://t.me/fak
 Склеит: <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a> и <a href="https://www.youtube.com/@synthetic_talks_hub">«Synthetic Talks Hub»</a> — пока по одному.
 
 В ссылках YouTube-канала есть <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a>.'
-listed_card_in_topic() { [ "$(telegram_calls | jq -s --arg card "$family_listed_card" '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003" and .fields.text == $card)] | length')" = 1 ]; }
+listed_card_in_topic() { [ "$(telegram_calls | jq -s --arg card "$family_listed_card" '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093" and (.fields | has("message_thread_id") | not) and .fields.text == $card)] | length')" = 1 ]; }
 until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' listed_card_in_topic
 read -r family_listed family_listed_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
 	WHERE tg_channel_id = 9900000016 AND yt_channel_id = 'UCfakeE2EListed000000000' AND delivered_at IS NOT NULL")"
 [ -n "${family_listed_message:-}" ] || fail 'no offer of the pair by a listed link has its card sent'
 telegram_calls >"$work/listed.txt"
 listed_sent() { # <the recording>: the card once in the topic, with the two buttons of its offer and no preview, and no other card or review asked of the chat
-	jq -s -e --arg chat -100000003 --arg offer "$family_listed" --arg card "$family_listed_card" '
+	jq -s -e --arg chat 100000093 --arg offer "$family_listed" --arg card "$family_listed_card" '
 		([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $card
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1)
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1)
 		and ([.[] | select(.method == "sendMessage" and (.fields.text | test("^🌳 Возможно, семья: |^🌱 Канал из новой семьи")))] | map(.fields.text) == [$card])
 		and ([.[] | select(.method == "sendMessage" and .fields.text == $card)] | first | (.fields.reply_markup | fromjson | .inline_keyboard) == [[
 			{text: "✅ Да", callback_data: "cf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "cf:" + $offer + ":no"}]])' "$1" >/dev/null ||
