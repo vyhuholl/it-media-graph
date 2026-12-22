@@ -37,6 +37,7 @@ from itgraph.bot.copy import (
     BTN_ABOUT,
     BTN_ADMIN,
     BTN_CANCEL,
+    BTN_MCP,
     BTN_PRIVACY,
     BTN_REQUEST_ACCESS,
     BTN_SEARCH,
@@ -118,9 +119,17 @@ def _inline_markup(keyboard: Keyboard) -> InlineKeyboardMarkup:
 
 
 def reply_default(
-    chat_id: int, *, admin_id: int | None
+    chat_id: int,
+    *,
+    admin_id: int | None,
+    is_subscriber: bool = False,
 ) -> ReplyKeyboardMarkup:
-    rows = list(DEFAULT_REPLY_BUTTONS)
+    first_row: tuple[str, ...] = (
+        (BTN_SEARCH, BTN_MCP, BTN_ABOUT)
+        if is_subscriber
+        else DEFAULT_REPLY_BUTTONS[0]
+    )
+    rows: list[tuple[str, ...]] = [first_row]
     if admin_id is not None and chat_id == admin_id:
         rows.append((BTN_ADMIN,))
     return ReplyKeyboardMarkup(
@@ -251,12 +260,19 @@ def build_public_router(
     active_search: set[int] = search_mode if search_mode is not None else set()
     records = RecordStore(clock=clock)
 
-    def _default_kb(chat_id: int) -> ReplyKeyboardMarkup:
-        return reply_default(chat_id, admin_id=admin_id)
-
     async def _is_subscriber(chat_id: int) -> bool:
         async with database.session() as session:
             return await is_active_subscriber(session, chat_id, now=clock())
+
+    async def _default_kb(
+        chat_id: int, *, is_subscriber: bool | None = None
+    ) -> ReplyKeyboardMarkup:
+        sub = (
+            await _is_subscriber(chat_id)
+            if is_subscriber is None
+            else is_subscriber
+        )
+        return reply_default(chat_id, admin_id=admin_id, is_subscriber=sub)
 
     async def enter_search(message: Message, chat_id: int) -> None:
         if clear_admin is not None and chat_id == admin_id:
@@ -304,13 +320,13 @@ def build_public_router(
             await message.answer(
                 START_SUBSCRIBER,
                 parse_mode="HTML",
-                reply_markup=_default_kb(chat_id),
+                reply_markup=await _default_kb(chat_id, is_subscriber=True),
             )
             return
         await message.answer(
             start_non_subscriber(settings.bot_search_trial_queries),
             parse_mode="HTML",
-            reply_markup=_default_kb(chat_id),
+            reply_markup=await _default_kb(chat_id, is_subscriber=False),
         )
 
     @router.message(F.text == BTN_SEARCH)
@@ -322,7 +338,7 @@ def build_public_router(
         active_search.discard(message.chat.id)
         await message.answer(
             SEARCH_CANCELLED,
-            reply_markup=_default_kb(message.chat.id),
+            reply_markup=await _default_kb(message.chat.id),
         )
 
     @router.message(F.text == BTN_ABOUT)
@@ -399,13 +415,13 @@ def build_public_router(
             await message.answer(
                 SEARCH_ERROR,
                 parse_mode="HTML",
-                reply_markup=_default_kb(chat_id),
+                reply_markup=await _default_kb(chat_id, is_subscriber=listed),
             )
             return
 
         placeholder = await message.answer(
             SEARCHING,
-            reply_markup=_default_kb(chat_id),
+            reply_markup=await _default_kb(chat_id, is_subscriber=listed),
         )
         bot = message.bot
         searched_at = clock()
@@ -511,7 +527,7 @@ def build_public_router(
             await message.answer(
                 RESULTS_STALE,
                 parse_mode="HTML",
-                reply_markup=_default_kb(chat_id),
+                reply_markup=await _default_kb(chat_id),
             )
             return
 

@@ -225,6 +225,17 @@
       vars:
         __itgraph_workload: deployment/itgraph-metrics
 
+    - name: Apply the MCP server
+      ansible.builtin.include_tasks: apply.yml
+      vars:
+        __itgraph_what: mcp
+        __itgraph_stream: "{{ __itgraph_streams.mcp }}"
+
+    - name: Follow the MCP server
+      ansible.builtin.include_tasks: rollout.yml
+      vars:
+        __itgraph_workload: deployment/itgraph-mcp
+
     - name: Check the session
       ansible.builtin.include_tasks: session_gate.yml
       when: itgraph_tg_collection | bool
@@ -253,14 +264,14 @@
 
     # Which kinds the cluster has, for what a route left of kinds not every cluster
     # does: a call naming a kind the server lacks fails whole — the read below,
-    # with `--ignore-not-found`, as much as a delete. Asked only where the inputs
-    # give no route, since only then is any of it to go.
+    # with `--ignore-not-found`, as much as a delete. Asked only when any route
+    # object is absent from the declared templates.
     - name: Read which kinds the cluster has
       ansible.builtin.command:
         argv: "{{ itgraph_kubectl + ['api-resources', '-o', 'name'] }}"
       register: __itgraph_kinds
       changed_when: false
-      when: not (__itgraph_has_webhook | bool)
+      when: __itgraph_route_crd | length > 0
 
     # What the path this role replaced left, what has since left the templates, and
     # a route the inputs no longer give: every name in one call, and only what
@@ -277,7 +288,7 @@
              + (__itgraph_route_crd
                 | selectattr('resource', 'in', __itgraph_kinds.stdout_lines | default([], true))
                 | map(attribute='of') | flatten | list
-                if not (__itgraph_has_webhook | bool) else []) }}
+                if __itgraph_route_crd | length > 0 else []) }}
       register: __itgraph_still_there
       changed_when: false
 
@@ -315,7 +326,7 @@
           {%- endfor -%}
           {{ out }}
         __itgraph_long_running: >-
-          {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics']
+          {{ ['itgraph-postgres', 'itgraph-bot', 'itgraph-metrics', 'itgraph-mcp']
              + (__itgraph_proxies_rendered | map(attribute='name') | list)
              + (['itgraph-watch'] if itgraph_tg_collection | bool else []) }}
 
@@ -331,7 +342,7 @@
     - name: Keep which workloads this run rolled
       ansible.builtin.set_fact:
         __itgraph_rolled_here: >-
-          {{ (__itgraph_changed | default([])) | select('in', ['watch', 'bot', 'metrics'])
+          {{ (__itgraph_changed | default([])) | select('in', ['watch', 'bot', 'metrics', 'mcp'])
              | map('regex_replace', '^', 'itgraph-') | list
              + (__itgraph_new_templates | select('in', __itgraph_proxies | map(attribute='name') | list)) }}
 

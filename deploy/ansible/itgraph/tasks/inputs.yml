@@ -104,8 +104,8 @@
     __itgraph_weak: >-
       {%- set out = [] -%}
       {%- for name in ['itgraph_postgres_password', 'itgraph_bot_postgres_password',
-                       'itgraph_metrics_postgres_password', 'itgraph_tg_proxy_password',
-                       'itgraph_yt_proxy_password'] -%}
+                       'itgraph_metrics_postgres_password', 'itgraph_mcp_postgres_password',
+                       'itgraph_tg_proxy_password', 'itgraph_yt_proxy_password'] -%}
       {%-   if lookup('ansible.builtin.vars', name) is not match('^[A-Za-z0-9]{20,}$') -%}
       {%-     set _ = out.append(name) -%}
       {%-   endif -%}
@@ -314,3 +314,69 @@
       how many channels' pages the reader's nightly run reads at most.
     quiet: true
   no_log: false
+
+- name: Assert the MCP server limits and concurrency are positive and coherent
+  ansible.builtin.assert:
+    that:
+      - itgraph_mcp_daily_vector_limit | int >= 1
+      - itgraph_mcp_daily_transcript_limit | int >= 1
+      - itgraph_mcp_daily_read_limit | int >= 1
+      - itgraph_mcp_rate_per_minute | int >= 1
+      - itgraph_mcp_vector_rate_per_minute | int >= 1
+      - itgraph_mcp_max_concurrent_vector | int >= 1
+      - (itgraph_mcp_vector_rate_per_minute | int) <= (itgraph_mcp_rate_per_minute | int)
+    fail_msg: >-
+      Every MCP daily limit, per-minute rate, and concurrency cap must be a whole number of one or more,
+      and itgraph_mcp_vector_rate_per_minute must not exceed itgraph_mcp_rate_per_minute.
+    quiet: true
+  no_log: false
+
+- name: Assert the MCP public path is one segment under a leading slash
+  ansible.builtin.assert:
+    that: itgraph_mcp_public_path is match('^/[A-Za-z0-9._~-]+$')
+    fail_msg: >-
+      itgraph_mcp_public_path must be a leading slash and one segment, as /itgraph-mcp: the
+      route exposes that path's /mcp and /healthz alone.
+    quiet: true
+
+- name: Assert the MCP public route is given where Telegram is collected
+  ansible.builtin.assert:
+    that: itgraph_tg_collection | bool
+    fail_msg: >-
+      itgraph_tg_collection is false, and an environment that does not collect has
+      no public route: itgraph_mcp_public_host is for one that does.
+    quiet: true
+  when: itgraph_mcp_public_host | length > 0
+
+- name: Assert the MCP public host is a bare name
+  ansible.builtin.assert:
+    that: itgraph_mcp_public_host is match('^[A-Za-z0-9.-]+$')
+    fail_msg: >-
+      itgraph_mcp_public_host must be a bare host name, with no scheme and no path: the
+      role writes the scheme before it and itgraph_mcp_public_path after.
+    quiet: true
+  when: itgraph_mcp_public_host | length > 0
+
+- name: Assert the MCP route names what serves it and has an issuer
+  ansible.builtin.assert:
+    that:
+      - itgraph_ingress_class | length > 0
+      - itgraph_ingress_namespace | length > 0
+      - itgraph_ingress_labels | length > 0
+      - itgraph_cluster_issuer | length > 0
+    fail_msg: >-
+      itgraph_mcp_public_host is set, so the route needs itgraph_ingress_class,
+      itgraph_ingress_namespace, itgraph_ingress_labels, and itgraph_cluster_issuer.
+    quiet: true
+  when: itgraph_mcp_public_host | length > 0
+
+- name: Assert the MCP public path does not collide with the bot webhook path on the same host
+  ansible.builtin.assert:
+    that: itgraph_mcp_public_path != itgraph_public_path
+    fail_msg: >-
+      itgraph_mcp_public_path must differ from itgraph_public_path when both routes share the same host.
+    quiet: true
+  when:
+    - itgraph_public_host | length > 0
+    - itgraph_mcp_public_host | length > 0
+    - itgraph_mcp_public_host == itgraph_public_host

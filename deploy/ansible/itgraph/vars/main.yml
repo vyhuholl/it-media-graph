@@ -142,7 +142,7 @@ __itgraph_list_dump: 'rc=0; pg_restore --list >/dev/null || rc=$?; cat >/dev/nul
 # The Deployments a run follows, and where each says which template it is at.
 # The subtitles' proxy is one of them only where it is rendered.
 __itgraph_deployments: >-
-  {{ ['itgraph-watch', 'itgraph-bot', 'itgraph-metrics']
+  {{ ['itgraph-watch', 'itgraph-bot', 'itgraph-metrics', 'itgraph-mcp']
      + (__itgraph_proxies_rendered | map(attribute='name') | list) }}
 __itgraph_revision_key: deployment.kubernetes.io/revision
 
@@ -171,6 +171,9 @@ __itgraph_passwords:
   - key: metrics
     role: itgraph_metrics
     password: "{{ itgraph_metrics_postgres_password }}"
+  - key: mcp
+    role: itgraph_mcp
+    password: "{{ itgraph_mcp_postgres_password }}"
   # An operator's door, in no workload: empty is a reader that cannot log in.
   # Its sessions end when its login changes, since no restart ends them: the
   # other roles' belong to pods the same run restarts, or to the run itself.
@@ -217,7 +220,15 @@ __itgraph_config: >-
        'YOUTUBE_RADAR_MAX_AGE_HOURS': itgraph_yt_radar_max_age_hours | string,
        'YOUTUBE_RADAR_REPLAY_DAYS': itgraph_yt_radar_replay_days | string,
        'YOUTUBE_RADAR_TIMEZONE': itgraph_timezone,
-     } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {}) }}
+       'MCP_DAILY_VECTOR_LIMIT': itgraph_mcp_daily_vector_limit | string,
+       'MCP_DAILY_TRANSCRIPT_LIMIT': itgraph_mcp_daily_transcript_limit | string,
+       'MCP_DAILY_READ_LIMIT': itgraph_mcp_daily_read_limit | string,
+       'MCP_RATE_PER_MINUTE': itgraph_mcp_rate_per_minute | string,
+       'MCP_VECTOR_RATE_PER_MINUTE': itgraph_mcp_vector_rate_per_minute | string,
+       'MCP_MAX_CONCURRENT_VECTOR': itgraph_mcp_max_concurrent_vector | string,
+     } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {})
+       | combine({'MCP_PUBLIC_URL': 'https://' ~ itgraph_mcp_public_host ~ itgraph_mcp_public_path ~ '/mcp'}
+                 if __itgraph_has_mcp_route | bool else {}) }}
 
 # The subtitles pass's settings, read by its Job at each run it starts. The
 # long-running workloads read none of them, and their checksums leave them out,
@@ -245,6 +256,20 @@ __itgraph_yt_radar_keys:
   - YOUTUBE_RADAR_FALLBACK_THRESHOLD
   - YOUTUBE_RADAR_MAX_AGE_HOURS
   - YOUTUBE_RADAR_REPLAY_DAYS
+
+# The MCP server's limits and concurrency, read by itgraph-mcp alone: moving
+# one restarts itgraph-mcp and no other long-running workload.
+__itgraph_mcp_keys:
+  - MCP_DAILY_VECTOR_LIMIT
+  - MCP_DAILY_TRANSCRIPT_LIMIT
+  - MCP_DAILY_READ_LIMIT
+  - MCP_RATE_PER_MINUTE
+  - MCP_VECTOR_RATE_PER_MINUTE
+  - MCP_MAX_CONCURRENT_VECTOR
+
+# The MCP endpoint URL shown in bot snippets: read by itgraph-bot alone.
+__itgraph_mcp_url_keys:
+  - MCP_PUBLIC_URL
 
 # Each Secret's keys, read by what names it. Each workload holds only its own.
 __itgraph_secrets:
@@ -276,6 +301,9 @@ __itgraph_secrets:
   itgraph-metrics:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_metrics:{{ itgraph_metrics_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
+  itgraph-mcp:
+    DATABASE_URL: >-
+      postgresql+asyncpg://itgraph_mcp:{{ itgraph_mcp_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
   itgraph-postgres:
     POSTGRES_USER: "{{ itgraph_db_user }}"
     POSTGRES_PASSWORD: "{{ itgraph_postgres_password }}"
@@ -314,6 +342,15 @@ __itgraph_has_summaries: "{{ itgraph_yt_summaries_api_key | length > 0 }}"
 __itgraph_has_offsite: "{{ itgraph_backup_offsite == 'b2' }}"
 # Whether the bot has a public route, and with it a webhook to be posted to.
 __itgraph_has_webhook: "{{ itgraph_public_host | length > 0 }}"
+# Whether the MCP server has a public route, and whether it reuses the bot's TLS certificate.
+__itgraph_has_mcp_route: "{{ itgraph_mcp_public_host | length > 0 }}"
+__itgraph_mcp_shares_bot_host: >-
+  {{ (__itgraph_has_webhook | bool) and (__itgraph_has_mcp_route | bool)
+     and (itgraph_mcp_public_host == itgraph_public_host) }}
+__itgraph_mcp_needs_cert: >-
+  {{ (__itgraph_has_mcp_route | bool) and not (__itgraph_mcp_shares_bot_host | bool) }}
+__itgraph_mcp_tls_secret: >-
+  {{ 'itgraph-bot-tls' if (__itgraph_mcp_shares_bot_host | bool) else 'itgraph-mcp-tls' }}
 # A route on the cluster that the inputs no longer give: this run takes it away.
 # Nothing is read of a namespace that does not exist yet, so nothing stands in one.
 __itgraph_route_goes: >-
@@ -386,6 +423,7 @@ __itgraph_from_database: {secretRef: {name: itgraph-database}}
 __itgraph_from_tg: {secretRef: {name: itgraph-telegram}}
 __itgraph_from_bot: {secretRef: {name: itgraph-bot}}
 __itgraph_from_metrics: {secretRef: {name: itgraph-metrics}}
+__itgraph_from_mcp: {secretRef: {name: itgraph-mcp}}
 __itgraph_from_offsite: {secretRef: {name: itgraph-offsite}}
 __itgraph_from_yt: {secretRef: {name: itgraph-youtube}}
 __itgraph_from_yt_exit: {secretRef: {name: itgraph-youtube-exit}}
@@ -489,6 +527,39 @@ __itgraph_metrics_spec:
       resources:
         requests: {cpu: 10m, memory: 96Mi}
         limits: {memory: 256Mi}
+      volumeMounts:
+        - "{{ __itgraph_tmp_mount }}"
+  volumes:
+    - "{{ __itgraph_tmp_volume }}"
+
+# The MCP server: DNS and database alone, no internet and no proxy. The ONNX
+# model is inside the image and loaded lazily on the first hybrid search.
+__itgraph_mcp_labels: "{{ {'app': 'itgraph-mcp'} | combine(__itgraph_may_reach_database) }}"
+__itgraph_mcp_spec:
+  automountServiceAccountToken: false
+  securityContext: "{{ __itgraph_pod_security }}"
+  containers:
+    - name: itgraph
+      image: "{{ itgraph_image }}"
+      args: [mcp]
+      envFrom:
+        - "{{ __itgraph_from_config }}"
+        - "{{ __itgraph_from_mcp }}"
+      env:
+        - {name: OPENBLAS_NUM_THREADS, value: "1"}
+        - {name: OMP_NUM_THREADS, value: "1"}
+      ports:
+        - {name: http, containerPort: 8080}
+      startupProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 2, failureThreshold: 30}
+      readinessProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 10}
+      livenessProbe:
+        {httpGet: {path: /healthz, port: http}, periodSeconds: 30, failureThreshold: 3}
+      securityContext: "{{ __itgraph_container_security }}"
+      resources:
+        requests: {cpu: 100m, memory: 1Gi}
+        limits: {cpu: 2, memory: 2Gi}
       volumeMounts:
         - "{{ __itgraph_tmp_mount }}"
   volumes:
@@ -903,11 +974,22 @@ __itgraph_retired_yt: >-
 # the kind. With the certificate goes the Secret it made, which cert-manager
 # leaves behind unless it runs with `--enable-certificate-owner-ref`.
 __itgraph_retired_webhook: >-
-  {{ (['ingress/itgraph-bot', 'networkpolicy/itgraph-bot-ingress',
-       'networkpolicy/itgraph-acme-solver']
-      if not (__itgraph_has_webhook | bool) else []) }}
-__itgraph_route_crd:
-  - resource: middlewares.traefik.io
-    of: [middlewares.traefik.io/strip-prefix]
-  - resource: certificates.cert-manager.io
-    of: [certificates.cert-manager.io/itgraph-bot-tls, secret/itgraph-bot-tls]
+  {{ (['ingress/itgraph-bot', 'networkpolicy/itgraph-bot-ingress']
+      if not (__itgraph_has_webhook | bool) else [])
+     + (['ingress/itgraph-mcp', 'networkpolicy/itgraph-mcp-ingress']
+        if not (__itgraph_has_mcp_route | bool) else [])
+     + (['networkpolicy/itgraph-acme-solver']
+        if not (__itgraph_has_webhook | bool) and not (__itgraph_has_mcp_route | bool) else []) }}
+__itgraph_route_crd: >-
+  {%- set out = [] -%}
+  {%- set middlewares = (['middlewares.traefik.io/strip-prefix'] if not (__itgraph_has_webhook | bool) else [])
+                        + (['middlewares.traefik.io/mcp-strip-prefix'] if not (__itgraph_has_mcp_route | bool) else []) -%}
+  {%- if middlewares -%}
+  {%-   set _ = out.append({'resource': 'middlewares.traefik.io', 'of': middlewares}) -%}
+  {%- endif -%}
+  {%- set certs = (['certificates.cert-manager.io/itgraph-bot-tls', 'secret/itgraph-bot-tls'] if not (__itgraph_has_webhook | bool) else [])
+                  + (['certificates.cert-manager.io/itgraph-mcp-tls', 'secret/itgraph-mcp-tls'] if not (__itgraph_mcp_needs_cert | bool) else []) -%}
+  {%- if certs -%}
+  {%-   set _ = out.append({'resource': 'certificates.cert-manager.io', 'of': certs}) -%}
+  {%- endif -%}
+  {{ out }}

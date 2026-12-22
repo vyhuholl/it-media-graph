@@ -731,6 +731,24 @@ class Settings(BaseSettings):
     # first registers the webhook.
     telegram_webhook_secret: SecretStr | None = None
 
+    # --- MCP server ---------------------------------------------------
+    #
+    # Standalone Streamable HTTP MCP service (`itgraph mcp`). Limits are
+    # per active subscriber and reset at 00:00 Europe/Moscow.
+    mcp_bind_host: str = "0.0.0.0"
+    mcp_port: int = Field(default=8080, ge=1, le=65535)
+    mcp_public_url: str = ""
+    mcp_daily_vector_limit: int = Field(default=50, ge=1)
+    mcp_daily_transcript_limit: int = Field(default=60, ge=1)
+    mcp_daily_read_limit: int = Field(default=300, ge=1)
+    mcp_rate_per_minute: int = Field(default=20, ge=1)
+    mcp_vector_rate_per_minute: int = Field(default=6, ge=1)
+    mcp_max_concurrent_vector: int = Field(default=2, ge=1)
+    mcp_vector_wait_seconds: float = Field(default=3.0, gt=0)
+    mcp_statement_timeout_ms: int = Field(default=30_000, ge=1000)
+    mcp_transcript_default_chars: int = Field(default=12_000, ge=100)
+    mcp_transcript_max_chars: int = Field(default=16_000, ge=100)
+
     # --- YouTube ------------------------------------------------------
     #
     # Everything YouTube is read with one API key against one daily
@@ -1874,6 +1892,23 @@ class Settings(BaseSettings):
                 f"{', '.join(sorted(taken))}: the model and the messages "
                 "are the pass's own, and are set by youtube_summaries_model "
                 "and by the pass"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _mcp_bounds_are_consistent(self) -> Self:
+        """Keep MCP transcript and rate defaults mutually coherent."""
+        if self.mcp_transcript_default_chars > self.mcp_transcript_max_chars:
+            raise ValueError(
+                f"mcp_transcript_default_chars "
+                f"({self.mcp_transcript_default_chars}) exceeds "
+                f"mcp_transcript_max_chars ({self.mcp_transcript_max_chars})"
+            )
+        if self.mcp_vector_rate_per_minute > self.mcp_rate_per_minute:
+            raise ValueError(
+                f"mcp_vector_rate_per_minute "
+                f"({self.mcp_vector_rate_per_minute}) exceeds "
+                f"mcp_rate_per_minute ({self.mcp_rate_per_minute})"
             )
         return self
 

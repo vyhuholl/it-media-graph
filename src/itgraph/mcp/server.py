@@ -1,0 +1,813 @@
+"""Streamable HTTP MCP server, Bearer auth middleware, and tool wiring.
+
+Serves ``POST``/``GET``/``DELETE`` ``/mcp`` (stateless JSON Streamable HTTP)
+and ``GET /healthz`` (database-free liveness/readiness probe). Every ``/mcp``
+request authenticates ``Authorization: Bearer <token>`` against SHA-256
+digests in ``mcp_tokens`` joined with ``bot_subscribers``.
+
+Query text and raw Bearer tokens are never written to the database or logs.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any
+
+import uvicorn
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import ToolAnnotations
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from itgraph.config import settings
+from itgraph.db.mcp import (
+    McpBucket,
+    QuotaState,
+    record_busy_refusal,
+    record_quota_refusal,
+    resolve_token,
+    spend_quota,
+    touch_token,
+)
+from itgraph.db.session import Database
+from itgraph.embed.model import MODEL_KEY, EmbeddingModel
+from itgraph.mcp import tools as mcp_tools
+from itgraph.mcp.limits import (
+    BurstError,
+    BurstLimiter,
+    BusyError,
+    VectorGate,
+)
+from itgraph.mcp.refs import parse_date_window
+
+__all__ = ["McpRuntime", "build_mcp_app", "serve_mcp"]
+
+logger = logging.getLogger(__name__)
+
+_CURRENT_SUBSCRIBER: ContextVar[str | None] = ContextVar(
+    "itgraph_mcp_subscriber", default=None
+)
+_READ_ONLY = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_ALTERNATIVES: dict[McpBucket, str] = {
+    McpBucket.VECTOR: (
+        "Use search_content(mode='keyword'), get_outliers, or get_radar_gaps."
+    ),
+    McpBucket.TRANSCRIPT: (
+        "Use get_item to read stored summaries or get_top_comments."
+    ),
+    McpBucket.READ: "Retry after the midnight MSK quota reset.",
+}
+
+
+class McpRuntime:
+    """Shared runtime dependencies for one ``itgraph mcp`` server process."""
+
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        model_factory: Callable[[], EmbeddingModel] | None = None,
+        clock: Callable[[], datetime] | None = None,
+        daily_vector_limit: int | None = None,
+        daily_transcript_limit: int | None = None,
+        daily_read_limit: int | None = None,
+        rate_per_minute: int | None = None,
+        vector_rate_per_minute: int | None = None,
+        max_concurrent_vector: int | None = None,
+        vector_wait_seconds: float | None = None,
+        statement_timeout_ms: int | None = None,
+        model_key: str = MODEL_KEY,
+    ) -> None:
+        self.database_url = database_url
+        self.database = Database(
+            database_url,
+            statement_timeout_ms=(
+                settings.mcp_statement_timeout_ms
+                if statement_timeout_ms is None
+                else statement_timeout_ms
+            ),
+        )
+        self._model_factory = model_factory or (
+            lambda: EmbeddingModel.load(settings.embed_model_dir)
+        )
+        self._model: EmbeddingModel | None = None
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self.model_key = model_key
+        self.statement_timeout_ms = (
+            settings.mcp_statement_timeout_ms
+            if statement_timeout_ms is None
+            else statement_timeout_ms
+        )
+        self.daily_limits: dict[McpBucket, int] = {
+            McpBucket.VECTOR: (
+                settings.mcp_daily_vector_limit
+                if daily_vector_limit is None
+                else daily_vector_limit
+            ),
+            McpBucket.TRANSCRIPT: (
+                settings.mcp_daily_transcript_limit
+                if daily_transcript_limit is None
+                else daily_transcript_limit
+            ),
+            McpBucket.READ: (
+                settings.mcp_daily_read_limit
+                if daily_read_limit is None
+                else daily_read_limit
+            ),
+        }
+        self.burst = BurstLimiter(
+            total_per_minute=(
+                settings.mcp_rate_per_minute
+                if rate_per_minute is None
+                else rate_per_minute
+            ),
+            vector_per_minute=(
+                settings.mcp_vector_rate_per_minute
+                if vector_rate_per_minute is None
+                else vector_rate_per_minute
+            ),
+        )
+        self.vector_gate = VectorGate(
+            max_concurrent=(
+                settings.mcp_max_concurrent_vector
+                if max_concurrent_vector is None
+                else max_concurrent_vector
+            ),
+            wait_seconds=(
+                settings.mcp_vector_wait_seconds
+                if vector_wait_seconds is None
+                else vector_wait_seconds
+            ),
+        )
+
+    def _get_model(self) -> EmbeddingModel:
+        if self._model is None:
+            self._model = self._model_factory()
+        return self._model
+
+    def run_vector_in_thread[T](
+        self,
+        work: Callable[[Database, EmbeddingModel | None], Awaitable[T]],
+        *,
+        needs_model: bool,
+    ) -> Awaitable[T]:
+        """Run CPU-heavy numpy scans on a worker thread with its own loop."""
+
+        def runner() -> T:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                model = self._get_model() if needs_model else None
+
+                async def inner() -> T:
+                    db = Database(
+                        self.database_url,
+                        statement_timeout_ms=self.statement_timeout_ms,
+                    )
+                    try:
+                        return await work(db, model)
+                    finally:
+                        await db.dispose()
+
+                return loop.run_until_complete(inner())
+            finally:
+                asyncio.set_event_loop(None)
+                loop.close()
+
+        return asyncio.to_thread(runner)
+
+    async def dispose(self) -> None:
+        await self.database.dispose()
+
+
+def _format_quota_error(state: QuotaState) -> str:
+    reset_msk = state.resets_at.isoformat()
+    return (
+        f"Daily {state.bucket.value} quota exhausted "
+        f"({state.used}/{state.limit}). Resets at 00:00 MSK ({reset_msk}). "
+        f"{_ALTERNATIVES[state.bucket]}"
+    )
+
+
+def _envelope(
+    data: dict[str, Any],
+    quota: QuotaState,
+    recommended_chain: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "data": data,
+        "quota": {
+            "bucket": quota.bucket.value,
+            "used": quota.used,
+            "limit": quota.limit,
+            "resets_at": quota.resets_at.isoformat(),
+        },
+        "recommended_chain": recommended_chain,
+    }
+
+
+def _require_subscriber() -> str:
+    sub = _CURRENT_SUBSCRIBER.get()
+    if not sub:
+        raise ToolError("Unauthenticated MCP request")
+    return sub
+
+
+async def _execute_tool(
+    runtime: McpRuntime,
+    *,
+    tool_name: str,
+    bucket: McpBucket,
+    precheck: Callable[[], Awaitable[None]] | None = None,
+    work: Callable[[], Awaitable[tuple[dict[str, Any], list[dict[str, Any]]]]],
+) -> dict[str, Any]:
+    subscriber = _require_subscriber()
+    now = runtime.clock()
+    started = asyncio.get_running_loop().time()
+    outcome = "ok"
+    try:
+        if precheck is not None:
+            await precheck()
+
+        runtime.burst.check_and_record(
+            subscriber, is_vector=(bucket is McpBucket.VECTOR)
+        )
+
+        limit = runtime.daily_limits[bucket]
+        if bucket is McpBucket.VECTOR:
+            async with runtime.vector_gate.slot():
+                async with runtime.database.session() as session:
+                    quota = await spend_quota(
+                        session,
+                        subscriber=subscriber,
+                        bucket=bucket,
+                        limit=limit,
+                        now=now,
+                    )
+                    if quota is None:
+                        current = await record_quota_refusal(
+                            session,
+                            subscriber=subscriber,
+                            bucket=bucket,
+                            limit=limit,
+                            now=now,
+                        )
+                        outcome = "quota"
+                        raise ToolError(_format_quota_error(current))
+                data, chain = await work()
+        else:
+            async with runtime.database.session() as session:
+                quota = await spend_quota(
+                    session,
+                    subscriber=subscriber,
+                    bucket=bucket,
+                    limit=limit,
+                    now=now,
+                )
+                if quota is None:
+                    current = await record_quota_refusal(
+                        session,
+                        subscriber=subscriber,
+                        bucket=bucket,
+                        limit=limit,
+                        now=now,
+                    )
+                    outcome = "quota"
+                    raise ToolError(_format_quota_error(current))
+            data, chain = await work()
+
+        return _envelope(data, quota, chain)
+    except BusyError as exc:
+        outcome = "busy"
+        async with runtime.database.session() as session:
+            await record_busy_refusal(session, subscriber=subscriber, now=now)
+        raise ToolError(str(exc)) from exc
+    except BurstError as exc:
+        outcome = "burst"
+        raise ToolError(str(exc)) from exc
+    except (mcp_tools.ValidationError, mcp_tools.ItemNotFound) as exc:
+        outcome = "invalid"
+        raise ToolError(str(exc)) from exc
+    except ToolError:
+        raise
+    except Exception:
+        outcome = "error"
+        logger.exception("MCP tool %s failed unexpectedly", tool_name)
+        raise ToolError(
+            f"Tool '{tool_name}' failed unexpectedly. Please retry later."
+        ) from None
+    finally:
+        elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+        logger.info(
+            "mcp_tool=%s bucket=%s outcome=%s elapsed_ms=%d",
+            tool_name,
+            bucket.value,
+            outcome,
+            elapsed_ms,
+        )
+
+
+def _extract_bearer(header: str | None) -> str | None:
+    if not header:
+        return None
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    cleaned = token.strip()
+    return cleaned or None
+
+
+class _BearerAuthMiddleware:
+    """ASGI middleware authenticating ``/mcp`` and leaving ``/healthz`` open."""
+
+    def __init__(self, app: ASGIApp, runtime: McpRuntime) -> None:
+        self._app = app
+        self._runtime = runtime
+
+    async def __call__(
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path != "/mcp" and not path.startswith("/mcp/"):
+            await self._app(scope, receive, send)
+            return
+
+        auth_header: str | None = None
+        for key, value in scope.get("headers", ()):
+            if key.lower() == b"authorization":
+                auth_header = value.decode("latin-1")
+                break
+        raw_token = _extract_bearer(auth_header)
+        if raw_token is None:
+            response = JSONResponse(
+                {"error": "Missing or malformed Authorization: Bearer token"},
+                status_code=401,
+            )
+            await response(scope, receive, send)
+            return
+
+        now = self._runtime.clock()
+        async with self._runtime.database.session() as session:
+            resolved = await resolve_token(
+                session, raw_token=raw_token, now=now
+            )
+            if resolved is None:
+                response = JSONResponse(
+                    {"error": "Invalid or revoked MCP token"},
+                    status_code=401,
+                )
+                await response(scope, receive, send)
+                return
+            if not resolved.active:
+                response = JSONResponse(
+                    {"error": "Active subscription required for MCP access"},
+                    status_code=403,
+                )
+                await response(scope, receive, send)
+                return
+            await touch_token(
+                session,
+                token_id=resolved.token_id,
+                last_used_at=resolved.last_used_at,
+                now=now,
+            )
+
+        token_ctx = _CURRENT_SUBSCRIBER.set(resolved.subscriber)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            _CURRENT_SUBSCRIBER.reset(token_ctx)
+
+
+def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
+    @mcp.tool(annotations=_READ_ONLY)
+    async def search_content(
+        query: str,
+        mode: str = "hybrid",
+        source: str = "all",
+        lang: str = "all",
+        days: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        kind: str | None = None,
+        channel: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Search public Telegram posts and YouTube videos (mode: hybrid or keyword)."""
+        mode_norm = mode.strip().lower()
+        if mode_norm not in {"hybrid", "keyword"}:
+            raise ToolError(
+                f"Invalid mode {mode!r}: expected 'hybrid' or 'keyword'"
+            )
+        bucket = McpBucket.VECTOR if mode_norm == "hybrid" else McpBucket.READ
+        try:
+            spec = mcp_tools.build_search_spec(
+                source=source,
+                lang=lang,
+                days=days,
+                since=since,
+                until=until,
+                kind=kind,
+                channel=channel,
+                limit=limit,
+                now=runtime.clock(),
+            )
+        except mcp_tools.ValidationError as exc:
+            raise ToolError(str(exc)) from exc
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            if mode_norm == "keyword":
+                async with runtime.database.session() as session:
+                    return await mcp_tools.search_content(
+                        session,
+                        query=query,
+                        mode="keyword",
+                        spec=spec,
+                        model_key=runtime.model_key,
+                    )
+
+            async def inner(
+                db: Database, model: EmbeddingModel | None
+            ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                async with db.session() as session:
+                    return await mcp_tools.search_content(
+                        session,
+                        query=query,
+                        mode="hybrid",
+                        spec=spec,
+                        model=model,
+                        model_key=runtime.model_key,
+                    )
+
+            return await runtime.run_vector_in_thread(inner, needs_model=True)
+
+        async def precheck() -> None:
+            if not query.strip() or sum(1 for ch in query if ch.isalnum()) < 2:
+                raise mcp_tools.ValidationError(
+                    "query must contain at least 2 alphanumeric characters"
+                )
+
+        return await _execute_tool(
+            runtime,
+            tool_name="search_content",
+            bucket=bucket,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_item(ref: str) -> dict[str, Any]:
+        """Get a public Telegram post (with spread) or YouTube video (with summary)."""
+        cached: dict[str, Any] = {}
+
+        async def fetch_once() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.get_item(session, ref=ref)
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_item",
+            bucket=McpBucket.READ,
+            precheck=fetch_once,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_video_transcript(
+        video_id: str,
+        start_sec: int = 0,
+        end_sec: int | None = None,
+        max_chars: int | None = None,
+    ) -> dict[str, Any]:
+        """Read a time-bounded slice of a public YouTube video's stored transcript."""
+        cached: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.get_video_transcript(
+                    session,
+                    video_id=video_id,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    max_chars=max_chars,
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_video_transcript",
+            bucket=McpBucket.TRANSCRIPT,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_top_comments(ref: str, limit: int = 20) -> dict[str, Any]:
+        """Get top comments for a public post or video (no personal data)."""
+        cached: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.get_top_comments(
+                    session, ref=ref, limit=limit
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_top_comments",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def find_similar(
+        ref: str,
+        source: str = "all",
+        lang: str = "all",
+        days: int | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Find public posts and videos similar to an existing stored item."""
+        try:
+            spec = mcp_tools.build_search_spec(
+                source=source,
+                lang=lang,
+                days=days,
+                limit=limit,
+                now=runtime.clock(),
+            )
+        except mcp_tools.ValidationError as exc:
+            raise ToolError(str(exc)) from exc
+        resolved_target: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                resolved_target[
+                    "val"
+                ] = await mcp_tools.resolve_similarity_target(
+                    session, ref=ref, model_key=runtime.model_key
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            vec, ex_tg, ex_yt, canonical = resolved_target["val"]
+
+            async def inner(
+                db: Database, _model: EmbeddingModel | None
+            ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                async with db.session() as session:
+                    return await mcp_tools.find_similar(
+                        session,
+                        target_vector=vec,
+                        exclude_tg=ex_tg,
+                        exclude_yt=ex_yt,
+                        canonical_ref=canonical,
+                        spec=spec,
+                        model_key=runtime.model_key,
+                    )
+
+            return await runtime.run_vector_in_thread(inner, needs_model=False)
+
+        return await _execute_tool(
+            runtime,
+            tool_name="find_similar",
+            bucket=McpBucket.VECTOR,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_outliers(
+        source: str = "all",
+        lang: str = "all",
+        days: int | None = 30,
+        kind: str | None = None,
+        signal: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Get recent viral alert heads measured against each channel's baseline."""
+
+        async def precheck() -> None:
+            try:
+                parse_date_window(
+                    days=days, since=None, until=None, now=runtime.clock()
+                )
+            except ValueError as exc:
+                raise mcp_tools.ValidationError(str(exc)) from exc
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            async with runtime.database.session() as session:
+                return await mcp_tools.get_outliers(
+                    session,
+                    source=source,
+                    lang=lang,
+                    days=days,
+                    kind=kind,
+                    signal=signal,
+                    limit=limit,
+                    now=runtime.clock(),
+                )
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_outliers",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_radar_gaps(
+        days: int | None = None, limit: int = 10
+    ) -> dict[str, Any]:
+        """Get EN YouTube outlier videos with no RU Telegram counterpart yet."""
+
+        async def precheck() -> None:
+            try:
+                parse_date_window(
+                    days=days, since=None, until=None, now=runtime.clock()
+                )
+            except ValueError as exc:
+                raise mcp_tools.ValidationError(str(exc)) from exc
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            async with runtime.database.session() as session:
+                return await mcp_tools.get_radar_gaps(
+                    session, days=days, limit=limit, now=runtime.clock()
+                )
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_radar_gaps",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_weekly_top(
+        source: str = "all",
+        lang: str = "all",
+        week: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Get stored weekly top posts and videos (default: latest ended week)."""
+        cached: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.get_weekly_top(
+                    session, source=source, lang=lang, week=week, limit=limit
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_weekly_top",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_channel(ref: str) -> dict[str, Any]:
+        """Get a public seed channel profile, baselines, confirmed family, and citations."""
+        cached: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.get_channel(
+                    session, ref=ref
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="get_channel",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def search_channels(
+        query: str | None = None,
+        source: str = "all",
+        lang: str = "all",
+        kind: str | None = None,
+        has_family: bool | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Discover public seed Telegram and YouTube channels by name, kind, or family."""
+        cached: dict[str, Any] = {}
+
+        async def precheck() -> None:
+            async with runtime.database.session() as session:
+                cached["result"] = await mcp_tools.search_channels(
+                    session,
+                    query=query,
+                    source=source,
+                    lang=lang,
+                    kind=kind,
+                    has_family=has_family,
+                    limit=limit,
+                )
+
+        async def work() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            result: tuple[dict[str, Any], list[dict[str, Any]]] = cached[
+                "result"
+            ]
+            return result
+
+        return await _execute_tool(
+            runtime,
+            tool_name="search_channels",
+            bucket=McpBucket.READ,
+            precheck=precheck,
+            work=work,
+        )
+
+
+def build_mcp_app(runtime: McpRuntime) -> ASGIApp:
+    """Build the stateless Streamable HTTP Starlette app with Bearer auth."""
+    mcp: MCPServer[Any] = MCPServer(
+        name="itgraph",
+        title="it-media-graph MCP",
+        instructions=(
+            "Read-only research intelligence over curated public IT Telegram "
+            "channels and YouTube channels. Start with search_content, "
+            "get_outliers, or get_radar_gaps, then drill down using "
+            "recommended_chain."
+        ),
+    )
+
+    async def healthz(_request: Request) -> Response:
+        return PlainTextResponse("ok\n")
+
+    _register_tools(mcp, runtime)
+    app: Starlette = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
+        host="0.0.0.0",
+    )
+    app.router.routes.append(Route("/healthz", healthz, methods=["GET"]))
+    return _BearerAuthMiddleware(app, runtime)
+
+
+async def serve_mcp(runtime: McpRuntime, *, host: str, port: int) -> None:
+    """Run uvicorn serving the MCP ASGI app until terminated."""
+    config = uvicorn.Config(
+        build_mcp_app(runtime),
+        host=host,
+        port=port,
+        access_log=False,
+        log_level="info",
+    )
+    server = uvicorn.Server(config)
+    await server.serve()

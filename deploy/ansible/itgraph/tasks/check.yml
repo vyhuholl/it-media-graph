@@ -33,5 +33,5 @@
   vars:
     __itgraph_what: "{{ item }}"
     __itgraph_stream: "{{ __itgraph_streams[item] }}"
-  loop: [foundation, secrets, proxy, postgres, bot, metrics, watch, cronjobs]
+  loop: [foundation, secrets, proxy, postgres, bot, metrics, mcp, watch, cronjobs]
   when: __itgraph_namespace_found.stdout | length > 0

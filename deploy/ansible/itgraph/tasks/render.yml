@@ -3,12 +3,18 @@
 # applies in turn. Nothing reaches a cluster here.
 
 - name: Sum what each long-running workload reads
-  # The configuration without the subtitles', the summaries' and the radar's
-  # settings, which none of them reads: a Job reads those each time it starts.
+  # The configuration without the subtitles', the summaries', the radar's, and
+  # MCP-only settings, so moving one restarts only what reads it.
   ansible.builtin.set_fact:
     __itgraph_config_long_running: >-
       {{ __itgraph_config | dict2items
-         | rejectattr('key', 'in', __itgraph_yt_subtitles_keys + __itgraph_yt_summaries_keys + __itgraph_yt_radar_keys)
+         | rejectattr('key', 'in',
+                      __itgraph_yt_subtitles_keys + __itgraph_yt_summaries_keys
+                      + __itgraph_yt_radar_keys + __itgraph_mcp_keys + __itgraph_mcp_url_keys)
+         | items2dict }}
+    __itgraph_config_mcp: >-
+      {{ __itgraph_config | dict2items
+         | selectattr('key', 'in', __itgraph_mcp_keys)
          | items2dict }}
   no_log: false
 
@@ -20,9 +26,15 @@
             ~ __itgraph_all_secrets['itgraph-database'] | to_json
             ~ __itgraph_all_secrets['itgraph-telegram'] | to_json) | hash('sha256') }}
       bot: >-
-        {{ (__itgraph_config_long_running | to_json ~ __itgraph_all_secrets['itgraph-bot'] | to_json) | hash('sha256') }}
+        {{ (__itgraph_config_long_running | to_json
+            ~ __itgraph_config.get('MCP_PUBLIC_URL', '')
+            ~ __itgraph_all_secrets['itgraph-bot'] | to_json) | hash('sha256') }}
       metrics: >-
         {{ (__itgraph_config_long_running | to_json ~ __itgraph_all_secrets['itgraph-metrics'] | to_json) | hash('sha256') }}
+      mcp: >-
+        {{ (__itgraph_config_long_running | to_json
+            ~ __itgraph_config_mcp | to_json
+            ~ __itgraph_all_secrets['itgraph-mcp'] | to_json) | hash('sha256') }}
       # Each proxy's: of its whole configuration, as templates/proxy.yaml.j2
       # gives it to the pod.
       proxy: "{{ __itgraph_proxies[0].config | to_json | hash('sha256') }}"
@@ -43,6 +55,7 @@
       postgres: "{{ lookup('ansible.builtin.template', 'postgres.yaml.j2') }}"
       bot: "{{ lookup('ansible.builtin.template', 'bot.yaml.j2') }}"
       metrics: "{{ lookup('ansible.builtin.template', 'metrics.yaml.j2') }}"
+      mcp: "{{ lookup('ansible.builtin.template', 'mcp.yaml.j2') }}"
       watch: "{{ lookup('ansible.builtin.template', 'watch.yaml.j2') }}"
       cronjobs: "{{ lookup('ansible.builtin.template', 'cronjobs.yaml.j2') }}"
   no_log: true

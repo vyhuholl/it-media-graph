@@ -120,10 +120,24 @@ SELECT channel_id,
 """
 
 
+# Token and subscriber lifecycle timestamps for the exporter's
+# `itgraph_mcp_active_tokens` gauge, without granting `itgraph_metrics`
+# access to `bot_subscribers` or `mcp_tokens.subscriber` / `token_hash`.
+MCP_ACTIVE_TOKEN_STATES_VIEW = """
+CREATE VIEW mcp_active_token_states AS
+SELECT t.revoked_at AS token_revoked_at,
+       s.revoked_at AS subscriber_revoked_at,
+       s.expires_at AS subscriber_expires_at
+  FROM mcp_tokens t
+  JOIN bot_subscribers s ON s.subscriber = t.subscriber
+"""
+
+
 def _create_view(_target: Any, connection: Connection, **_kw: Any) -> None:
     connection.execute(text(CHANNEL_FAMILIES_VIEW))
     connection.execute(text(TG_CHANNEL_FAMILIES_VIEW))
     connection.execute(text(YT_CHANNEL_FAMILIES_VIEW))
+    connection.execute(text(MCP_ACTIVE_TOKEN_STATES_VIEW))
 
 
 # A track's lines as one text. An index's expression cannot hold an

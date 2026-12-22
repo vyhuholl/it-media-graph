@@ -606,6 +606,80 @@ ok 'the scraper reads the series'
 probe monitoring e2e-not-scraper '{"app": "something-else"}' "$scrape" >/dev/null && fail 'another pod read the series'
 ok 'another pod in that namespace cannot'
 
+say 'itgraph-mcp answers /healthz and refuses unauthenticated /mcp calls'
+probe "$namespace" e2e-nothing-mcp '{"itgraph/none": "true"}' "$(connects itgraph-mcp 80)" >/dev/null &&
+	fail "a pod with no label reached the MCP server's port"
+ok 'a pod with no label does not reach the MCP server'
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-probe-asks-mcp
+  namespace: $namespace
+spec:
+  podSelector:
+    matchLabels: {e2e/probe-mcp: "true"}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: itgraph-mcp}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-probe-reaches-mcp
+  namespace: $namespace
+spec:
+  podSelector:
+    matchLabels: {app: itgraph-mcp}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {e2e/probe-mcp: "true"}
+      ports: [{protocol: TCP, port: 8080}]
+YAML
+mcp_probe_script="$(cat <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+base = "http://itgraph-mcp.itgraph.svc"
+payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
+
+def ask(method, path, headers=None, data=None):
+    req = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.read().decode().strip()
+    except urllib.error.HTTPError as err:
+        return err.code, ""
+
+checks = [
+    ("healthz", ask("GET", "/healthz"), (200, "ok")),
+    ("no-token", ask("POST", "/mcp", {"Content-Type": "application/json"}, payload), (401, "")),
+    ("bad-token", ask("POST", "/mcp", {"Content-Type": "application/json", "Authorization": "Bearer itg_fake-unknown"}, payload), (401, "")),
+]
+failed = False
+for name, got, want in checks:
+    print(f"{name} {got[0]} {got[1]}")
+    if got != want:
+        failed = True
+sys.exit(1 if failed else 0)
+PY
+)"
+mcp_out="$(probe "$namespace" e2e-mcp-listener '{"e2e/probe-mcp": "true"}' \
+	"$(jq -n --arg script "$mcp_probe_script" '["python3", "-c", $script]')")" || {
+	printf '%s\n' "$mcp_out" >&2
+	kubectl -n "$namespace" delete networkpolicy e2e-probe-asks-mcp e2e-probe-reaches-mcp --ignore-not-found >/dev/null
+	fail 'itgraph-mcp did not answer /healthz with 200 and /mcp with 401'
+}
+kubectl -n "$namespace" delete networkpolicy e2e-probe-asks-mcp e2e-probe-reaches-mcp --ignore-not-found >/dev/null
+ok 'itgraph-mcp answers /healthz and returns 401 without a valid Bearer token'
+
 # --- the door for operators ------------------------------------------------------
 
 say 'scripts/on-host.sh, through a stub ssh, on the real cluster'

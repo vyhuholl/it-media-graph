@@ -111,6 +111,11 @@ argument_specs:
         required: true
         no_log: true
         description: The exporter role's password; 20 or more letters and digits.
+      itgraph_mcp_postgres_password:
+        type: str
+        required: true
+        no_log: true
+        description: The MCP server role's password; 20 or more letters and digits.
       itgraph_reader_postgres_password:
         type: str
         required: true
@@ -268,6 +273,35 @@ argument_specs:
         description: >-
           Whether the webhook entry point drops the updates Telegram is holding for the bot; for a first
           registration, where they were never read.
+      itgraph_mcp_public_host:
+        type: str
+        description: >-
+          The host the MCP server's Streamable HTTP endpoint and health check are served on, over TLS;
+          a bare name, with no scheme and no path. Empty, the default: nothing is routed in. Given only
+          where itgraph_tg_collection is true, and with itgraph_cluster_issuer.
+      itgraph_mcp_public_path:
+        type: str
+        description: >-
+          The path the MCP server is served under; a leading slash and one segment. Its /mcp and
+          /healthz alone are routed. Must differ from itgraph_public_path when sharing itgraph_public_host.
+      itgraph_mcp_daily_vector_limit:
+        type: int
+        description: Daily vector-scan calls allowed per active subscriber (resets 00:00 Europe/Moscow).
+      itgraph_mcp_daily_transcript_limit:
+        type: int
+        description: Daily transcript slice calls allowed per active subscriber (resets 00:00 Europe/Moscow).
+      itgraph_mcp_daily_read_limit:
+        type: int
+        description: Daily read calls allowed per active subscriber (resets 00:00 Europe/Moscow).
+      itgraph_mcp_rate_per_minute:
+        type: int
+        description: Total MCP calls allowed per minute per active subscriber (in-memory burst cap).
+      itgraph_mcp_vector_rate_per_minute:
+        type: int
+        description: Vector-scan MCP calls allowed per minute per active subscriber (at most itgraph_mcp_rate_per_minute).
+      itgraph_mcp_max_concurrent_vector:
+        type: int
+        description: Maximum concurrent vector scans across all MCP subscribers.
       itgraph_rollout_timeout:
         type: int
         description: Seconds a workload has to come up.
