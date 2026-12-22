@@ -2244,12 +2244,6 @@ similar_replied() {
 }
 until_true 180 'the similar-search press was not answered' similar_replied
 
-role main -e '{"itgraph_bot_subscribers": [100000001, 100000002]}' >"$work/ea-role.log" 2>&1 || {
-	tail -40 "$work/ea-role.log" >&2
-	fail 'the role with the applicant listed failed'
-}
-kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR=0 YOUTUBE_RADAR_QUIET_TO_HOUR=0 >/dev/null
-kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back with the applicant listed'
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
 	id: "e2e-ea-open", chat_instance: "1", data: "ea:100000002",
 	from: {id: 100000093, is_bot: false, first_name: "Admin"},
