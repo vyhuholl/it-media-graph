@@ -14,7 +14,7 @@ Private chats SHALL show a persistent compact reply keyboard with `🔍 Поис
 
 - **GIVEN** a private chat with the default reply keyboard
 - **WHEN** the user presses `🔍 Поиск`
-- **THEN** the bot explains that it searches by meaning and by words — a tool's or a technology's name in a query is found by it too — with short cross-lingual examples, shows remaining queries for a non-subscriber, and offers `↩️ Отмена`
+- **THEN** the bot explains that it searches by meaning — a Russian query finds English videos too — with short cross-lingual examples, shows remaining queries for a non-subscriber, and offers `↩️ Отмена`
 
 #### Scenario: User cancels search
 
