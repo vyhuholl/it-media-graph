@@ -189,6 +189,20 @@ __itgraph_end_sessions: >-
 __itgraph_database_url: >-
   postgresql+asyncpg://{{ itgraph_db_user }}:{{ itgraph_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
 
+# The search's translation, where a key is given: the model the summaries use,
+# by the address and the name that pass is given, so that the bot asks the model
+# the summaries ask and a change of theirs in the vault is the bot's too. The
+# bot's pod holds none of that pass's Secret, and the code's fallback is its own
+# default address — which would carry a key made for another provider there. The
+# suite's stand-in stands in for the address where one is given. Nothing where no
+# key is: no translator is built, and a run without a key writes nothing of this.
+__itgraph_translation_config:
+  BOT_TRANSLATION_BASE_URL: >-
+    {{ itgraph_bot_translation_api_url
+       if itgraph_bot_translation_api_url | length > 0
+       else itgraph_yt_summaries_base_url }}
+  BOT_TRANSLATION_MODEL: "{{ itgraph_yt_summaries_model }}"
+
 # Not secret, and read by every application pod.
 __itgraph_config: >-
   {{ {
@@ -217,7 +231,8 @@ __itgraph_config: >-
        'YOUTUBE_RADAR_MAX_AGE_HOURS': itgraph_yt_radar_max_age_hours | string,
        'YOUTUBE_RADAR_REPLAY_DAYS': itgraph_yt_radar_replay_days | string,
        'YOUTUBE_RADAR_TIMEZONE': itgraph_timezone,
-     } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {}) }}
+     } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {})
+       | combine(__itgraph_translation_config if itgraph_bot_translation_api_key | length > 0 else {}) }}
 
 # The subtitles pass's settings, read by its Job at each run it starts. The
 # long-running workloads read none of them, and their checksums leave them out,
@@ -260,8 +275,8 @@ __itgraph_secrets:
     PROXY_PASSWORD: "{{ itgraph_tg_proxy_password }}"
   # DATABASE_URL, and no other: this pod's one URL is its own role's. The chat
   # id and the three topic ids are the chat's inseparable shape: the bot's pod
-  # always holds all four. The webhook's token is added below, where the bot
-  # has a route.
+  # always holds all four. The webhook's token and the search's translation key
+  # are added below: where the bot has a route, and where a key is given.
   itgraph-bot:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_bot:{{ itgraph_bot_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
@@ -326,6 +341,14 @@ __itgraph_route_goes: >-
 __itgraph_webhook_secret_key:
   itgraph-bot:
     TELEGRAM_WEBHOOK_SECRET: "{{ itgraph_webhook_secret }}"
+# The search's translation key, in the bot's Secret alone and only where one is
+# given: whoever holds it spends the model account's quota or money. Empty, the
+# default, is no translator and a search as it is without a translation; a test
+# environment may hold the bot's own, as it holds its token. Summed with the
+# rest of that Secret, so a new one restarts the bot and nothing else.
+__itgraph_translation_secret_key:
+  itgraph-bot:
+    BOT_TRANSLATION_API_KEY: "{{ itgraph_bot_translation_api_key }}"
 __itgraph_all_secrets: >-
   {{ __itgraph_secrets
      | combine(__itgraph_offsite_secret if __itgraph_has_offsite | bool else {})
@@ -333,6 +356,8 @@ __itgraph_all_secrets: >-
      | combine(__itgraph_yt_exit_secret if __itgraph_has_yt | bool else {})
      | combine(__itgraph_yt_summaries_secret if __itgraph_has_summaries | bool else {})
      | combine(__itgraph_webhook_secret_key if __itgraph_has_webhook | bool else {},
+               recursive=True)
+     | combine(__itgraph_translation_secret_key if itgraph_bot_translation_api_key | length > 0 else {},
                recursive=True) }}
 
 # Each proxy: its name, the password of its SOCKS input, its one outbound, and
@@ -401,7 +426,9 @@ __itgraph_backups_volume: {name: backups, persistentVolumeClaim: {claimName: itg
 # What a pod may reach, by label: database, telegram, youtube, internet. Nothing
 # else leaves a pod but DNS (templates/network-policies.yaml.j2). `telegram`
 # and `youtube` each name a proxy: the collector's and the subtitles', and no
-# pod carries both.
+# pod carries both. `internet` is the summaries pass's — its provider — and the
+# bot's: the Bot API, and the language model its search asks for a query's
+# translation, `api.z.ai` where no other address is given (bot/translation.py).
 __itgraph_may_reach_database: {"itgraph/database": "true"}
 __itgraph_may_reach_tg: {"itgraph/telegram": "true"}
 __itgraph_may_reach_yt: {"itgraph/youtube": "true"}

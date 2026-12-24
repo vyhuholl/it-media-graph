@@ -673,6 +673,21 @@ class Settings(BaseSettings):
     # in its life, never reset. Printed in the bot's copy from here.
     bot_search_trial_queries: int = Field(default=10, ge=1)
 
+    # The search's translation (`bot-search`): a reader's query is sent to
+    # the language model the summaries use, to be written in the other
+    # language, so that each language's channels rank by their own
+    # phrasing. One request a search, five seconds, and nothing stored
+    # (`bot/translation.py`). The three are the bot's own — each workload
+    # holds only its own — and the key is a `SecretStr` on the bot token's
+    # footing: whoever holds it spends the account's quota or money.
+    # Without a key no translator is built and nothing is sent.
+    bot_translation_api_key: SecretStr | None = None
+    # Where the model is asked, and which model answers. Either unset is
+    # the summarizer's own; the end-to-end suite points the address at a
+    # stand-in in the cluster.
+    bot_translation_base_url: HttpUrl | None = None
+    bot_translation_model: str | None = Field(default=None, min_length=1)
+
     # The one alert chat is a forum with a topic per audience —
     # Telegram's beside YouTube's English and Russian ones — and the chat
     # and all three topics are set together or not at all. Unset means no
@@ -1256,6 +1271,9 @@ class Settings(BaseSettings):
         "youtube_api_key",
         "youtube_summaries_api_key",
         "bot_search_hash_key",
+        "bot_translation_api_key",
+        "bot_translation_base_url",
+        "bot_translation_model",
         "postgres_container",
         "alert_chat_id",
         "telegram_alert_topic",

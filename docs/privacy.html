@@ -38,7 +38,7 @@
 
     <main data-lang="en">
       <h1>Privacy Policy</h1>
-      <p class="updated">Last updated: 21 December 2026</p>
+      <p class="updated">Last updated: 22 December 2026</p>
 
       <p>itgraph is a private analytics tool built and run by an individual developer (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). This page explains what itgraph collects, how long it keeps it, and who can see it.</p>
 
@@ -84,6 +84,7 @@
       <h2>Members of the alert chats and bot users</h2>
       <p>Any Telegram user may open the bot in a private chat for onboarding, up to 10 free semantic-search trial queries, and an early-access request. Alert commands and operator buttons stay restricted to configured chats.</p>
       <p>For trial searches, the database stores only a keyed hash of your chat ID (made with a secret held by the bot alone), the count of spent queries, and timestamps — never your query text. Search queries live in memory briefly so filter and page buttons work, and vanish on restart.</p>
+      <p>To find results in the other language too, a search query may be sent over HTTPS to the language model for a translation. Neither the query nor its translation is stored.</p>
       <p>To allow the developer to manage subscriptions and resolve <code>@username</code> in Telegram (where the Bot API does not look up private users), the database also stores your chat ID, lowercased <code>@username</code> (if set), and last-interaction timestamp in a separate table with no message bodies, no query text, and no link to trial search counts.</p>
       <p>If you press <code>🙋 Хочу ранний доступ</code>, the bot forwards your chat ID, a mention of your profile, and your <code>@username</code> (if set) once to the developer's private chat so access can be granted manually; a one-time marker under the keyed hash prevents duplicate requests.</p>
       <p>Topic-radar alerts go out as direct messages to active subscribers added by the developer. The database stores each subscriber's chat ID, optional <code>@username</code>, optional expiry date, start/block/revocation timestamps, and notification markers so access and automatic expiration work without redeploying. Alerts start when you send <code>/start</code> to the bot and stop if you block it, if the developer removes your subscription, or when your term expires.</p>
@@ -107,7 +108,7 @@
 
     <main data-lang="ru">
       <h1>Политика конфиденциальности</h1>
-      <p class="updated">Обновлено: 21 декабря 2026</p>
+      <p class="updated">Обновлено: 22 декабря 2026</p>
 
       <p>itgraph — закрытый аналитический инструмент, который разрабатывает и поддерживает один человек (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). На этой странице описано, какие данные itgraph собирает, сколько их хранит и кто к ним имеет доступ.</p>
 
@@ -153,6 +154,7 @@
       <h2>Участники чатов с уведомлениями и пользователи бота</h2>
       <p>Любой пользователь Telegram может написать боту в личные сообщения: получить описание продукта, выполнить до 10 бесплатных пробных запросов поиска по смыслу и отправить заявку на ранний доступ. Служебные команды и кнопки оператора по-прежнему доступны только в настроенных чатах.</p>
       <p>Для пробных запросов в базе хранится только ключ-хеш вашего ID чата (созданный с секретом, известным только боту), счётчик потраченных запросов и отметки времени — без текста запроса. Текст запроса держится только в памяти бота, чтобы работали фильтры и листание страниц, и пропадает после перезапуска.</p>
+      <p>Чтобы найти и на втором языке, поисковый запрос может отправляться по HTTPS в языковую модель для перевода. Текст запроса и его перевод нигде не сохраняются.</p>
       <p>Чтобы разработчик мог управлять подписками и находить пользователей по <code>@username</code> (Telegram Bot API не умеет искать личные чаты по юзернейму), в отдельной таблице также хранятся ваш ID чата, <code>@username</code> (в нижнем регистре, если задан) и время последнего обращения — без текстов сообщений, без текстов запросов и без связи со счётчиками пробных запросов.</p>
       <p>Если вы нажмёте <code>🙋 Хочу ранний доступ</code>, бот один раз отправит в личный чат разработчика ваш ID чата, упоминание профиля и <code>@username</code> (если он задан), чтобы доступ можно было выдать вручную; отметка под ключ-хешем не даёт слать повторные заявки.</p>
       <p>Уведомления радара тем приходят в личные сообщения активным подписчикам, которых разработчик добавляет через админку бота. В базе хранятся ID чата, необязательный <code>@username</code>, необязательный срок окончания, отметки запуска/блокировки/отзыва и уведомлений. Рассылка начинается после отправки боту команды <code>/start</code> и останавливается, если вы заблокируете бота, разработчик отключит подписку или истечёт её срок.</p>

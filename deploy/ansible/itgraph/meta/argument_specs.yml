@@ -234,6 +234,17 @@ argument_specs:
       itgraph_tg_api:
         type: str
         description: The Bot API's address; empty for Telegram's own. The end-to-end suite gives a stub.
+      itgraph_bot_translation_api_key:
+        type: str
+        no_log: true
+        description: >-
+          The key of the language model the bot asks for a search query's translation, held by the bot
+          alone; empty, the default, is no translator.
+      itgraph_bot_translation_api_url:
+        type: str
+        description: >-
+          Where that model is asked; empty is the summarizer's own address, as the run gives it to that
+          pass, beside the summarizer's model. The end-to-end suite gives a stub's.
       itgraph_public_host:
         type: str
         description: >-

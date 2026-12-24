@@ -433,6 +433,7 @@ SECRET_KEYS = {
     "TELEGRAM_WEBHOOK_SECRET",
     "BOT_ADMIN_ID",
     "BOT_SEARCH_HASH_KEY",
+    "BOT_TRANSLATION_API_KEY",
     "PROXY_PASSWORD",
     "B2_APPLICATION_KEY",
     "YOUTUBE_API_KEY",
@@ -539,6 +540,82 @@ def test_the_environment_points_where_it_must(
     assert telegram["PROXY_PORT"] == "1080"
     assert telegram["PROXY_USERNAME"] == "itgraph"
     assert telegram["PROXY_TYPE"] == "socks5"
+
+
+# The search's translation, as a suite's stand-in is asked of it.
+TRANSLATION = {
+    "itgraph_bot_translation_api_key": "fakeTranslationKeySetA",
+    "itgraph_bot_translation_api_url": "http://model.example-invalid:8081/v1",
+}
+# The summaries' provider, as a vault names it for that pass.
+SUMMARIZER = {
+    "itgraph_yt_summaries_base_url": "https://model.example-invalid/v4",
+    "itgraph_yt_summaries_model": "test-model-of-the-summaries",
+}
+
+
+def test_the_bot_asks_the_model_the_summaries_ask_where_a_key_is_given(
+    rendered: dict[str, dict[str, Objects]],
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """With no key given — set A as it is — the bot's Secret holds no such
+    setting and the ConfigMap neither the address nor the model: no translator
+    is built. Given, the key is the bot's alone, and the model is the one the
+    summaries ask — the address and the name the vault gives that pass, which
+    the bot's pod holds none of otherwise — save that a stand-in's address
+    stands in for the address alone."""
+    plain = everything(rendered["a"])
+    assert (
+        "BOT_TRANSLATION_API_KEY"
+        not in named(plain, "Secret", "itgraph-bot")["stringData"]
+    )
+    config = named(plain, "ConfigMap", "itgraph-config")["data"]
+    assert "BOT_TRANSLATION_BASE_URL" not in config
+    assert "BOT_TRANSLATION_MODEL" not in config
+
+    def config_under(
+        extra: dict[str, str], tmp: pytest.TempPathFactory
+    ) -> Objects:
+        return named(
+            everything(
+                render_set(
+                    "a",
+                    tmp.mktemp("translated"),
+                    extra={**extra, **SUMMARIZER},
+                )
+            ),
+            "ConfigMap",
+            "itgraph-config",
+        )["data"]
+
+    config = config_under(
+        {"itgraph_bot_translation_api_key": "fakeTranslationKeySetA"},
+        tmp_path_factory,
+    )
+    assert (
+        config["BOT_TRANSLATION_BASE_URL"]
+        == "https://model.example-invalid/v4"
+    )
+    assert config["BOT_TRANSLATION_MODEL"] == "test-model-of-the-summaries"
+
+    config = config_under(TRANSLATION, tmp_path_factory)
+    assert (
+        config["BOT_TRANSLATION_BASE_URL"]
+        == "http://model.example-invalid:8081/v1"
+    )
+    assert config["BOT_TRANSLATION_MODEL"] == "test-model-of-the-summaries"
+
+    given = everything(
+        render_set(
+            "a", tmp_path_factory.mktemp("translated"), extra=TRANSLATION
+        )
+    )
+    bot = named(given, "Secret", "itgraph-bot")["stringData"]
+    assert bot["BOT_TRANSLATION_API_KEY"] == "fakeTranslationKeySetA"
+    for name, _labels, spec in pods(given):
+        for container in containers(spec):
+            holds = "BOT_TRANSLATION_API_KEY" in keys_read(given, container)
+            assert holds == (name == "itgraph-bot"), name
 
 
 def test_a_key_absent_means_no_youtube_job_and_no_key(

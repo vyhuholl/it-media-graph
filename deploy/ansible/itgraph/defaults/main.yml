@@ -10,6 +10,15 @@ itgraph_restore_allowed: false
 # The Bot API's address; empty is Telegram's own.
 itgraph_tg_api: ""
 
+# The search's translation, read by the bot alone: the key of the language
+# model the summaries use, and where it is asked. Empty key, the default, is
+# no translator, and a search as it is without a translation; where a key is
+# given, the bot is also given the summarizer's address and model, as this run
+# gives them to that pass. The end-to-end suite gives a stub's address in their
+# place.
+itgraph_bot_translation_api_key: ""
+itgraph_bot_translation_api_url: ""
+
 # The bot's public route: where Telegram posts its updates, and where its health
 # check is asked from outside. With no host there is no route, and the bot takes
 # updates by polling. A route is given only where Telegram is collected, and only

@@ -44,10 +44,16 @@ PUBLIC_ROUTE = {
     "itgraph_public_host": HOST,
     "itgraph_webhook_secret": WEBHOOK_SECRET,
 }
+# The search's translation, as a suite's stand-in is asked of it.
+TRANSLATION = {
+    "itgraph_bot_translation_api_key": "fakeTranslationKeySetA",
+    "itgraph_bot_translation_api_url": "http://model.example-invalid:8081/v1",
+}
 SECRETS = (
     "itgraph_tg_api_hash",
     "itgraph_bot_token",
     "itgraph_webhook_secret",
+    "itgraph_bot_translation_api_key",
     "itgraph_postgres_password",
     "itgraph_bot_postgres_password",
     "itgraph_metrics_postgres_password",
@@ -2379,14 +2385,20 @@ def assert_no_secret_anywhere(run: Run, name: str = "a") -> None:
             assert secret not in " ".join(call["args"]), secret
 
 
+@pytest.mark.parametrize(
+    "translation", [{}, TRANSLATION], ids=["no key", "a key"]
+)
 def test_a_run_with_nothing_to_change_stops_and_restarts_nothing(
-    tmp_path: Path,
+    tmp_path: Path, translation: dict[str, str]
 ) -> None:
+    """A run with nothing to change writes nothing — with the search's
+    translation key given as without: the Secret it goes into is the
+    cluster's already, and the key is in no line of the run."""
     run = run_role(
         tmp_path,
         "main",
         rules=whole_run_rules(version=HEAD, marks=marks_set()),
-        extra={"__itgraph_now_hour": 12},
+        extra={"__itgraph_now_hour": 12, **translation},
     )
 
     assert not run.failed, run.output
@@ -2416,6 +2428,9 @@ def test_a_run_with_nothing_to_change_stops_and_restarts_nothing(
     # Nothing was left for it, and it says so: the line is said only of some.
     assert "puts back when it ends" not in run.output
     assert report_of(run).endswith("put back: 0")
+    assert_no_secret_anywhere(run)
+    for value in translation.values():
+        assert value not in run.output
 
 
 def test_what_a_killed_run_left_is_cleared_under_the_lock(

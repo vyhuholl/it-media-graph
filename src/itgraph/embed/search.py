@@ -126,8 +126,10 @@ class Hit:
     bot quotes it, longer than ``body_head``; ``published_at`` is the
     moment it was published, for a reader in another zone. ``fused`` is
     the place the bot's search fused a row to, by meaning and by words
-    together (``embed.rank``), where words were found; none where the
-    list is by meaning alone, and always for the console's.
+    together (``embed.rank``), where words were found — and, under
+    ``Все языки`` of a search whose query was translated, the place the
+    two languages' rankings fused it to; none where the list is by
+    meaning alone, and always for the console's.
     """
 
     platform: str
@@ -300,6 +302,15 @@ class _Scored:
 
 
 @dataclass(frozen=True)
+class _Rows:
+    """One kind's rows as read and made unit, in the order they were
+    read: by key."""
+
+    vectors: NDArray[np.float32]
+    keys: list[tuple[int | str, ...]]
+
+
+@dataclass(frozen=True)
 class Candidate:
     """A row that ranks: its score, its platform and its key.
 
@@ -392,23 +403,21 @@ async def blocks(
         after = tuple(rows[-1][column] for column in range(len(after)))
 
 
-async def _scored(
-    session: AsyncSession,
-    kind: _Kind,
-    query: NDArray[np.float32],
-    model_key: str,
-) -> _Scored:
-    """Every row of a kind made by ``model_key``, scored against the
-    query, read in blocks by primary key.
+async def _unit_rows(
+    session: AsyncSession, kind: _Kind, model_key: str
+) -> _Rows:
+    """Every row of a kind made by ``model_key``, made unit and read in
+    blocks by primary key, each beside its key.
 
     A count sizes the matrix; each block's rows fill their place and
-    are dropped. Rows are unit again before they score: the stored
-    vector was unit before float16 rounded it.
+    are dropped. Rows are unit again: the stored vector was unit before
+    float16 rounded it. Read for a caller that scores them against more
+    than one vector — the bot's two languages' phrasings (``embed.rank``).
     """
     total = (
         await session.execute(text(kind.count), {"model_key": model_key})
     ).scalar_one()
-    empty = _Scored(np.empty(0, dtype=np.float32), [])
+    empty = _Rows(np.empty((0, 0), dtype=np.float32), [])
     if not total:
         return empty
     vectors: NDArray[np.float32] | None = None
@@ -432,7 +441,21 @@ async def _scored(
         return empty
     vectors = vectors[: len(keys)]
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
-    return _Scored(vectors @ query, keys)
+    return _Rows(vectors, keys)
+
+
+async def _scored(
+    session: AsyncSession,
+    kind: _Kind,
+    query: NDArray[np.float32],
+    model_key: str,
+) -> _Scored:
+    """Every row of a kind made by ``model_key``, scored against the
+    query, read in blocks by primary key."""
+    rows = await _unit_rows(session, kind, model_key)
+    if not rows.keys:
+        return _Scored(np.empty(0, dtype=np.float32), [])
+    return _Scored(rows.vectors @ query, rows.keys)
 
 
 async def _published_keys(

@@ -381,6 +381,8 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_bot_admin` | Single bot admin's private chat id (`BOT_ADMIN_ID`; receives manual-review cards, early-access applications, `/status`, and `🛠️ Админка`) | vault |
 | `itgraph_bot_subscribers` | Legacy one-time startup bootstrap seed (`[]` = none; does not overwrite or re-activate rows once `chat_id` is stored) | inventory |
 | `itgraph_bot_search_hash_key` | Secret keying the blake2b hash of a stranger's chat id for trial counts (20–64 letters and digits; generate 32 random chars) | vault |
+| `itgraph_bot_translation_api_key` | Key of the language model the bot asks for a search query's translation (**empty** = no translator; a search is as it is without a translation) | vault, `no_log` |
+| `itgraph_bot_translation_api_url` | Where that model is asked (**empty** = the summarizer's address, as this run gives it to that pass; the end-to-end suite gives a stub's) | inventory |
 | `itgraph_yt_radar_window_days` | Days of Russian Telegram compared (`14`) | inventory |
 | `itgraph_yt_radar_max_families` | Families that may hold a close post and still pass (`1`) | inventory |
 | `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.87`) | inventory |
@@ -388,10 +390,12 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_yt_radar_max_age_hours` | Hours a queued candidate waits for its summary (`48`) | inventory |
 | `itgraph_yt_radar_replay_days` | Days a replay judges (`30`) | inventory |
 
+**The search's translation.** Where `itgraph_bot_translation_api_key` is set, the bot's public search sends a reader's query — once a search, with a fixed instruction and nothing of the reader — over HTTPS to the language model the summaries use, to have it written in the other language, so that each language's channels rank by their own phrasing and `Все языки` holds both ([CLI docs](../src/itgraph/README.md#bot)). Where the key is set, the role also writes the summarizer's address and model (`itgraph_yt_summaries_base_url`, `itgraph_yt_summaries_model`) into the ConfigMap as `BOT_TRANSLATION_BASE_URL` and `BOT_TRANSLATION_MODEL`, so the bot asks the model the summaries ask — its pod holds none of that pass's Secret — and a change of either is a restart the next run brings; without a key neither is written. Nothing is stored: the translation lives in the bot's memory for an hour. Without a translation in five seconds the search is answered as without one. The bot reaches the model by the `internet` label it already carries for the Bot API, from the host's own address; the role refuses nothing where the key is empty, and a test environment may hold the bot's own key, as it holds its token. `/status` in the admin's DM counts the searches `translated`, `translation_refused` and `translation_skipped`.
+
 **Rollout:**
 1. Set `itgraph_bot_admin` and `itgraph_bot_search_hash_key` in the test environment's vault, then in production's vault (its own key).
 2. Deploy (test → prod). On startup, `BOT_SUBSCRIBER_IDS` bootstraps any existing subscribers into `bot_subscribers` with unlimited terms (`expires_at = NULL`).
-3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
+3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/archive/2026-12-21-add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
 4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn radar alerts on).
 
 

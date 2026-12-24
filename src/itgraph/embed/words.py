@@ -31,7 +31,7 @@ subtitles are the meaning's, as of any other video.
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import TextClause, text
 from sqlalchemy.engine import Row
@@ -45,7 +45,7 @@ from itgraph.db.models import (
 )
 from itgraph.embed.search import _SUMMARIES, _VIDEOS, TELEGRAM, YOUTUBE
 
-__all__ = ["COMMON", "WORDS", "Held", "held", "lexemes"]
+__all__ = ["COMMON", "WORDS", "Counts", "Held", "counted", "held", "lexemes"]
 
 # The query's first so many lexemes are searched for: a query is a phrase,
 # and its eighth word is already an afterthought.
@@ -162,6 +162,25 @@ class Held:
         return sum(self.weights[platform][word] for word in words)
 
 
+class Counts(NamedTuple):
+    """How many rows of each YouTube kind a search may list: what a
+    word's commonness is measured against."""
+
+    titles: int
+    summaries: int
+    tracks: int
+
+
+async def counted(session: AsyncSession, model_key: str) -> Counts:
+    """The three counts, read once for every phrasing of a search: the
+    posts are counted by the ranker, which reads them for their
+    moments."""
+    titles, summaries, tracks = (
+        await session.execute(_COUNTS, {"model_key": model_key})
+    ).one()
+    return Counts(titles, summaries, tracks)
+
+
 async def lexemes(session: AsyncSession, query: str) -> list[str]:
     """The query's lexemes, as PostgreSQL's text search makes them: each
     once, the first ``WORDS`` in the query's order.
@@ -182,6 +201,7 @@ async def held(
     channels: Sequence[int],
     posts: int,
     model_key: str,
+    counts: Counts | None = None,
 ) -> Held:
     """Probe the four kinds for each of ``words``, among the posts of
     ``channels`` — ``posts`` rows with a vector — and the texts whose
@@ -192,14 +212,16 @@ async def held(
     more says the word is common in the kind, and the kind's rows are
     dropped from what it holds. A word common in every kind is in no
     ranking by words. A video's word is weighed where it is rarest of its
-    three kinds.
+    three kinds. ``counts`` are the three YouTube kinds' rows, where a
+    search has already read them for another phrasing; unread, they are
+    read here.
     """
     empty = Held({}, {}, {POSTS: {}, VIDEOS: {}})
     if not words:
         return empty
     titles, summaries, tracks = (
-        await session.execute(_COUNTS, {"model_key": model_key})
-    ).one()
+        counts if counts is not None else await counted(session, model_key)
+    )
     rows_of = {
         POSTS: posts,
         TITLES: titles,
