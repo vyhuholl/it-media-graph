@@ -14,7 +14,7 @@ Local conventions. Project-wide rules live in the root `AGENTS.md`.
 | `scoring/` | Platform-agnostic virality baselines, growth curves, negative-binomial comment scoring, spike folding |
 | `affiliation/` | Intra-platform and cross-platform channel family detection (`tg/affiliation/`, `yt/affiliation/`, `affiliation/`) |
 | `bot/` | aiogram delivery daemon, digests, daily summaries, interactive rising/family review cards, public search and the query's translation (`translation.py`) |
-| `embed/` | Local `multilingual-e5-small` text/subtitle chunk embedding and cosine search; the bot's ranking a lane a language (`rank.py`) |
+| `embed/` | Local `snowflake-arctic-embed-m-v2.0` (int8 ONNX) text/subtitle chunk embedding and cosine search; the bot's ranking a lane a language (`rank.py`) |
 | `metrics/` | Read-only Prometheus HTTP exporter (`itgraph metrics`) |
 
 ## Conventions

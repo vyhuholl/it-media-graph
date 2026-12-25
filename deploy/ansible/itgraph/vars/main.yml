@@ -526,21 +526,23 @@ __itgraph_job_resources:
   limits: {memory: 1Gi}
 # The heavy profile carries the console, the baselines' fit and the
 # migrations. The console's ceiling is set by `itgraph search`: the
-# model (675 MiB) plus every vector as one float32 matrix, read in
-# blocks, a result's own fields read after the ranking. At the end of
-# the subtitles backfill that is 1,050k rows — posts, videos and
-# subtitle chunks — or 1.6 GB of matrix, about 2.5 GB together, and the
-# corpus grows by some 5 MB a day.
+# model, plus a kind's every vector as one float32 matrix — the largest
+# is the subtitle chunks' — made unit in place and read in blocks, a
+# result's own fields read after the ranking. At the end of the subtitles
+# backfill that is 780k chunks, or 2.2 GB of matrix at the model's 768
+# dimensions, about 3 GB together with the model, and the corpus grows
+# by some 10 MB a day.
 __itgraph_heavy_job_resources:
   requests: {cpu: 100m, memory: 256Mi}
   limits: {memory: 4Gi}
 # The embedding pass: CPU-bound on four ONNX threads, with the model
-# and a batch of texts in memory — measured on the collection host,
-# the loaded model takes 675 MiB and every text in the batch ~22 MiB
-# more, so the 64-text batch peaks just over 2 GiB and the limit
-# carries it with headroom. A CPU limit, unlike every other job's,
-# because this one would otherwise take the node's every core for its
-# run; 4 matches the wrapper's thread count.
+# and a run of texts in memory — measured on the collection host, a run
+# of eight long texts peaks at 1.9 GiB, sixteen at 3.1 and sixty-four
+# over ten, and the speed does not depend on the run (2.9, 2.8 and 2.7
+# texts a second), so the wrapper runs eight and the limit carries it
+# with 2 GiB to spare. A CPU limit, unlike every other job's, because
+# this one would otherwise take the node's every core for its run; 4
+# matches the wrapper's thread count.
 __itgraph_embed_resources:
   requests: {cpu: 1, memory: 2Gi}
   limits: {cpu: 4, memory: 4Gi}
@@ -707,11 +709,11 @@ __itgraph_cronjobs_always:
     # Twenty-three hours, as the baselines': a host down overnight
     # starts the missed run when it is back, the same day.
     starting_deadline: 82800
-    # Twelve hours: the nightly increment is minutes, but the corpus's
-    # first backfill — and a model change re-embeds everything the same
-    # way — measured nine hours on four threads, and a burst day of
-    # walks must fit inside one run too.
-    active_deadline: 43200
+    # An input, twelve hours by default: the nightly increment is
+    # minutes to a few hours, and the corpus's first backfill — and a
+    # model change, which re-embeds everything in this job's own run,
+    # for days — is what raises it.
+    active_deadline: "{{ itgraph_embed_active_deadline | int }}"
     labels: "{{ __itgraph_may_reach_database }}"
     containers:
       - name: itgraph

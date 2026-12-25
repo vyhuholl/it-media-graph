@@ -1,21 +1,25 @@
 """The words of a query, and which stored texts hold them.
 
-The bot's search ranks by meaning, and a small model's meaning loses a
-specific word: asked about AI agents for one configuration tool, the
-best of the texts naming the tool ranked far below the first page. So,
-before the vectors are read, the query is made into lexemes by
-PostgreSQL's own text search — its ``russian`` configuration, which
-stems both scripts, drops the function words of both, and reads
-``AI-агенты`` as ``ai-агент``, ``ai`` and ``агент`` — and each lexeme is
-looked for where the texts already are: a post's message, a video's
-title with its description, its summary with the Russian text beside
-it, and its subtitle track as one text.
+The bot's search ranks by meaning and by words together. The words came
+for a model whose meaning lost a specific word — asked about AI agents
+for one configuration tool, the best of the texts naming the tool ranked
+far below the first page — and they stay for the rare terms, where a
+meaning can still miss a word that almost no text holds. So, before the
+vectors are read, the query is made into lexemes by PostgreSQL's own
+text search — its ``russian`` configuration, which stems both scripts,
+drops the function words of both, and reads ``AI-агенты`` as
+``ai-агент``, ``ai`` and ``агент`` — and each lexeme is looked for where
+the texts already are: a post's message, a video's title with its
+description, its summary with the Russian text beside it, and its
+subtitle track as one text.
 
-A word held by more than one row in fifty of its kind is not searched
-for: it says almost nothing about a text. Each probe stops after that
-many rows and one more, so a common word costs a few rows and never the
-count of every row that holds it. A word that remains weighs the more
-the fewer rows hold it, and a row ranks by the words it holds.
+A word held by more than one row in five hundred of its kind is not
+searched for: it says almost nothing about a text, and on broad words
+the ranking by words cost the better model's meaning more than it found.
+Each probe stops after that many rows and one more, so a common word
+costs a few rows and never the count of every row that holds it. A word
+that remains weighs the more the fewer rows hold it, and a row ranks by
+the words it holds.
 
 Nothing is stored here. The words are read from an index over the text
 itself, which every write rebuilds with its row: a lexicon stored beside
@@ -52,8 +56,11 @@ __all__ = ["COMMON", "WORDS", "Counts", "Held", "counted", "held", "lexemes"]
 WORDS = 8
 # A word held by more than one row in ``COMMON`` of its kind is not
 # searched for in that kind. The corpus grows and what is common grows
-# with it, where a number would not.
-COMMON = 50
+# with it, where a number would not. One in five hundred was measured on
+# the operator's marks beside the model the search runs: the loosest
+# bound that takes most of what the broad words cost the meaning, and
+# still holds the rare terms.
+COMMON = 500
 
 POSTS = TELEGRAM
 VIDEOS = YOUTUBE
@@ -208,7 +215,7 @@ async def held(
     vectors were made by ``model_key``.
 
     A word is probed a kind at a time, stopping after the kind's bound —
-    its rows in fifty, and one: a probe that returns that many and one
+    its rows in five hundred, and one: a probe that returns that many and one
     more says the word is common in the kind, and the kind's rows are
     dropped from what it holds. A word common in every kind is in no
     ranking by words. A video's word is weighed where it is rarest of its

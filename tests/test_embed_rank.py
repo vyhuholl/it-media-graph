@@ -7,12 +7,14 @@ chunk hit title and timestamp, and `rank_against` excluding the alert video.
 
 And that a search finds words as well as meaning, at `rank` — the seam
 where the ranker runs against the database and a faked model. A word held
-by more than one row in fifty of its kind is not searched for, so what a
-seed needs depends on how many rows the kind has: under fifty, a word held
-by two is common; at a hundred and twenty, the line is three; and whether
-a row ranks by the count of its words or by their weight alone can differ
-only where the line is some dozens — which is why one test sows 2,600
-posts. Every word that must be found is made up, and every id is small.
+by more than one row in five hundred of its kind is not searched for, so
+what a seed needs depends on how many rows the kind has: under five
+hundred, a word held by two is common; at a thousand, the line is three.
+Whether a row ranks by the count of its words or by their weight alone
+can disagree only where the line is some dozens — a quarter of a million
+posts at five hundred — so that one test runs at the bound it was
+written for. Every word that must be found is made up, and every id is
+small.
 
 And a lane a language, at `rank` given a translation: a model answering
 a query by its text makes the query and its translation two vectors, and
@@ -22,6 +24,7 @@ a seed lies near the one and far from the other.
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from embedfakes import FakeEmbeddingModel, vector
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -594,8 +597,8 @@ def _falling(count: int) -> list[bytes]:
 async def test_a_specific_word_is_not_drowned(database: Database) -> None:
     """A common topic and one specific word. Thirty posts of the topic
     rank first by meaning; the three naming the tool rank thirty-first;
-    and the tool is named by three posts, which a hundred and twenty
-    still let be searched."""
+    and the tool is named by three posts, which a thousand still let be
+    searched."""
     async with database.session() as session:
         await _channel(session, 20)
         await _sown(
@@ -609,7 +612,11 @@ async def test_a_specific_word_is_not_drowned(database: Database) -> None:
                 *[(n, "Ansible в production", FAR) for n in range(900, 903)],
                 *[
                     (n, f"просто заметка номер {n}", ASIDE)
-                    for n in range(31, 118)
+                    for n in range(31, 900)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(1000, 1100)
                 ],
             ],
         )
@@ -707,12 +714,65 @@ async def test_a_query_of_common_words_alone_ranks_by_meaning(
     assert all(hit.fused is None for hit in lists.posts[ALL])
 
 
-async def test_more_words_first(database: Database) -> None:
+async def test_a_word_held_by_more_than_one_row_in_five_hundred_is_not_searched(
+    database: Database,
+) -> None:
+    """A thousand posts, so the line is three. One word is held by four
+    of them and is not searched: its posts, as near by meaning as the
+    other word's, stay where they ranked. The other is held by three and
+    is searched: its posts reach the page by it."""
+    just_under = vector(0.9, 0.44)
+    async with database.session() as session:
+        await _channel(session, 19)
+        await _sown(
+            session,
+            19,
+            [
+                *[
+                    (n, f"просто заметка номер {n}", NEAR)
+                    for n in range(1, 60)
+                ],
+                *[
+                    (n, "кварторий в деле", just_under)
+                    for n in range(901, 905)
+                ],
+                *[(n, "светоток в деле", just_under) for n in range(906, 909)],
+                *[
+                    (n, f"другая заметка номер {n}", MIDDLE)
+                    for n in range(1000, 1934)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "кварторий светоток",
+        top=5,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(19, 906),
+        _post(19, 907),
+        _post(19, 908),
+        _post(19, 1),
+        _post(19, 2),
+    ]
+
+
+async def test_more_words_first(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """One post holds two words that fifty-two other posts hold each, and
     another holds a word no other post holds — the rarer, heavier by
     itself than the two together. It is the count that is looked at
     first: the post holding both ranks above the other. Only where the
-    line is some dozens can the two disagree, so 2,600 posts are sown."""
+    line is some dozens can the two disagree, so the test runs at the
+    bound it was written for, one in fifty, with 2,600 posts sown; at
+    one in five hundred the same disagreement would take a quarter of a
+    million."""
+    monkeypatch.setattr("itgraph.embed.words.COMMON", 50)
     async with database.session() as session:
         await _channel(session, 23)
         await _sown(
@@ -754,7 +814,8 @@ async def test_a_filter_narrows_the_words_as_the_meaning(
 ) -> None:
     """Three posts name the tool: one two months ago, one in an English
     channel, one recent and Russian. Each list holds the ones its period
-    and language hold, as it does for the meaning."""
+    and language hold, as it does for the meaning. A thousand posts and
+    more are kept, so the word held by three is searched."""
     async with database.session() as session:
         await _channel(session, 24, lang=TgChannelLang.RU)
         await _sown(
@@ -768,7 +829,11 @@ async def test_a_filter_narrows_the_words_as_the_meaning(
                 (900, "Ansible в production", FAR),
                 *[
                     (n, f"просто заметка номер {n}", ASIDE)
-                    for n in range(31, 59)
+                    for n in range(31, 900)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(1000, 1100)
                 ],
             ],
         )
@@ -938,8 +1003,9 @@ async def test_the_strangers_exclusions_hold_for_words(
 ) -> None:
     """The word is in a vacancy feed's post, in a channel without a
     username, and in a post under ten characters: none is a result. The
-    kept channel holds fifty posts, so a word held by two of them is
-    still searched — were the excluded ones read too, it would not be."""
+    kept channel holds five hundred posts, so a word held by two of them
+    is still searched — were the excluded ones read too, it would not
+    be."""
     async with database.session() as session:
         await _channel(session, 26)
         await _channel(session, 27, kind=ChannelKind.VACANCIES)
@@ -953,6 +1019,10 @@ async def test_the_strangers_exclusions_hold_for_words(
                 *[
                     (n, f"просто заметка номер {n}", NEAR)
                     for n in range(1, 49)
+                ],
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(1000, 1450)
                 ],
             ],
         )
@@ -1161,7 +1231,8 @@ async def test_a_row_in_one_ranking_alone_keeps_that_one_term(
     """Three posts hold the word: two among the meaning's first, one far
     below. The two keep both terms; the far one keeps its term by words
     alone, which places it above the meaning's fourth — keeping its own
-    term alone — and below the meaning's first."""
+    term alone — and below the meaning's first. Twelve hundred posts are
+    sown, so the word held by three is searched."""
     async with database.session() as session:
         await _channel(session, 30)
         await _sown(
@@ -1181,7 +1252,7 @@ async def test_a_row_in_one_ranking_alone_keeps_that_one_term(
                 (999, "кварторий дома", LOW),
                 *[
                     (n, f"другая заметка номер {n}", ASIDE)
-                    for n in range(800, 807)
+                    for n in range(1000, 2100)
                 ],
             ],
         )
@@ -1261,7 +1332,8 @@ async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
     """``AI-агенты`` is one lexeme and two: a post saying «AI-агенты»
     holds all three and ranks above a post holding two rarer words of
     its own, which ranks above the posts saying «агенты» and «AI» alone
-    — found each through a part."""
+    — found each through a part. Five hundred posts are sown, so the
+    parts, held by two each, are searched."""
     async with database.session() as session:
         await _channel(session, 32)
         await _sown(
@@ -1275,6 +1347,10 @@ async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
                 *[
                     (n, f"просто заметка номер {n}", NEAR)
                     for n in range(10, 106)
+                ],
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(1000, 1400)
                 ],
             ],
         )

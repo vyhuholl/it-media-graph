@@ -11,7 +11,9 @@ in the query's space, and the job's next run re-embeds them anyway.
 What the memory holds is the matrix and little else. Rows come in blocks
 by primary key, each filling its place and dropped, and what a result
 line prints is read after the ranking, for the rows that rank: the
-fields of every row at once were what grew with the corpus.
+fields of every row at once were what grew with the corpus. The matrix
+is made unit in place, a row at a time — never beside a copy of itself
+(``_unit_rows``).
 
 Searched within a range of instants, every vector is still scored: the
 vectors are the cheap part to read and the dates the dear one. The keys
@@ -440,7 +442,12 @@ async def _unit_rows(
     if vectors is None:
         return empty
     vectors = vectors[: len(keys)]
-    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    # Unit again, a row at a time: ``np.linalg.norm`` over the axes holds
+    # a second matrix the size of this one for a moment, and a kind read
+    # whole is the console's ceiling — the subtitle chunks' matrix is
+    # 2.2 GiB at the model's 768 dimensions, beside the model, under the
+    # heavy profile's 4 Gi limit.
+    vectors /= np.sqrt(np.einsum("ij,ij->i", vectors, vectors))[:, None]
     return _Rows(vectors, keys)
 
 

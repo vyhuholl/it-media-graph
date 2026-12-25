@@ -2200,8 +2200,9 @@ say 'an unlisted chat onboards, searches in Russian with the query translated by
 # Two more posts of quantum computing beside the block's four, and after them one of a
 # made-up word no channel uses. Measured with this model, by meaning alone that post is
 # the eighth for the query below, on the second page; "quantum" and "computing" are held
-# by more than one post in fifty and are not searched, "zorblek" by this post alone, and
-# the ranking by the word puts it first.
+# by more than one post of the few the search may list — past the line of one in five
+# hundred, which is one row here — and are not searched, "zorblek" by this post alone,
+# and the ranking by the word puts it first.
 # Six posts of quantum computing in Russian, in the channel the embedding job labels
 # Russian: asked in Russian as written, they fill the first page and the English posts
 # of the topic stay below it. The model's stand-in answers the Russian query with its

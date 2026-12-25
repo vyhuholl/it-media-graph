@@ -6,8 +6,8 @@ as ``embed.search`` decodes them: the stored vector was unit before float16
 rounded it, and a dot product wants it unit after.
 
 Every text here is a passage — the video's title and description, its
-summary, the posts' text — so no query prefix is applied to either side.
-e5's prefix belongs to a question, and the radar asks none.
+summary, the posts' text — so no query prompt is applied to either side.
+The model's prompt belongs to a question, and the radar asks none.
 """
 
 import numpy as np

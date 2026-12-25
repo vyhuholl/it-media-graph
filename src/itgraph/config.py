@@ -713,14 +713,18 @@ class Settings(BaseSettings):
     # much coverage still passes, and how long a candidate waits for its
     # summary. The blend and the thresholds were measured by the operator
     # on real pairs; they are inputs, so they move without a release, and
-    # `yt radar --replay` shows what each candidate matched. A fallback
-    # threshold below the threshold is refused at load: it would make the
-    # title alone count as closer than the summary.
+    # `yt radar --replay` shows what each candidate matched. The two
+    # thresholds are the embedding model's scale — under arctic a post on
+    # the video's own subject reads 0.47–0.51 against its texts, and the
+    # first post merely related counts from 0.57 — so a change of the
+    # model derives them again. A fallback threshold below the threshold
+    # is refused at load: it would make the title alone count as closer
+    # than the summary.
     youtube_radar_window_days: int = Field(default=14, ge=1)
     youtube_radar_max_families: int = Field(default=1, ge=0)
-    youtube_radar_threshold: float = Field(default=0.87, gt=0.0, le=1.0)
+    youtube_radar_threshold: float = Field(default=0.6, gt=0.0, le=1.0)
     youtube_radar_fallback_threshold: float = Field(
-        default=0.9, gt=0.0, le=1.0
+        default=0.63, gt=0.0, le=1.0
     )
     youtube_radar_max_age_hours: float = Field(default=48.0, gt=0)
     youtube_radar_replay_days: float = Field(default=30.0, gt=0)
@@ -1089,13 +1093,15 @@ class Settings(BaseSettings):
 
     # --- embeddings ----------------------------------------------------
     #
-    # Where the e5-small ONNX weights the embedder loads live. The image
-    # bakes them at build into this path; a developer machine fetches
-    # them once with huggingface-hub and points this at the fetch. The
-    # default is the image's path, so a bare machine fails by naming the
-    # directory it expected — the code never downloads at runtime, which
-    # the embed job's database-only egress makes a hard guarantee.
-    embed_model_dir: Path = Path("/app/models/multilingual-e5-small")
+    # Where the arctic ONNX weights the embedder loads live —
+    # `Snowflake/snowflake-arctic-embed-m-v2.0`, its int8 export. The
+    # image bakes them at build into this path; a developer machine
+    # fetches them once with huggingface-hub — the two files the
+    # Dockerfile names, at its revision — and points this at the fetch.
+    # The default is the image's path, so a bare machine fails by naming
+    # the directory it expected — the code never downloads at runtime,
+    # which the embed job's database-only egress makes a hard guarantee.
+    embed_model_dir: Path = Path("/app/models/snowflake-arctic-embed-m-v2.0")
 
     backup_dir: Path = DEFAULT_BACKUP_DIR
 

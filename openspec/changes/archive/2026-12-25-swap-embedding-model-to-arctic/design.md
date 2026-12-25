@@ -149,15 +149,23 @@ She chose to raise the bound in this change. Its value is measured, on her marks
 
 ### 10. The suite
 
-- `tests/test_embed_model.py`: the key; CLS pooled, by a fake session whose hidden states make the mean and the CLS differ; the feed built from the inputs the session declares; the prefixes; `passage_budget` two short of the window; a counting tokenizer on which truncation and padding are switched off, by a fake that starts with both on and records the calls; `embed_passages` of more than eight texts — runs of eight, each sorted by length, the vectors returned in the order they came.
-- `tests/test_embed_db.py`: the order at `run_embed` — a model change writes posts, videos and summaries before the first track; the newest track is taken first; a night's increment as before. The key literal in the files that pin it (`test_embed_search.py`, `test_embed_cli.py`, `test_embeddings_schema.py`).
-- `tests/test_embed_rank.py`: the bound of one in five hundred, at `rank`.
+- `tests/test_embed_model.py`: the key; CLS pooled, by a fake session whose hidden states make the mean and the CLS differ; the feed built from the inputs the session declares; the prefixes; `passage_budget` two short of the window; a counting tokenizer on which truncation and padding are switched off — a real tokenizer file saved with both on, as arctic's comes — which counts past the window while the embedding one truncates and pads as the wrapper says; `embed_passages` of more than eight texts — runs of eight, each sorted by length, the vectors returned in the order they came.
+- `tests/test_embed_db.py`: the order at `run_embed` — a model change writes posts, videos and summaries before the first track; the newest track is taken first; a track read while the run is among the tracks goes next; a night's increment as before. The key literal in the files that pin it (`test_embed_search.py`, `test_embed_cli.py`, `test_embeddings_schema.py`).
+- `tests/test_embed_rank.py`: the bound of one in five hundred, at `rank` — a word held by four of a thousand is not searched, one held by three is. The other tests of words are seeded to the new scale, since a word held by three needs a thousand rows to be searched; and `test_more_words_first` runs at the bound it was written for, fifty, because only where the line is some dozens can the count and the weight disagree.
 - `tests/test_config.py`, `tests/test_deploy_role.py`: the radar's defaults and the deadline's input.
-- `tests/embedfakes.py`: the fakes declare their inputs.
+- `tests/test_embed_search.py`: the console's search holds one matrix of a kind and never a copy of it (Decision 12).
 
 ### 11. What the documents say
 
 `src/itgraph/README.md` names the model, the fetch a developer machine makes once, the run of eight and the job's order; `src/itgraph/AGENTS.md` its line on `embed/`; `deploy/runbook.md` the input, the thresholds, the CronJob's table line, and a section «A model changes» with the sequence of Decision 5 and Decision 6.
+
+### 12. The console's search holds one matrix, never two
+
+Found at apply, on 2026-12-25, and hers: reading the code for the change showed what Decisions 6 and 9 had not weighed. The console's `itgraph search` holds a kind's whole matrix, and the subtitle chunks' is the largest — 781,640 rows × 768 × 4 bytes is 2.24 GiB under arctic — which `_unit_rows` made unit through `np.linalg.norm` over the axes, a call that allocates a second matrix of the same size for a moment (measured on numpy 2.5.1: the peak is 2.00 times the matrix). 4.48 GiB beside the model, under the heavy profile's 4Gi limit: the operator's console would have been OOM-killed on the chunks once they were back, from about 595,000 of them. At 384 wide the same path peaks near 3 GiB, which is why nothing showed before.
+
+- **The rows are made unit a row at a time** — the squared norms by `np.einsum("ij,ij->i", v, v)`, divided in place — and the peak is one matrix and the model again, about 3 GiB: the headroom the profile has today. The bot's three kinds read whole (titles, summaries, the Russian texts) lose their copies too, about 0.2 GiB at the videos'.
+- **The limit stays where it is.** Raising the heavy profile to 8Gi was the other way, and was not taken: the console is one operator's door on a host other services share.
+- **Pinned** by `test_a_kind_read_whole_is_made_unit_without_a_copy_of_itself` (`tests/test_embed_search.py`): ten thousand chunks of 768 through `search`, the peak under two matrices by `tracemalloc` — 48 MiB as it is and 77 MiB with the copy, against a line of 58.6.
 
 ## Risks / Trade-offs
 
@@ -174,7 +182,7 @@ She chose to raise the bound in this change. Its value is measured, on her marks
 
 The operator's, in the infrastructure repository, after the translation's release:
 
-1. Both inventories: `itgraph_embed_active_deadline: 1209600` for this release. The thresholds and the bound are the role's defaults; nothing is set for them.
+1. Both inventories: `itgraph_embed_active_deadline: 1209600` for this release. The thresholds are the role's defaults and the bound is in the code; nothing is set for them.
 2. Tag the release; deploy to the test environment — the role's run, its pods up and its embed job started on its own database.
 3. Deploy to production the same day, **in the evening before 04:00 Moscow**: the 04:00 run is the re-embed.
 4. The first day: the embed Job's log (`embedded …` lines come at its end; until then its absence is the run), the bot pod's memory, a search or two as the posts return channel by channel.

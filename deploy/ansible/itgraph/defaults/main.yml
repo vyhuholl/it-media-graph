@@ -50,13 +50,22 @@ itgraph_yt_alert_topic_ru: 0
 itgraph_bot_subscribers: []
 
 # The topic radar's own numbers, read by its Job at each run. The thresholds
-# are moved after `itgraph yt radar --replay` says what another would cost.
+# are moved after `itgraph yt radar --replay` says what another would cost,
+# and are the embedding model's scale: a change of the model derives them
+# again (deploy/runbook.md, «A model changes»).
 itgraph_yt_radar_window_days: 14
 itgraph_yt_radar_max_families: 1
-itgraph_yt_radar_threshold: 0.87
-itgraph_yt_radar_fallback_threshold: 0.9
+itgraph_yt_radar_threshold: 0.6
+itgraph_yt_radar_fallback_threshold: 0.63
 itgraph_yt_radar_max_age_hours: 48
 itgraph_yt_radar_replay_days: 30
+
+# The embedding job's deadline, in seconds. Twelve hours is many nights'
+# increment; the first backfill of a database, and the re-embed a change of
+# the embedding model brings — days, at the corpus of 2026-12 — want more,
+# and the inventory sets it for such a release (deploy/runbook.md, «A model
+# changes»).
+itgraph_embed_active_deadline: 43200
 
 # The off-site store's settings, with itgraph_backup_offsite: b2.
 itgraph_b2_key_id: ""

@@ -16,7 +16,7 @@ search (``embed.search``) lists what it listed, untouched by all three.
 The query's words are looked for first (``embed.words``): in a post's
 text, in a video's title and description, in its summary with the
 Russian text beside it and in its subtitles as one text, a word held by
-more than one row in fifty of its kind left out. A row holding what
+more than one row in five hundred of its kind left out. A row holding what
 remains is ranked by the words it holds — the more, and the rarer,
 first — and a list is two rankings fused by rank, ``1 / (60 + place by
 meaning) + 1 / (60 + place by words)``, each keeping its best hundred

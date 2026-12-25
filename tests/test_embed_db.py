@@ -6,6 +6,12 @@ resumes where its last commit stopped, a model change re-embeds
 everything under the new name, and a YouTube text whose hash did not
 change is left alone while one whose did is re-embedded — still one row.
 
+And the order of a run, where more is due than one pass covers: another
+model's texts are all embedded before the first track is chunked, the
+newest-read track goes before older ones, a track read while the run is
+among the tracks goes next, and a night's increment of all four kinds is
+embedded whole.
+
 And the ones for a video's subtitles: one track a video is chunked from,
 the English one where one is stored; an unchanged track is left alone; a
 better track, a late English track or another model chunks the video
@@ -34,7 +40,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from embedfakes import FakeEmbeddingModel, FlakyModel, vector
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from itgraph.db import embed
 from itgraph.db.embed import (
     _embed_summaries,
     _write_summaries,
@@ -210,6 +218,171 @@ async def test_a_model_change_re_embeds_under_the_new_name(
     assert len(changed.passages_seen) == 3
     posts, _ = await _embeddings(database)
     assert posts and all(model == OTHER_MODEL for _, _, model in posts)
+
+
+async def test_another_model_s_texts_are_embedded_before_the_first_track(
+    database: Database,
+) -> None:
+    """Every vector made by another model, a batch of one row and four
+    tracks a turn: the posts, the videos' texts and the summary are all
+    embedded before a track is chunked. Interleaved as the job once took
+    its selections, the track would come fourth."""
+    await _seed_base(database)
+    await _summary(database, 1, "An invented summary.")
+    async with database.session() as session:
+        session.add(
+            _video(2, _video_payload(title="Another Title", description=None))
+        )
+    await _seed_tracks(
+        database,
+        3,
+        _track("fakevideo03", ENGLISH, ["english one", "english two"]),
+    )
+    await run_embed(database, FakeEmbeddingModel())
+    changed = FakeEmbeddingModel()
+
+    summary = await run_embed(
+        database, changed, model_key=OTHER_MODEL, batch=1, tracks=4
+    )
+
+    texts = {
+        "первый пост",
+        "второй пост",
+        "третий пост",
+        "A Title",
+        "Another Title",
+        "An invented summary.",
+    }
+    seen = changed.passages_seen
+    assert set(seen[:-1]) == texts and len(seen) == len(texts) + 1
+    assert seen[-1] == "english one english two"
+    assert (summary.posts, summary.videos, summary.summaries) == (3, 2, 1)
+    # The empty track takes a row and no chunk; the other, a chunk.
+    assert (summary.tracks, summary.chunks) == (2, 1)
+
+
+async def test_the_newest_read_track_is_chunked_before_older_ones(
+    database: Database,
+) -> None:
+    """Tracks read three months ago, a day ago and an hour ago, all due,
+    and one taken a turn: the hour-old is the first chunked and the
+    oldest the last."""
+    await _seed_tracks(
+        database,
+        1,
+        _track(
+            "fakevideo01",
+            ENGLISH,
+            ["oldest one", "oldest two"],
+            read_at=NOW - timedelta(days=90),
+        ),
+    )
+    await _seed_tracks(
+        database,
+        2,
+        _track(
+            "fakevideo02", ENGLISH, ["newest one", "newest two"], read_at=NOW
+        ),
+    )
+    await _seed_tracks(
+        database,
+        3,
+        _track(
+            "fakevideo03",
+            ENGLISH,
+            ["older one", "older two"],
+            read_at=NOW - timedelta(days=1),
+        ),
+    )
+    model = FakeEmbeddingModel()
+
+    summary = await run_embed(database, model, tracks=1)
+
+    assert model.passages_seen == [
+        "newest one newest two",
+        "older one older two",
+        "oldest one oldest two",
+    ]
+    assert (summary.tracks, summary.chunks) == (3, 3)
+
+
+async def test_a_track_read_while_the_run_is_among_the_tracks_goes_first(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run takes one track a turn. While it chunks the first, another
+    is read — stored as a pass stores it, at the moment of reading. The
+    next turn takes it, ahead of the track read before it."""
+    await _seed_tracks(
+        database,
+        1,
+        _track(
+            "fakevideo01",
+            ENGLISH,
+            ["oldest one", "oldest two"],
+            read_at=NOW - timedelta(days=90),
+        ),
+    )
+    await _seed_tracks(
+        database,
+        2,
+        _track("fakevideo02", ENGLISH, ["day one", "day two"], read_at=NOW),
+    )
+    await _seed_tracks(database, 3)  # its track arrives during the run
+    selecting = embed.due_tracks
+    selections = 0
+
+    async def arriving(session: AsyncSession, model_key: str, tracks: int):
+        """The selection, and between the first turn and the second a
+        track stored: as if read while the run chunked the first."""
+        nonlocal selections
+        selections += 1
+        if selections == 2:
+            session.add(
+                _track(
+                    "fakevideo03",
+                    ENGLISH,
+                    ["arrived one", "arrived two"],
+                    read_at=LATER,
+                )
+            )
+            await session.flush()
+        return await selecting(session, model_key, tracks)
+
+    monkeypatch.setattr(embed, "due_tracks", arriving)
+    model = FakeEmbeddingModel()
+
+    summary = await run_embed(database, model, tracks=1)
+
+    assert model.passages_seen == [
+        "day one day two",
+        "arrived one arrived two",
+        "oldest one oldest two",
+    ]
+    assert (summary.tracks, summary.chunks) == (3, 3)
+
+
+async def test_a_night_s_increment_is_embedded_whole(
+    database: Database,
+) -> None:
+    """The day's post, a video's text, its summary and its track: one run
+    embeds all four."""
+    async with database.session() as session:
+        session.add(
+            Channel(
+                tg_id=3,
+                username="fake_channel_3",
+                status=ChannelStatus.SEED,
+                discovered_via=DiscoverySource.MANUAL,
+            )
+        )
+        await session.flush()
+        session.add(_message(10, "первый пост"))
+    await _seed_complete_video(database, 1)
+
+    summary = await run_embed(database, FakeEmbeddingModel())
+
+    assert (summary.posts, summary.videos, summary.summaries) == (1, 1, 1)
+    assert (summary.tracks, summary.chunks) == (1, 1)
 
 
 async def test_an_unchanged_youtube_text_is_left_alone(
@@ -921,7 +1094,7 @@ async def test_the_line_counts_the_summaries(database: Database) -> None:
     assert summary.line() == (
         # The video's track has no text: it takes a row and no chunk.
         "embedded 0 Telegram and 1 YouTube texts, 1 summaries, and chunked "
-        "1 subtitle tracks into 0 chunks (multilingual-e5-small-o4)"
+        "1 subtitle tracks into 0 chunks (snowflake-arctic-embed-m-v2.0-int8)"
     )
 
 

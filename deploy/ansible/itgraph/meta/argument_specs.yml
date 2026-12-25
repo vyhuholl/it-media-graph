@@ -212,6 +212,12 @@ argument_specs:
       itgraph_yt_radar_comments_schedule:
         type: str
         description: When the radar's comments job runs, in itgraph_timezone.
+      itgraph_embed_active_deadline:
+        type: int
+        description: >-
+          Seconds a run of the embedding job may take. Twelve hours, the default, is many nights' increment; a
+          release that changes the embedding model re-embeds every vector in the job's own run, and sets it to
+          days.
       itgraph_backup_offsite:
         type: str
         required: true

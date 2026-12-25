@@ -298,7 +298,7 @@ All external-facing bot copy (About, Description, `/start`, `ℹ️ О боте`
 
 ### Requirement: A Search Finds Words Too
 
-Bot search SHALL rank each list by meaning and by words together. The query's words SHALL be made into lexemes by PostgreSQL's text search, a word held by more than one row in fifty of its kind left out, and a row ranked by the words it holds — the more, and the rarer, first; each list SHALL be fused by rank with its ranking by meaning. Where no word is left, the ranking SHALL be by meaning alone.
+Bot search SHALL rank each list by meaning and by words together. The query's words SHALL be made into lexemes by PostgreSQL's text search, a word held by more than one row in five hundred of its kind left out, and a row ranked by the words it holds — the more, and the rarer, first; each list SHALL be fused by rank with its ranking by meaning. Where no word is left, the ranking SHALL be by meaning alone.
 
 #### Scenario: A specific word is not drowned
 
@@ -315,7 +315,7 @@ Bot search SHALL rank each list by meaning and by words together. The query's wo
 
 #### Scenario: A query of common words alone
 
-- **GIVEN** a query whose every word is held by more than one row in fifty of its kind
+- **GIVEN** a query whose every word is held by more than one row in five hundred of its kind
 - **WHEN** the query is searched
 - **THEN** the results are those of the ranking by meaning alone
 

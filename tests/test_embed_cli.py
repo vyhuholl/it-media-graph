@@ -100,7 +100,7 @@ def _seed(url: str, *, with_embedding: bool) -> None:
                         TgPostEmbedding(
                             channel_id=3,
                             msg_id=10,
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                             vec=vector(1.0),
                         )
                     )
@@ -122,7 +122,7 @@ def test_embed_runs_the_loop_and_prints_its_line(
     # One texted post embedded; the media-only message is not a text.
     assert result.output.strip() == (
         "embedded 1 Telegram and 0 YouTube texts, 0 summaries, and chunked "
-        "0 subtitle tracks into 0 chunks (multilingual-e5-small-o4)"
+        "0 subtitle tracks into 0 chunks (snowflake-arctic-embed-m-v2.0-int8)"
     )
 
 
@@ -189,7 +189,7 @@ def _seed_fragment(url: str) -> None:
                         video_id="fakevideo01",
                         lang=YtSubtitleLang.EN,
                         track_read_at=NOW,
-                        model_key="multilingual-e5-small-o4",
+                        model_key="snowflake-arctic-embed-m-v2.0-int8",
                     )
                 )
                 await session.flush()
@@ -318,7 +318,7 @@ def _seed_summary(url: str) -> None:
                         output_tokens=1,
                         summarized_at=NOW,
                         vec=vector(1.0),
-                        model_key="multilingual-e5-small-o4",
+                        model_key="snowflake-arctic-embed-m-v2.0-int8",
                     )
                 )
         finally:
@@ -417,7 +417,7 @@ def _seed_dated(
                             TgPostEmbedding(
                                 channel_id=3,
                                 msg_id=msg_id,
-                                model_key="multilingual-e5-small-o4",
+                                model_key="snowflake-arctic-embed-m-v2.0-int8",
                                 vec=vector(1.0),
                             )
                         )
@@ -444,7 +444,7 @@ def _seed_dated(
                     session.add(
                         YtVideoEmbedding(
                             video_id=f"fakevideo{number:02d}",
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                             content_hash=f"{number:064d}",
                             vec=vector(1.0),
                         )
@@ -498,13 +498,13 @@ def _seed_video_all_vectors(
                     [
                         YtVideoEmbedding(
                             video_id=f"fakevideo{inside_number:02d}",
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                             content_hash="1" * 64,
                             vec=vector(0.6, 0.8),
                         ),
                         YtVideoEmbedding(
                             video_id=outside_id,
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                             content_hash="2" * 64,
                             vec=vector(1.0),
                         ),
@@ -531,7 +531,7 @@ def _seed_video_all_vectors(
                             video_id=outside_id,
                             lang=YtSubtitleLang.EN,
                             track_read_at=NOW,
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                         ),
                         YtVideoSummary(
                             video_id=outside_id,
@@ -545,7 +545,7 @@ def _seed_video_all_vectors(
                             summarized_at=NOW,
                             vec=vector(1.0),
                             vec_ru=vector(1.0),
-                            model_key="multilingual-e5-small-o4",
+                            model_key="snowflake-arctic-embed-m-v2.0-int8",
                         ),
                     ]
                 )
@@ -1112,7 +1112,7 @@ def test_embed_fetch_names_a_youtube_video(
 
 RECENT = "2026-11-20T08:00:00+00:00"
 NINE_DAYS_BEFORE = "2026-11-12T08:00:00+00:00"
-THE_MODEL = "multilingual-e5-small-o4"
+THE_MODEL = "snowflake-arctic-embed-m-v2.0-int8"
 ENGLISH = {
     "https://t.me/fake_named/10",
     "https://www.youtube.com/watch?v=fakevideo01",

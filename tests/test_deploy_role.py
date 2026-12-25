@@ -733,12 +733,36 @@ def test_the_embedding_job_runs_in_every_environment(
         "itgraph/database"
     }
     # Bounded, as the design says: four CPUs to match the wrapper's
-    # ONNX threads, and memory for the model (675 MiB) plus a batch of
-    # texts (~22 MiB each; a 64-text batch peaks just over 2 GiB).
+    # ONNX threads, and memory for the model and a run of eight long
+    # texts — 1.9 GiB measured on the collection host, against 4 Gi.
     assert container["resources"] == {
         "requests": {"cpu": 1, "memory": "2Gi"},
         "limits": {"cpu": 4, "memory": "4Gi"},
     }
+
+
+def test_the_embed_deadline_is_an_input(tmp_path: Path) -> None:
+    """Twelve hours by default (`SCHEDULES` says so). A release that
+    changes the embedding model re-embeds every vector in this job's own
+    run, and the inventory sets the deadline to days for it."""
+    moved = render_set(
+        "a",
+        tmp_path / "embed-deadline",
+        extra={"itgraph_embed_active_deadline": 1209600},
+    )
+
+    job = named(everything(moved), "CronJob", "itgraph-embed")
+    assert (
+        job["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"] == 1209600
+    )
+    # The schedule and the starting deadline are not the input's.
+    assert (
+        job["spec"]["schedule"],
+        job["spec"]["startingDeadlineSeconds"],
+    ) == (
+        "0 4 * * *",
+        82800,
+    )
 
 
 @pytest.mark.parametrize("environment", SETS)
@@ -2123,7 +2147,7 @@ def test_the_radar_settings_reach_the_pods_and_restart_nothing(
         config(rendered["a"])["YOUTUBE_RADAR_THRESHOLD"],
         config(rendered["a"])["YOUTUBE_RADAR_FALLBACK_THRESHOLD"],
         config(rendered["a"])["YOUTUBE_RADAR_MAX_AGE_HOURS"],
-    ) == ("14", "1", "0.87", "0.9", "48")
+    ) == ("14", "1", "0.6", "0.63", "48")
     # No subscriber listed: the bot holds an empty list.
     assert (
         named(everything(rendered["a"]), "Secret", "itgraph-bot")[
