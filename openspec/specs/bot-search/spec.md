@@ -298,7 +298,7 @@ All external-facing bot copy (About, Description, `/start`, `ℹ️ О боте`
 
 ### Requirement: A Search Finds Words Too
 
-Bot search SHALL rank each list by meaning and by words together. The query's words SHALL be made into lexemes by PostgreSQL's text search, a word held by more than one row in fifty of its kind left out, and a row ranked by the words it holds — the more, and the rarer, first; each list SHALL be fused by rank with its ranking by meaning. Where no word is left, the ranking SHALL be by meaning alone.
+Bot search SHALL rank each list by meaning and by words together. The query's words SHALL be made into lexemes by PostgreSQL's text search, a word held by more than one row in five hundred of its kind left out, and a row ranked by the words it holds — the more, and the rarer, first; each list SHALL be fused by rank with its ranking by meaning. Where no word is left, the ranking SHALL be by meaning alone.
 
 #### Scenario: A specific word is not drowned
 
@@ -315,7 +315,7 @@ Bot search SHALL rank each list by meaning and by words together. The query's wo
 
 #### Scenario: A query of common words alone
 
-- **GIVEN** a query whose every word is held by more than one row in fifty of its kind
+- **GIVEN** a query whose every word is held by more than one row in five hundred of its kind
 - **WHEN** the query is searched
 - **THEN** the results are those of the ranking by meaning alone
 
@@ -357,3 +357,63 @@ The words SHALL be searched in a post's text, in a video's title and description
 
 - **WHEN** `🔎 Похожее` ranks a radar alert's video
 - **THEN** its list is by meaning alone
+
+### Requirement: A Search Balances The Languages By Translation
+
+The bot's search SHALL ask the configured language model to translate a query into the other language, keep the translation in memory alone, and rank each language's channels by the query written in their language. `Все языки` SHALL fuse the two lists by rank; a language filter SHALL rank by that language's phrasing. Where no translation came in time, the list SHALL be the query's own, as without one. The console's search and `🔎 Похожее` SHALL translate nothing.
+
+#### Scenario: A Russian query finds English texts
+
+- **GIVEN** a Russian query and a translation of it
+- **AND** English channels' texts on the topic, which the query as written ranks below the first page
+- **WHEN** the query is searched with `Все языки`
+- **THEN** English texts are among the first page
+
+#### Scenario: Both languages, one list
+
+- **GIVEN** one topic asked in Russian and in English, each with its translation
+- **WHEN** both are searched with `Все языки`
+- **THEN** the two lists hold the same rows
+
+#### Scenario: The other language's filter
+
+- **GIVEN** a Russian query and its English translation
+- **WHEN** `🇺🇸 Английский` is chosen
+- **THEN** the list is ranked by the translation
+
+#### Scenario: The query's own language's filter
+
+- **GIVEN** a Russian query and its English translation
+- **WHEN** `🇷🇺 Русский` is chosen
+- **THEN** the list is ranked by the query as written
+
+#### Scenario: Each language's words are its own
+
+- **GIVEN** a translation holding a specific word that the query does not
+- **AND** English texts holding that word
+- **WHEN** the Russian query is searched with `🇺🇸 Английский`
+- **THEN** those texts are found by it
+
+#### Scenario: No translation in time
+
+- **GIVEN** the model refusing, failing, or answering slower than its wait
+- **WHEN** a query is searched
+- **THEN** the lists are those of a search without a translation, and the search is answered
+
+#### Scenario: No key, no translation
+
+- **GIVEN** no translation key configured
+- **WHEN** a query is searched
+- **THEN** nothing is sent to any model, and the lists are those of a search without a translation
+
+#### Scenario: The translation is kept in memory alone
+
+- **WHEN** a query is translated
+- **THEN** no table the bot may write holds the query or its translation
+- **AND** the same query asked again within the hour is not sent again
+
+#### Scenario: After a failure the model is left alone
+
+- **GIVEN** a translation that failed within the last minute
+- **WHEN** another query is searched
+- **THEN** nothing is sent, and the list is the query's own

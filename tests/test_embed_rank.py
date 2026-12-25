@@ -7,17 +7,24 @@ chunk hit title and timestamp, and `rank_against` excluding the alert video.
 
 And that a search finds words as well as meaning, at `rank` — the seam
 where the ranker runs against the database and a faked model. A word held
-by more than one row in fifty of its kind is not searched for, so what a
-seed needs depends on how many rows the kind has: under fifty, a word held
-by two is common; at a hundred and twenty, the line is three; and whether
-a row ranks by the count of its words or by their weight alone can differ
-only where the line is some dozens — which is why one test sows 2,600
-posts. Every word that must be found is made up, and every id is small.
+by more than one row in five hundred of its kind is not searched for, so
+what a seed needs depends on how many rows the kind has: under five
+hundred, a word held by two is common; at a thousand, the line is three.
+Whether a row ranks by the count of its words or by their weight alone
+can disagree only where the line is some dozens — a quarter of a million
+posts at five hundred — so that one test runs at the bound it was
+written for. Every word that must be found is made up, and every id is
+small.
+
+And a lane a language, at `rank` given a translation: a model answering
+a query by its text makes the query and its translation two vectors, and
+a seed lies near the one and far from the other.
 """
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from embedfakes import FakeEmbeddingModel, vector
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -590,8 +597,8 @@ def _falling(count: int) -> list[bytes]:
 async def test_a_specific_word_is_not_drowned(database: Database) -> None:
     """A common topic and one specific word. Thirty posts of the topic
     rank first by meaning; the three naming the tool rank thirty-first;
-    and the tool is named by three posts, which a hundred and twenty
-    still let be searched."""
+    and the tool is named by three posts, which a thousand still let be
+    searched."""
     async with database.session() as session:
         await _channel(session, 20)
         await _sown(
@@ -605,7 +612,11 @@ async def test_a_specific_word_is_not_drowned(database: Database) -> None:
                 *[(n, "Ansible в production", FAR) for n in range(900, 903)],
                 *[
                     (n, f"просто заметка номер {n}", ASIDE)
-                    for n in range(31, 118)
+                    for n in range(31, 900)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(1000, 1100)
                 ],
             ],
         )
@@ -703,12 +714,65 @@ async def test_a_query_of_common_words_alone_ranks_by_meaning(
     assert all(hit.fused is None for hit in lists.posts[ALL])
 
 
-async def test_more_words_first(database: Database) -> None:
+async def test_a_word_held_by_more_than_one_row_in_five_hundred_is_not_searched(
+    database: Database,
+) -> None:
+    """A thousand posts, so the line is three. One word is held by four
+    of them and is not searched: its posts, as near by meaning as the
+    other word's, stay where they ranked. The other is held by three and
+    is searched: its posts reach the page by it."""
+    just_under = vector(0.9, 0.44)
+    async with database.session() as session:
+        await _channel(session, 19)
+        await _sown(
+            session,
+            19,
+            [
+                *[
+                    (n, f"просто заметка номер {n}", NEAR)
+                    for n in range(1, 60)
+                ],
+                *[
+                    (n, "кварторий в деле", just_under)
+                    for n in range(901, 905)
+                ],
+                *[(n, "светоток в деле", just_under) for n in range(906, 909)],
+                *[
+                    (n, f"другая заметка номер {n}", MIDDLE)
+                    for n in range(1000, 1934)
+                ],
+            ],
+        )
+
+    lists = await rank(
+        database,
+        FakeEmbeddingModel(query=vector(1.0)),
+        "кварторий светоток",
+        top=5,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[ALL]) == [
+        _post(19, 906),
+        _post(19, 907),
+        _post(19, 908),
+        _post(19, 1),
+        _post(19, 2),
+    ]
+
+
+async def test_more_words_first(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """One post holds two words that fifty-two other posts hold each, and
     another holds a word no other post holds — the rarer, heavier by
     itself than the two together. It is the count that is looked at
     first: the post holding both ranks above the other. Only where the
-    line is some dozens can the two disagree, so 2,600 posts are sown."""
+    line is some dozens can the two disagree, so the test runs at the
+    bound it was written for, one in fifty, with 2,600 posts sown; at
+    one in five hundred the same disagreement would take a quarter of a
+    million."""
+    monkeypatch.setattr("itgraph.embed.words.COMMON", 50)
     async with database.session() as session:
         await _channel(session, 23)
         await _sown(
@@ -750,7 +814,8 @@ async def test_a_filter_narrows_the_words_as_the_meaning(
 ) -> None:
     """Three posts name the tool: one two months ago, one in an English
     channel, one recent and Russian. Each list holds the ones its period
-    and language hold, as it does for the meaning."""
+    and language hold, as it does for the meaning. A thousand posts and
+    more are kept, so the word held by three is searched."""
     async with database.session() as session:
         await _channel(session, 24, lang=TgChannelLang.RU)
         await _sown(
@@ -764,7 +829,11 @@ async def test_a_filter_narrows_the_words_as_the_meaning(
                 (900, "Ansible в production", FAR),
                 *[
                     (n, f"просто заметка номер {n}", ASIDE)
-                    for n in range(31, 59)
+                    for n in range(31, 900)
+                ],
+                *[
+                    (n, f"просто заметка номер {n}", ASIDE)
+                    for n in range(1000, 1100)
                 ],
             ],
         )
@@ -934,8 +1003,9 @@ async def test_the_strangers_exclusions_hold_for_words(
 ) -> None:
     """The word is in a vacancy feed's post, in a channel without a
     username, and in a post under ten characters: none is a result. The
-    kept channel holds fifty posts, so a word held by two of them is
-    still searched — were the excluded ones read too, it would not be."""
+    kept channel holds five hundred posts, so a word held by two of them
+    is still searched — were the excluded ones read too, it would not
+    be."""
     async with database.session() as session:
         await _channel(session, 26)
         await _channel(session, 27, kind=ChannelKind.VACANCIES)
@@ -949,6 +1019,10 @@ async def test_the_strangers_exclusions_hold_for_words(
                 *[
                     (n, f"просто заметка номер {n}", NEAR)
                     for n in range(1, 49)
+                ],
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(1000, 1450)
                 ],
             ],
         )
@@ -1157,7 +1231,8 @@ async def test_a_row_in_one_ranking_alone_keeps_that_one_term(
     """Three posts hold the word: two among the meaning's first, one far
     below. The two keep both terms; the far one keeps its term by words
     alone, which places it above the meaning's fourth — keeping its own
-    term alone — and below the meaning's first."""
+    term alone — and below the meaning's first. Twelve hundred posts are
+    sown, so the word held by three is searched."""
     async with database.session() as session:
         await _channel(session, 30)
         await _sown(
@@ -1177,7 +1252,7 @@ async def test_a_row_in_one_ranking_alone_keeps_that_one_term(
                 (999, "кварторий дома", LOW),
                 *[
                     (n, f"другая заметка номер {n}", ASIDE)
-                    for n in range(800, 807)
+                    for n in range(1000, 2100)
                 ],
             ],
         )
@@ -1257,7 +1332,8 @@ async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
     """``AI-агенты`` is one lexeme and two: a post saying «AI-агенты»
     holds all three and ranks above a post holding two rarer words of
     its own, which ranks above the posts saying «агенты» and «AI» alone
-    — found each through a part."""
+    — found each through a part. Five hundred posts are sown, so the
+    parts, held by two each, are searched."""
     async with database.session() as session:
         await _channel(session, 32)
         await _sown(
@@ -1271,6 +1347,10 @@ async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
                 *[
                     (n, f"просто заметка номер {n}", NEAR)
                     for n in range(10, 106)
+                ],
+                *[
+                    (n, f"другая заметка номер {n}", ASIDE)
+                    for n in range(1000, 1400)
                 ],
             ],
         )
@@ -1291,3 +1371,288 @@ async def test_a_hyphenated_word_is_searched_whole_and_by_its_parts(
         _post(32, 3),
         _post(32, 10),
     ]
+
+
+# --- a lane a language: the query translated ---------------------------------------
+
+
+class ByText(FakeEmbeddingModel):
+    """A model answering a query by its text: a query and its translation
+    are two vectors of the test's choosing."""
+
+    def __init__(self, by_text: dict[str, bytes]) -> None:
+        super().__init__()
+        self.by_text = by_text
+
+    def embed_query(self, text: str) -> bytes:
+        self.queries_seen.append(text)
+        return self.by_text[text]
+
+
+RUSSIAN, ENGLISH = "запрос на русском", "a query in english"
+# The query written in Russian lies on one axis and its translation on
+# another: a seed near the query's phrasing (`NEAR`) is far from the
+# translation's, and one near the translation's (`FAR`) far from the
+# query's; `ASIDE` is the translation's own axis, scoring nothing against
+# the query.
+OWN, OTHER = vector(1.0), vector(0.0, 1.0)
+
+
+def _both() -> ByText:
+    return ByText({RUSSIAN: OWN, ENGLISH: OTHER})
+
+
+def _video(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+async def _videos(
+    session: AsyncSession,
+    channel: str,
+    videos: Sequence[tuple[str, str, bytes]],
+) -> None:
+    """An English seed channel's videos with their vectors: each its id,
+    its title and its vector."""
+    session.add_all(
+        [
+            YtChannel(
+                channel_id=channel,
+                status=ChannelStatus.SEED,
+                kind=YtChannelKind.PERSONAL,
+                lang=YtLang.EN,
+                discovered_via=YtDiscoverySource.MANUAL,
+            ),
+            YtRawChannel(
+                channel_id=channel,
+                payload={"snippet": {"title": "Fake YT"}},
+                fetched_at=NOW,
+            ),
+        ]
+    )
+    await session.flush()
+    session.add_all(
+        [_vid(video_id, channel, title) for video_id, title, _ in videos]
+    )
+    await session.flush()
+    session.add_all(
+        [
+            YtVideoEmbedding(
+                video_id=video_id,
+                model_key=MODEL_KEY,
+                content_hash="a" * 64,
+                vec=vec,
+            )
+            for video_id, _, vec in videos
+        ]
+    )
+
+
+async def test_a_russian_query_finds_english_texts(database: Database) -> None:
+    """Twenty-five Russian posts near the query; English videos on the
+    topic, near its translation and scoring nothing against the query as
+    written; and twenty-five English videos off the topic, the other way
+    about. Without a translation the page is Russian; with one, the
+    English videos on the topic are in it, one to a Russian post, and the
+    off-topic ones stay below."""
+    on = [
+        (f"fakevidOn{n:02d}", "AI agents for Ansible", ASIDE)
+        for n in (1, 2, 3)
+    ]
+    off = [(f"fakevidOf{n:02d}", "off the topic", NEAR) for n in range(1, 26)]
+    async with database.session() as session:
+        await _channel(session, 40, lang=TgChannelLang.RU)
+        await _sown(
+            session, 40, [(n, "просто заметка", NEAR) for n in range(1, 26)]
+        )
+        await _videos(session, YT_EN, [*on, *off])
+
+    lists = await rank(
+        database,
+        _both(),
+        RUSSIAN,
+        translated=ENGLISH,
+        top=5,
+        block=40,
+        now=NOW,
+    )
+
+    page = _links(lists.merged(*ALL))
+    assert page == [
+        _post(40, 1),
+        _video("fakevidOn01"),
+        _post(40, 2),
+        _video("fakevidOn02"),
+        _post(40, 3),
+    ]
+    assert all(hit.fused is not None for hit in lists.merged(*ALL))
+
+    # The same query alone: no English video on the topic in the page.
+    plain = await rank(database, _both(), RUSSIAN, top=5, block=40, now=NOW)
+    alone = _links(plain.merged(*ALL))
+    assert not any(_video(video) in alone for video, _, _ in on)
+
+
+async def test_both_languages_one_list(database: Database) -> None:
+    """One topic asked in Russian and in English, each with its
+    translation: the two `Все языки` lists hold the same rows — three of
+    each language in six, as twenty hold ten — a tie going to the query's
+    lane. Asked alone, each lists its own language's rows and none of the
+    other's."""
+    async with database.session() as session:
+        await _channel(session, 41, lang=TgChannelLang.RU)
+        await _sown(
+            session, 41, [(n, "заметка на русском", NEAR) for n in range(1, 6)]
+        )
+        await _channel(session, 42, lang=TgChannelLang.EN)
+        await _sown(
+            session, 42, [(n, "a note in English", FAR) for n in range(1, 6)]
+        )
+
+    asked_in_russian = await rank(
+        database,
+        _both(),
+        RUSSIAN,
+        translated=ENGLISH,
+        top=6,
+        block=40,
+        now=NOW,
+    )
+    asked_in_english = await rank(
+        database,
+        _both(),
+        ENGLISH,
+        translated=RUSSIAN,
+        top=6,
+        block=40,
+        now=NOW,
+    )
+
+    one = _links(asked_in_russian.posts[ALL])
+    other = _links(asked_in_english.posts[ALL])
+    assert one == [
+        _post(41, 1),
+        _post(42, 1),
+        _post(41, 2),
+        _post(42, 2),
+        _post(41, 3),
+        _post(42, 3),
+    ]
+    assert other == [
+        _post(42, 1),
+        _post(41, 1),
+        _post(42, 2),
+        _post(41, 2),
+        _post(42, 3),
+        _post(41, 3),
+    ]
+    assert set(one) == set(other)
+
+    alone_russian = await rank(
+        database, _both(), RUSSIAN, top=5, block=40, now=NOW
+    )
+    alone_english = await rank(
+        database, _both(), ENGLISH, top=5, block=40, now=NOW
+    )
+    assert _links(alone_russian.posts[ALL]) == [
+        _post(41, n) for n in range(1, 6)
+    ]
+    assert _links(alone_english.posts[ALL]) == [
+        _post(42, n) for n in range(1, 6)
+    ]
+
+
+async def test_the_other_language_s_filter_ranks_by_the_translation(
+    database: Database,
+) -> None:
+    """Under `🇺🇸 Английский` the English rows are ranked by the
+    translation: those on its topic first, wherever the query as written
+    would have them; the list is the lane's whole one, and no Russian row
+    is in it."""
+    async with database.session() as session:
+        await _channel(session, 43, lang=TgChannelLang.RU)
+        await _sown(
+            session, 43, [(n, "просто заметка", NEAR) for n in range(1, 6)]
+        )
+        await _channel(session, 44, lang=TgChannelLang.EN)
+        await _sown(
+            session,
+            44,
+            [(n, "on the translation's topic", ASIDE) for n in range(1, 6)]
+            + [(n, "near the query alone", NEAR) for n in range(6, 11)],
+        )
+
+    lists = await rank(
+        database,
+        _both(),
+        RUSSIAN,
+        translated=ENGLISH,
+        top=5,
+        block=40,
+        now=NOW,
+    )
+
+    english = _links(lists.posts[Period.ALL, Lang.EN])
+    assert english == [_post(44, n) for n in range(1, 6)]
+    assert all(hit.fused is None for hit in lists.posts[Period.ALL, Lang.EN])
+    assert _links(lists.videos[Period.ALL, Lang.EN]) == []
+
+
+async def test_the_query_s_own_language_s_filter_ranks_by_the_query(
+    database: Database,
+) -> None:
+    """Under `🇷🇺 Русский` the Russian rows are ranked by the query as
+    written, not by its translation: those near the query first, and
+    those near the translation alone after."""
+    async with database.session() as session:
+        await _channel(session, 45, lang=TgChannelLang.RU)
+        await _sown(
+            session,
+            45,
+            [(n, "близко к запросу", NEAR) for n in range(1, 6)]
+            + [(n, "близко к переводу", FAR) for n in range(6, 11)],
+        )
+
+    lists = await rank(
+        database,
+        _both(),
+        RUSSIAN,
+        translated=ENGLISH,
+        top=5,
+        block=40,
+        now=NOW,
+    )
+
+    assert _links(lists.posts[Period.ALL, Lang.RU]) == [
+        _post(45, n) for n in range(1, 6)
+    ]
+
+
+async def test_each_language_s_words_are_its_own(database: Database) -> None:
+    """The translation holds a word the query does not. Under
+    `🇺🇸 Английский` the English post holding that word is found by it,
+    from the far end of the translation's meaning; the query's own words
+    would not have found it."""
+    async with database.session() as session:
+        await _channel(session, 46, lang=TgChannelLang.EN)
+        await _sown(
+            session,
+            46,
+            [(900, "Ansible в production", NEAR)]
+            + [(n, "just a note", FAR) for n in range(1, 5)],
+        )
+
+    lists = await rank(
+        database,
+        ByText({"заметка про выкатку": OWN, "Ansible": OTHER}),
+        "заметка про выкатку",
+        translated="Ansible",
+        top=5,
+        block=40,
+        now=NOW,
+    )
+
+    english = lists.posts[Period.ALL, Lang.EN]
+    assert [hit.link for hit in english] == [_post(46, 900)] + [
+        _post(46, n) for n in range(1, 5)
+    ]
+    assert english[0].fused is not None

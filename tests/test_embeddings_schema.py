@@ -68,12 +68,12 @@ async def _seed(database: Database) -> tuple[YtRawVideo, TgPostEmbedding]:
     message_embedding = TgPostEmbedding(
         channel_id=3,
         msg_id=10,
-        model_key="multilingual-e5-small",
+        model_key="snowflake-arctic-embed-m-v2.0-int8",
         vec=b"\x00\x01",
     )
     video_embedding = YtVideoEmbedding(
         video_id=video.video_id,
-        model_key="multilingual-e5-small",
+        model_key="snowflake-arctic-embed-m-v2.0-int8",
         content_hash="abc123",
         vec=b"\x00\x01",
     )
@@ -189,7 +189,7 @@ async def _seed_subtitles(
                 video_id=video.video_id,
                 lang=langs[0],
                 track_read_at=NOW,
-                model_key="multilingual-e5-small",
+                model_key="snowflake-arctic-embed-m-v2.0-int8",
             )
         )
         await session.flush()
@@ -253,7 +253,7 @@ async def test_a_subtitle_embedding_without_its_track_is_refused(
                     video_id=video.video_id,
                     lang=YtSubtitleLang.EN,
                     track_read_at=NOW,
-                    model_key="multilingual-e5-small",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                 )
             )
 
@@ -288,6 +288,6 @@ async def test_a_video_holds_one_subtitle_row(database: Database) -> None:
                     video_id=video_id,
                     lang=YtSubtitleLang.RU,
                     track_read_at=NOW,
-                    model_key="multilingual-e5-small",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                 )
             )

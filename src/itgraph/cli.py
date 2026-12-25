@@ -1038,6 +1038,7 @@ def bot() -> None:
         check_chats,
     )
     from itgraph.bot.searching import Searcher
+    from itgraph.bot.translation import search_translator
     from itgraph.bot.webhook import serve_bot
 
     # Inside the body, like every other import that reads the
@@ -1098,7 +1099,9 @@ def bot() -> None:
         telegram = build_bot(token)
         sender = BotSender(telegram)
         stats = BotStats()
-        searcher = Searcher(url, stats=stats)
+        # Without a key for the model, no translator is built and a
+        # search is as it is without a translation.
+        searcher = Searcher(url, stats=stats, translator=search_translator())
         applications = Applications(database, sender, admin_chat, stats=stats)
         stop = asyncio.Event()
         dispatcher = build_dispatcher(

@@ -673,6 +673,21 @@ class Settings(BaseSettings):
     # in its life, never reset. Printed in the bot's copy from here.
     bot_search_trial_queries: int = Field(default=10, ge=1)
 
+    # The search's translation (`bot-search`): a reader's query is sent to
+    # the language model the summaries use, to be written in the other
+    # language, so that each language's channels rank by their own
+    # phrasing. One request a search, five seconds, and nothing stored
+    # (`bot/translation.py`). The three are the bot's own — each workload
+    # holds only its own — and the key is a `SecretStr` on the bot token's
+    # footing: whoever holds it spends the account's quota or money.
+    # Without a key no translator is built and nothing is sent.
+    bot_translation_api_key: SecretStr | None = None
+    # Where the model is asked, and which model answers. Either unset is
+    # the summarizer's own; the end-to-end suite points the address at a
+    # stand-in in the cluster.
+    bot_translation_base_url: HttpUrl | None = None
+    bot_translation_model: str | None = Field(default=None, min_length=1)
+
     # The one alert chat is a forum with a topic per audience —
     # Telegram's beside YouTube's English and Russian ones — and the chat
     # and all three topics are set together or not at all. Unset means no
@@ -698,14 +713,18 @@ class Settings(BaseSettings):
     # much coverage still passes, and how long a candidate waits for its
     # summary. The blend and the thresholds were measured by the operator
     # on real pairs; they are inputs, so they move without a release, and
-    # `yt radar --replay` shows what each candidate matched. A fallback
-    # threshold below the threshold is refused at load: it would make the
-    # title alone count as closer than the summary.
+    # `yt radar --replay` shows what each candidate matched. The two
+    # thresholds are the embedding model's scale — under arctic a post on
+    # the video's own subject reads 0.47–0.51 against its texts, and the
+    # first post merely related counts from 0.57 — so a change of the
+    # model derives them again. A fallback threshold below the threshold
+    # is refused at load: it would make the title alone count as closer
+    # than the summary.
     youtube_radar_window_days: int = Field(default=14, ge=1)
     youtube_radar_max_families: int = Field(default=1, ge=0)
-    youtube_radar_threshold: float = Field(default=0.87, gt=0.0, le=1.0)
+    youtube_radar_threshold: float = Field(default=0.6, gt=0.0, le=1.0)
     youtube_radar_fallback_threshold: float = Field(
-        default=0.9, gt=0.0, le=1.0
+        default=0.63, gt=0.0, le=1.0
     )
     youtube_radar_max_age_hours: float = Field(default=48.0, gt=0)
     youtube_radar_replay_days: float = Field(default=30.0, gt=0)
@@ -1092,13 +1111,15 @@ class Settings(BaseSettings):
 
     # --- embeddings ----------------------------------------------------
     #
-    # Where the e5-small ONNX weights the embedder loads live. The image
-    # bakes them at build into this path; a developer machine fetches
-    # them once with huggingface-hub and points this at the fetch. The
-    # default is the image's path, so a bare machine fails by naming the
-    # directory it expected — the code never downloads at runtime, which
-    # the embed job's database-only egress makes a hard guarantee.
-    embed_model_dir: Path = Path("/app/models/multilingual-e5-small")
+    # Where the arctic ONNX weights the embedder loads live —
+    # `Snowflake/snowflake-arctic-embed-m-v2.0`, its int8 export. The
+    # image bakes them at build into this path; a developer machine
+    # fetches them once with huggingface-hub — the two files the
+    # Dockerfile names, at its revision — and points this at the fetch.
+    # The default is the image's path, so a bare machine fails by naming
+    # the directory it expected — the code never downloads at runtime,
+    # which the embed job's database-only egress makes a hard guarantee.
+    embed_model_dir: Path = Path("/app/models/snowflake-arctic-embed-m-v2.0")
 
     backup_dir: Path = DEFAULT_BACKUP_DIR
 
@@ -1274,6 +1295,9 @@ class Settings(BaseSettings):
         "youtube_api_key",
         "youtube_summaries_api_key",
         "bot_search_hash_key",
+        "bot_translation_api_key",
+        "bot_translation_base_url",
+        "bot_translation_model",
         "postgres_container",
         "alert_chat_id",
         "telegram_alert_topic",

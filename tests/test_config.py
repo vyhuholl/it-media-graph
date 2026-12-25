@@ -1281,6 +1281,42 @@ def test_a_key_outside_its_form_is_refused(
     assert key not in said
 
 
+# Spelled out in words, as every fake secret in the suite is.
+TRANSLATION_KEY = "test-translation-key"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "BOT_TRANSLATION_API_KEY",
+        "BOT_TRANSLATION_BASE_URL",
+        "BOT_TRANSLATION_MODEL",
+    ],
+)
+def test_a_blank_translation_setting_is_unset(
+    env: pytest.MonkeyPatch, name: str
+) -> None:
+    """The line `.env.example` and the role's templates leave: no key is
+    no translator, and no address and no model are the summarizer's."""
+    env.setenv(name, "")
+    settings = build()
+    assert settings.bot_translation_api_key is None
+    assert settings.bot_translation_base_url is None
+    assert settings.bot_translation_model is None
+
+
+def test_a_translation_key_is_read_and_not_printed(
+    env: pytest.MonkeyPatch,
+) -> None:
+    env.setenv("BOT_TRANSLATION_API_KEY", TRANSLATION_KEY)
+    settings = build()
+    assert TRANSLATION_KEY not in repr(settings)
+    assert settings.bot_translation_api_key is not None
+    assert (
+        settings.bot_translation_api_key.get_secret_value() == TRANSLATION_KEY
+    )
+
+
 def test_a_stranger_gets_ten_lifetime_queries_by_default(
     env: pytest.MonkeyPatch,
 ) -> None:
@@ -1302,7 +1338,7 @@ def test_the_radar_s_defaults(env: pytest.MonkeyPatch) -> None:
         settings.youtube_radar_fallback_threshold,
         settings.youtube_radar_max_age_hours,
         settings.youtube_radar_replay_days,
-    ) == (14, 1, 0.87, 0.9, 48.0, 30.0)
+    ) == (14, 1, 0.6, 0.63, 48.0, 30.0)
     assert (
         settings.youtube_radar_quiet_from_hour,
         settings.youtube_radar_quiet_to_hour,

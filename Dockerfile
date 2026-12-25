@@ -22,25 +22,25 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --group embed
 
-# The e5-small weights, fetched once here and pinned by revision as
+# The arctic weights, fetched once here and pinned by revision as
 # everything else in this file is pinned by digest: `model_key` names
 # them, and an unpinned fetch would let upstream change the vectors
-# under that name. The int8 O4 export (235 MB, within 0.0002 cosine of
-# the fp32 one) and the tokenizer are all the wrapper loads — the
-# runtime never downloads, which the embed job's database-only egress
-# turns from a promise into a hard guarantee.
+# under that name. The int8 export (311 MB, a cosine of 0.994 from the
+# fp32 one) and the tokenizer are all the wrapper loads — the runtime
+# never downloads, which the embed job's database-only egress turns
+# from a promise into a hard guarantee.
 RUN /app/.venv/bin/python -c "\
     from huggingface_hub import snapshot_download; \
     snapshot_download(\
-        repo_id='intfloat/multilingual-e5-small', \
-        revision='614241f622f53c4eeff9890bdc4f31cfecc418b3', \
-        allow_patterns=['onnx/model_O4.onnx', 'onnx/tokenizer.json'], \
-        local_dir='/tmp/e5-small')" \
-    && mkdir -p /app/models/multilingual-e5-small \
-    && mv /tmp/e5-small/onnx/model_O4.onnx \
-        /tmp/e5-small/onnx/tokenizer.json \
-        /app/models/multilingual-e5-small/ \
-    && rm -rf /tmp/e5-small
+        repo_id='Snowflake/snowflake-arctic-embed-m-v2.0', \
+        revision='95c2741480856aa9666782eb4afe11959938017f', \
+        allow_patterns=['onnx/model_int8.onnx', 'tokenizer.json'], \
+        local_dir='/tmp/arctic')" \
+    && mkdir -p /app/models/snowflake-arctic-embed-m-v2.0 \
+    && mv /tmp/arctic/onnx/model_int8.onnx \
+        /tmp/arctic/tokenizer.json \
+        /app/models/snowflake-arctic-embed-m-v2.0/ \
+    && rm -rf /tmp/arctic
 
 FROM python:3.14.3-slim-trixie@sha256:5e59aae31ff0e87511226be8e2b94d78c58f05216efda3b07dbbed938ec8583b
 
@@ -77,7 +77,7 @@ COPY alembic.ini ./
 COPY src ./src
 COPY --from=builder /app/.venv ./.venv
 # The model the embed commands load, at the path settings names by
-# default: /app/models/multilingual-e5-small.
+# default: /app/models/snowflake-arctic-embed-m-v2.0.
 COPY --from=builder /app/models ./models
 
 # The build checks itself, because the deploy has nowhere to install
@@ -90,8 +90,8 @@ RUN set -eux; \
     itgraph --help > /dev/null; \
     pg_dump --version | grep -q '^pg_dump (PostgreSQL) 16\.'; \
     [ "$(date +%Z)" = MSK ]; \
-    [ -s /app/models/multilingual-e5-small/model_O4.onnx ]; \
-    [ -s /app/models/multilingual-e5-small/tokenizer.json ]; \
+    [ -s /app/models/snowflake-arctic-embed-m-v2.0/model_int8.onnx ]; \
+    [ -s /app/models/snowflake-arctic-embed-m-v2.0/tokenizer.json ]; \
     command -v age; \
     command -v curl; \
     python -c "import socksio, yt_dlp; from yt_dlp.networking._helper import make_socks_proxy_opts; make_socks_proxy_opts('socks5h://itgraph:test-proxy-password@proxy.invalid:1080')"

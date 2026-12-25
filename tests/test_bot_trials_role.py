@@ -28,8 +28,8 @@ from itgraph.db.bot_trials import (
 )
 from itgraph.db.yt_radar import video_vectors
 from itgraph.embed.model import MODEL_KEY
-from itgraph.embed.rank import EVERY, ONE, _lists
-from itgraph.embed.search import _decode
+from itgraph.embed.rank import EVERY, ONE, _lists, _Phrasing
+from itgraph.embed.search import Lang, _decode
 
 BOT = "itgraph_bot"
 READER = "itgraph_reader"
@@ -175,10 +175,11 @@ def test_bot_holds_select_on_every_search_column(migrated: URL) -> None:
 def test_ranker_and_video_vectors_run_as_bot_role(migrated: URL) -> None:
     query = _decode(FakeEmbeddingModel(query=vector(1.0)).embed_query("q"))
 
-    async def run(session: AsyncSession) -> tuple[int, int, bool, bool]:
+    async def run(session: AsyncSession) -> tuple[int, int, bool, bool, int]:
+        phrased = (_Phrasing(query),)
         lists = await _lists(
             session,
-            query,
+            phrased,
             keys=EVERY,
             top=5,
             model_key=MODEL_KEY,
@@ -188,13 +189,28 @@ def test_ranker_and_video_vectors_run_as_bot_role(migrated: URL) -> None:
         )
         similar = await _lists(
             session,
-            query,
+            phrased,
             keys=ONE,
             top=5,
             model_key=MODEL_KEY,
             block=2,
             now=AT,
             without=VIDEO,
+        )
+        # The two languages' lanes, each by its phrasing and by its
+        # phrasing's words, read no table the one phrasing does not.
+        translated = await _lists(
+            session,
+            (
+                _Phrasing(query, Lang.RU, ("заметк",)),
+                _Phrasing(query, Lang.EN, ("role",)),
+            ),
+            keys=EVERY,
+            top=5,
+            model_key=MODEL_KEY,
+            block=2,
+            now=AT,
+            without=None,
         )
         vectors = await video_vectors(
             session, video_ids=[VIDEO], model_key=MODEL_KEY
@@ -205,9 +221,10 @@ def test_ranker_and_video_vectors_run_as_bot_role(migrated: URL) -> None:
             len(lists.videos[ONE[0]]),
             len(similar.videos[ONE[0]]) == 0,
             found.title is not None and found.summary is not None,
+            len(translated.videos[EVERY[0]]),
         )
 
-    assert asyncio.run(as_role(migrated, BOT, run)) == (1, 1, True, True)
+    assert asyncio.run(as_role(migrated, BOT, run)) == (1, 1, True, True, 1)
 
 
 def test_reader_selects_bot_search_trials(migrated: URL) -> None:

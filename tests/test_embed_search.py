@@ -12,13 +12,18 @@ found by its summary alone is listed with its title and no time; found
 by its title, its summary and a chunk, once, by the best; a summary of
 another model is not ranked — and, for the Russian text beside a
 summary: found by it alone, a video is listed with its title and no
-time; found by all four of its vectors, once, by the best.
+time; found by all four of its vectors, once, by the best. And what a search
+holds in memory: a kind's matrix, made unit in place — never beside a
+copy of itself.
 """
 
+import tracemalloc
 from datetime import UTC, datetime
 
+import numpy as np
 import pytest
 from embedfakes import FakeEmbeddingModel, vector
+from sqlalchemy import insert
 from ytfakes import channel_id
 
 from itgraph.db.models import (
@@ -47,7 +52,7 @@ from itgraph.embed.search import TELEGRAM, YOUTUBE, Source, search
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 YT_CHANNEL = channel_id(1)
-THE_MODEL = "multilingual-e5-small-o4"
+THE_MODEL = "snowflake-arctic-embed-m-v2.0-int8"
 
 
 # A video id as a hit's link carries it, without the time a fragment adds.
@@ -137,19 +142,19 @@ async def _seed(database: Database) -> None:
                 TgPostEmbedding(
                     channel_id=3,
                     msg_id=10,
-                    model_key="multilingual-e5-small-o4",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                     vec=vector(1.0),
                 ),
                 TgPostEmbedding(
                     channel_id=3,
                     msg_id=11,
-                    model_key="multilingual-e5-small-o4",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                     vec=vector(0.6, 0.8),
                 ),
                 TgPostEmbedding(
                     channel_id=4,
                     msg_id=20,
-                    model_key="multilingual-e5-small-o4",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                     vec=vector(0.0, 1.0),
                 ),
                 # A foreign model's vector: perfectly aligned with the
@@ -162,13 +167,13 @@ async def _seed(database: Database) -> None:
                 ),
                 YtVideoEmbedding(
                     video_id="fakevideo01",
-                    model_key="multilingual-e5-small-o4",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                     content_hash="a" * 64,
                     vec=vector(0.6, 0.8),
                 ),
                 YtVideoEmbedding(
                     video_id="fakevideo02",
-                    model_key="multilingual-e5-small-o4",
+                    model_key="snowflake-arctic-embed-m-v2.0-int8",
                     content_hash="b" * 64,
                     vec=vector(0.0, 1.0),
                 ),
@@ -780,3 +785,88 @@ async def test_a_video_found_four_times_is_listed_once_by_the_best_of_them(
     assert best.link == "https://www.youtube.com/watch?v=fakevideo12"
     assert best.body_head == "The Video Found Four Times By Its Russian Text"
     assert best.score == pytest.approx(1.0, abs=1e-3)
+
+
+# --- the memory of a kind read whole ---------------------------------------------
+
+
+# A vector at the model's width, and how many chunks make a matrix worth
+# measuring: ten thousand rows of 768 are 29 MiB.
+WIDTH = 768
+ROWS = 10_000
+
+
+async def _seed_many_chunks(database: Database) -> None:
+    """One video with ten thousand chunks, every vector twice the unit on
+    its first axis."""
+    stored = np.zeros(WIDTH, dtype="<f2")
+    stored[0] = 2.0
+    blob = stored.tobytes()
+    video = _video(9, title="A Video Of Many Chunks")
+    async with database.session() as session:
+        session.add(video)
+        await session.flush()
+        session.add(
+            YtRawSubtitle(
+                video_id=video.video_id,
+                lang=YtSubtitleLang.EN,
+                language="en",
+                kind=YtSubtitleKind.ASR,
+                lines=[{"start": 0, "duration": 900, "text": "one line"}],
+                fetched_at=NOW,
+            )
+        )
+        await session.flush()
+        session.add(
+            YtSubtitleEmbedding(
+                video_id=video.video_id,
+                lang=YtSubtitleLang.EN,
+                track_read_at=NOW,
+                model_key=THE_MODEL,
+            )
+        )
+        await session.flush()
+        await session.execute(
+            insert(YtSubtitleChunkEmbedding),
+            [
+                {
+                    "video_id": video.video_id,
+                    "chunk_no": number,
+                    "first_line": 0,
+                    "last_line": 0,
+                    "vec": blob,
+                }
+                for number in range(1, ROWS + 1)
+            ],
+        )
+
+
+async def test_a_kind_read_whole_is_made_unit_without_a_copy_of_itself(
+    database: Database,
+) -> None:
+    """The console holds a kind's whole matrix, and the subtitle chunks'
+    is the largest there is. Made unit through ``np.linalg.norm`` over
+    the axes, a second matrix the size of it stood beside the first for
+    a moment — at the model's 768 dimensions, past the heavy profile's
+    limit beside the model. So a search's peak holds one matrix and the
+    rows it came from, and never two."""
+    await _seed_many_chunks(database)
+    query = np.zeros(WIDTH, dtype="<f2")
+    query[0] = 1.0
+    model = FakeEmbeddingModel(query=query.tobytes())
+
+    tracemalloc.start()
+    try:
+        hits = await search(
+            database, model, "what the query is about", source=Source.YT
+        )
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # Twice the unit as stored, scored as the unit: the rows were made
+    # unit, and ranked.
+    assert [hit.score for hit in hits] == [pytest.approx(1.0, abs=1e-3)]
+    assert peak < 2 * ROWS * WIDTH * 4, (
+        f"the search peaked at {peak / 2**20:.0f} MiB"
+    )

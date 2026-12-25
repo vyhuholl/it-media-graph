@@ -16,7 +16,7 @@ search (``embed.search``) lists what it listed, untouched by all three.
 The query's words are looked for first (``embed.words``): in a post's
 text, in a video's title and description, in its summary with the
 Russian text beside it and in its subtitles as one text, a word held by
-more than one row in fifty of its kind left out. A row holding what
+more than one row in five hundred of its kind left out. A row holding what
 remains is ranked by the words it holds — the more, and the rarer,
 first — and a list is two rankings fused by rank, ``1 / (60 + place by
 meaning) + 1 / (60 + place by words)``, each keeping its best hundred
@@ -26,6 +26,21 @@ meaning, as any video does. Where no word is left the ranking is by
 meaning alone, as it is for ``🔎 Похожее``, which brings a vector and no
 text. The period, the language and a stranger's exclusions narrow the
 words as they narrow the meaning.
+
+A small model's meaning keeps to the query's language, and the corpus is
+lopsided. So where the bot has the query written in the other language
+too (``bot.translation``), the corpus is ranked in two lanes — a lane a
+language — and every row is scored against both phrasings as it is read.
+The rows of the channels labelled with a language are ranked by the
+query written in it: the query's own language by the query, the other by
+its translation. Rows of channels without a label stay with the query. A
+lane fills ``Все языки`` and its own language's lists, by its phrasing's
+meaning and by its phrasing's words, and a language filter reads its
+lane's. ``Все языки`` is then the two lanes fused by rank, ``1 / (60 +
+place in the lane)`` each and a tie going to the query's lane: three of
+the first six rows in each language, whatever the corpus holds. With one
+phrasing there is one lane, every row by the query, and the lists are as
+they are without a translation.
 
 The moments, languages and lengths the lists need are read once, before
 the vectors; then each block of vectors is held, scored and dropped: the
@@ -40,7 +55,8 @@ video left out.
 
 import enum
 import heapq
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -54,6 +70,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.db.models import ChannelKind, ChannelStatus
+from itgraph.db.tg_channels import CYRILLIC
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
 from itgraph.embed.radar import decode
 from itgraph.embed.search import (
@@ -68,16 +85,24 @@ from itgraph.embed.search import (
     Candidate,
     Hit,
     Lang,
-    _scored,
+    _unit_rows,
     blocks,
     lines,
 )
-from itgraph.embed.words import held, lexemes
+from itgraph.embed.words import Held, counted, held, lexemes
 
 if TYPE_CHECKING:
     from itgraph.db.session import Database
 
-__all__ = ["EVERY", "ONE", "Lists", "Period", "rank", "rank_against"]
+__all__ = [
+    "EVERY",
+    "ONE",
+    "Lists",
+    "Period",
+    "language_of",
+    "rank",
+    "rank_against",
+]
 
 # A Telegram post shorter than this, trimmed, is never a result, however
 # close it ranks: a caption alone — «.», «?», «ок» — says nothing a
@@ -94,6 +119,9 @@ HUNDRED = 100
 # words and far by meaning reach the top, and keeps the meaning's own
 # first rows there.
 FUSE = 60
+
+# A query is classed with the channels by the letters it holds.
+_CYRILLIC = re.compile(CYRILLIC)
 
 
 class Period(enum.StrEnum):
@@ -115,6 +143,9 @@ class Period(enum.StrEnum):
 
 type Key = tuple[Period, Lang]
 type RowKey = tuple[Any, ...]
+# What a list holds: a row with the place a search fused it to, where it
+# fused any.
+type Listed = tuple[Candidate, float | None]
 
 
 PERIODS: tuple[Period, ...] = (Period.ALL, Period.DAYS_7, Period.DAYS_30)
@@ -137,9 +168,10 @@ class Lists:
 
     def merged(self, period: Period, lang: Lang) -> list[Hit]:
         """The two lists of a pair as one, best first — posts ahead at a
-        tie, as the console's stable sort keeps them. By the place a
-        search that found words fused each row to; by the score, where
-        none was found."""
+        tie, as the console's stable sort keeps them. By one place a
+        search fused each row to: by meaning and by words where words
+        were found, over the two languages' lanes under ``Все языки``
+        where the query was translated; by the score, where neither."""
         both = (*self.posts[period, lang], *self.videos[period, lang])
         return sorted(
             both,
@@ -372,6 +404,135 @@ class _Narrow:
         }
 
 
+@dataclass(frozen=True)
+class _Phrasing:
+    """A query as written in one language: its vector, the lexemes of its
+    words, and the language of the channels whose rows it ranks — ``ru``
+    or ``en`` where a search has both phrasings, and ``None`` where one
+    ranks every row."""
+
+    vector: NDArray[np.float32]
+    language: Lang | None = None
+    words: Sequence[str] = ()
+
+
+class _Lane:
+    """One phrasing of a query at work: the lists it fills, and what they
+    need to be filled.
+
+    A row of a channel labelled with the phrasing's language is the
+    lane's. A row of a channel without a label — or labelled otherwise —
+    is the query's lane's, the first: nothing says which phrasing fits it,
+    and it was ranked by the query before any was translated. A lane of
+    no language ranks every row, and fills every list.
+
+    Where a word of the phrasing is held anywhere, every list of both
+    platforms keeps the best hundred of each ranking and comes out fused:
+    ``All`` merges a pair by the place a row was fused to, and a kind
+    with no word left keeps the meaning's term alone. The video kinds are
+    read deeper for it; the posts never are.
+    """
+
+    def __init__(
+        self,
+        phrasing: _Phrasing,
+        words: Held,
+        keys: Sequence[Key],
+        top: int,
+        now: datetime,
+    ) -> None:
+        self.vector = phrasing.vector
+        self.language = phrasing.language
+        self.keys = _lane_keys(keys, phrasing.language)
+        self.key_set = frozenset(self.keys)
+        self.words = words
+        fused = bool(words)
+        self.depth = max(HUNDRED, top) if fused else top
+        self.posts = _Narrow(self.keys, top, now, words=fused)
+        self.chunks = _Narrow(self.keys, self.depth, now)
+        self.videos = _Narrow(self.keys, top, now, words=fused)
+        # What a row holding a word scores by meaning.
+        self.scored: dict[RowKey, float] = {}
+        self.by_video_of: dict[Key, dict[str, Candidate]] = {}
+
+    def takes(self, language: Lang | None) -> bool:
+        """Whether a row of a channel so labelled is the lane's."""
+        return (
+            self.language is None
+            or language is None
+            or language is self.language
+        )
+
+    def rank_videos(
+        self,
+        titles: _Narrow,
+        summaries: _Narrow,
+        russian: _Narrow,
+        kept: Callable[[str], _Video | None],
+    ) -> None:
+        """Offer the videos: a video is one candidate by the best of its
+        four vectors — the kinds' order at a tie, as the console's — and a
+        list of videos is their order by meaning, fused with the videos
+        holding the phrasing's words."""
+        best_of = [
+            narrow.ranked()
+            for narrow in (titles, summaries, russian, self.chunks)
+        ]
+        for key in self.keys:
+            by_video: dict[str, Candidate] = {}
+            for ranked_kind in best_of:
+                for ranked in ranked_kind[key]:
+                    video = ranked.key[0]
+                    assert isinstance(video, str)
+                    if (
+                        video not in by_video
+                        or ranked.score > by_video[video].score
+                    ):
+                        by_video[video] = Candidate(
+                            ranked.score, YOUTUBE, ranked.key
+                        )
+            # Offered best first, so that read order is the meaning's.
+            for candidate in sorted(
+                by_video.values(), key=lambda one: one.score, reverse=True
+            ):
+                self.videos.offer_in(key, candidate.score, (candidate.key[0],))
+            self.by_video_of[key] = by_video
+        # The videos holding words, offered by key: a tie between them by
+        # the words and by meaning is read in the order the vectors come.
+        for video, held_words in sorted(self.words.videos.items()):
+            meta = kept(video)
+            if (
+                meta is None
+                or not self.takes(meta.language)
+                or (video,) not in self.scored
+            ):
+                continue
+            self.videos.offer_words(
+                (
+                    len(held_words),
+                    self.words.weigh(YOUTUBE, held_words),
+                    self.scored[(video,)],
+                ),
+                self.scored[(video,)],
+                (video,),
+                meta.moment,
+                meta.language,
+            )
+
+    def listed(self, key: Key) -> list[Listed]:
+        """One of the lane's lists: its posts and then its videos, best
+        first, each with the place the lane fused it to where words were
+        found."""
+        by_video = self.by_video_of[key]
+        return [
+            (Candidate(ranked.score, TELEGRAM, ranked.key), ranked.fused)
+            for ranked in self.posts.ranked()[key]
+        ] + [
+            (by_video[ranked.key[0]], ranked.fused)
+            for ranked in self.videos.ranked()[key]
+        ]
+
+
 # The channels a stranger can open a post of: a seed's, no vacancy feed's,
 # and with a username — a post of a channel without one opens for its
 # members alone.
@@ -430,17 +591,75 @@ def _language(value: object) -> Lang | None:
     return Lang(label) if label in ("en", "ru") else None
 
 
+def language_of(text: str) -> Lang:
+    """The language a text is classed with, by the rule that labels the
+    channels: Russian where it holds a Cyrillic letter, and English where
+    it holds none — whatever else it holds."""
+    return Lang.RU if _CYRILLIC.search(text) else Lang.EN
+
+
+def _lane_keys(keys: Sequence[Key], language: Lang | None) -> tuple[Key, ...]:
+    """The lists a lane fills: ``Все языки`` and its own language's where
+    it has one, and every list where it has none."""
+    if language is None:
+        return tuple(keys)
+    return tuple(
+        (period, lang) for period, lang in keys if lang in (Lang.ALL, language)
+    )
+
+
+def _one_value(listed: Sequence[Listed]) -> list[Listed]:
+    """A lane's posts and videos as one order, best first: by the place
+    its words fused a row to where any were found, and by the score where
+    none were — as ``Lists.merged`` orders a list, posts first at a
+    tie."""
+    return sorted(
+        listed,
+        key=lambda row: row[1] if row[1] is not None else row[0].score,
+        reverse=True,
+    )
+
+
+def _balanced(
+    lanes: Sequence[Sequence[Listed]], top: int
+) -> list[tuple[Candidate, float]]:
+    """``Все языки`` from what each lane made of it: every lane's posts
+    and videos as one order by one value, and the lanes fused by rank —
+    a row's place in its lane worth ``1 / (FUSE + place)``, a tie going
+    to the query's lane, the first. The best ``top`` are exact: the best
+    twenty of a union lie among the best twenty of its parts."""
+    fused: dict[RowKey, float] = {}
+    # Where a row was placed: its lane, and its place in it.
+    placed: dict[RowKey, tuple[int, int]] = {}
+    order: list[Candidate] = []
+    for lane, listed in enumerate(lanes):
+        for place, (candidate, _) in enumerate(_one_value(listed)[:top], 1):
+            if candidate.key not in fused:
+                order.append(candidate)
+            fused[candidate.key] = fused.get(candidate.key, 0.0) + 1 / (
+                FUSE + place
+            )
+            placed.setdefault(candidate.key, (lane, place))
+    return [
+        (candidate, fused[candidate.key])
+        for candidate in sorted(
+            order, key=lambda one: (-fused[one.key], placed[one.key])
+        )
+    ][:top]
+
+
 def _scored_block(
-    rows: Sequence[Row[Any]], query: NDArray[np.float32]
+    rows: Sequence[Row[Any]], queries: NDArray[np.float32]
 ) -> NDArray[np.float32]:
-    """A block's rows made unit and scored against the query: the stored
-    vector was unit before float16 rounded it."""
+    """A block's rows made unit and scored against every phrasing — a
+    column a phrasing: the stored vector was unit before float16 rounded
+    it."""
     flat = np.frombuffer(
         b"".join(row.vec for row in rows), dtype="<f2"
     ).astype(np.float32)
     matrix = flat.reshape(len(rows), -1)
     matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
-    return matrix @ query
+    return matrix @ queries
 
 
 def _best_per_video(
@@ -460,7 +679,7 @@ def _best_per_video(
 
 async def _lists(
     session: AsyncSession,
-    query: NDArray[np.float32],
+    phrasings: Sequence[_Phrasing],
     *,
     keys: Sequence[Key],
     top: int,
@@ -468,11 +687,10 @@ async def _lists(
     block: int,
     now: datetime,
     without: str | None,
-    query_words: Sequence[str] = (),
 ) -> Lists:
-    """Rank the corpus against ``query`` into the lists ``keys`` name,
-    leaving the video ``without`` out — by meaning and by ``query_words``
-    together, where any row holds them."""
+    """Rank the corpus into the lists ``keys`` name — in a lane a
+    phrasing, by meaning and by its words together — leaving the video
+    ``without`` out."""
     channels = {
         tg_id: _language(language)
         for tg_id, language in await session.execute(_KEPT_CHANNELS)
@@ -495,167 +713,176 @@ async def _lists(
 
     # The words before the vectors: a probe reads a few rows from an
     # index, and what it finds decides how deep a list keeps its meaning.
-    words = await held(
-        session,
-        query_words,
-        channels=kept_ids,
-        posts=len(posts_meta),
-        model_key=model_key,
+    # The three counts a search reads are every phrasing's, read once.
+    counts = (
+        await counted(session, model_key)
+        if any(phrasing.words for phrasing in phrasings)
+        else None
     )
-    # Where a word is held anywhere, every list of both platforms keeps
-    # the best hundred of each ranking and comes out fused: `All` merges
-    # a pair by the place a row was fused to, and a kind with no word
-    # left keeps the meaning's term alone.
-    fused = bool(words)
-    depth = max(HUNDRED, top) if fused else top
-    # What a row holding a word scores by meaning.
-    scored: dict[RowKey, float] = {}
+    lanes = [
+        _Lane(
+            phrasing,
+            await held(
+                session,
+                phrasing.words,
+                channels=kept_ids,
+                posts=len(posts_meta),
+                model_key=model_key,
+                counts=counts,
+            ),
+            keys,
+            top,
+            now,
+        )
+        for phrasing in phrasings
+    ]
+    # The vectors are read once, and every row is scored against every
+    # phrasing as it comes: a column a phrasing.
+    queries = np.column_stack([lane.vector for lane in lanes])
 
-    posts = _Narrow(keys, top, now, words=fused)
     async for rows in blocks(
         session, _POSTS, model_key, block=block, channels=kept_ids
     ):
-        scores = _scored_block(rows, query)
-        if words.posts:
-            # A held post's score by meaning, found by its place among
-            # the block's rows.
-            at = {
-                (row[0], row[1]): index
-                for index, row in enumerate(rows)
-                if (row[0], row[1]) in words.posts
-            }
-            for key in at:
-                scored[key] = float(scores[at[key]])
-        for index in np.flatnonzero(scores >= posts.floor):
-            pos = int(index)
-            key = (rows[pos][0], rows[pos][1])
-            meta = posts_meta.get(key)
-            if meta is None or meta.length < MIN_POST:
-                continue
-            posts.offer(float(scores[pos]), key, meta.moment, meta.language)
+        scores = _scored_block(rows, queries)
+        for at_lane, lane in enumerate(lanes):
+            column = scores[:, at_lane]
+            if lane.words.posts:
+                # A held post's score by meaning, found by its place
+                # among the block's rows.
+                at = {
+                    (row[0], row[1]): index
+                    for index, row in enumerate(rows)
+                    if (row[0], row[1]) in lane.words.posts
+                }
+                for key in at:
+                    lane.scored[key] = float(column[at[key]])
+            for index in np.flatnonzero(column >= lane.posts.floor):
+                pos = int(index)
+                key = (rows[pos][0], rows[pos][1])
+                meta = posts_meta.get(key)
+                if (
+                    meta is None
+                    or meta.length < MIN_POST
+                    or not lane.takes(meta.language)
+                ):
+                    continue
+                lane.posts.offer(
+                    float(column[pos]), key, meta.moment, meta.language
+                )
     # The rows holding words, offered by key: a tie between them by the
     # words and by meaning is read in the order the vectors come.
-    for key, held_words in sorted(words.posts.items()):
-        meta = posts_meta.get(key)
-        if meta is None or meta.length < MIN_POST or key not in scored:
-            continue
-        posts.offer_words(
-            (len(held_words), words.weigh(TELEGRAM, held_words), scored[key]),
-            scored[key],
-            key,
-            meta.moment,
-            meta.language,
-        )
+    for lane in lanes:
+        for key, held_words in sorted(lane.words.posts.items()):
+            meta = posts_meta.get(key)
+            if (
+                meta is None
+                or meta.length < MIN_POST
+                or key not in lane.scored
+                or not lane.takes(meta.language)
+            ):
+                continue
+            lane.posts.offer_words(
+                (
+                    len(held_words),
+                    lane.words.weigh(TELEGRAM, held_words),
+                    lane.scored[key],
+                ),
+                lane.scored[key],
+                key,
+                meta.moment,
+                meta.language,
+            )
 
-    chunks = _Narrow(keys, depth, now)
-
-    def offer_chunk(best: _ChunkBest) -> None:
+    def offer_chunk(lane: _Lane, best: _ChunkBest) -> None:
         video, score, chunk_no = best
         meta = kept(video)
-        if meta is None or score < chunks.floor:
+        if (
+            meta is None
+            or score < lane.chunks.floor
+            or not lane.takes(meta.language)
+        ):
             return
-        chunks.offer(score, (video, chunk_no), meta.moment, meta.language)
+        lane.chunks.offer(score, (video, chunk_no), meta.moment, meta.language)
 
     # A video's chunks cut by a block's edge are settled across the two:
     # the last video of a block waits for the first of the next.
-    carried: _ChunkBest | None = None
+    carried: list[_ChunkBest | None] = [None] * len(lanes)
     async for rows in blocks(session, _CHUNKS, model_key, block=block):
-        bests = _best_per_video(rows, _scored_block(rows, query))
-        # A video's best chunk of the block, carried ones included: the
-        # most it scores by meaning anywhere.
-        for video, score, _chunk_no in bests:
-            if video in words.videos:
-                scored[(video,)] = max(scored.get((video,), -inf), score)
-        if carried is not None:
-            if bests[0][0] == carried[0]:
-                if carried[1] > bests[0][1]:
-                    bests[0] = carried
-            else:
-                offer_chunk(carried)
-        carried = bests.pop()
-        for best in bests:
-            offer_chunk(best)
-    if carried is not None:
-        offer_chunk(carried)
+        scores = _scored_block(rows, queries)
+        for at_lane, lane in enumerate(lanes):
+            # A video's best chunk of the block: the most it scores by
+            # meaning anywhere.
+            bests = _best_per_video(rows, scores[:, at_lane])
+            for video, score, _chunk_no in bests:
+                if video in lane.words.videos:
+                    video_key = (video,)
+                    lane.scored[video_key] = max(
+                        lane.scored.get(video_key, -inf), score
+                    )
+            carried_best = carried[at_lane]
+            if carried_best is not None:
+                if bests[0][0] == carried_best[0]:
+                    if carried_best[1] > bests[0][1]:
+                        bests[0] = carried_best
+                else:
+                    offer_chunk(lane, carried_best)
+            carried[at_lane] = bests.pop()
+            for best in bests:
+                offer_chunk(lane, best)
+    for lane, carried_best in zip(lanes, carried, strict=True):
+        if carried_best is not None:
+            offer_chunk(lane, carried_best)
 
     # Titles with descriptions, summaries and the Russian text beside
-    # them are few, and read whole as the console reads them.
-    whole: list[_Narrow] = []
+    # them are few, and read whole as the console reads them — once,
+    # scored against every phrasing.
+    whole: list[list[_Narrow]] = []
     for kind in (_VIDEOS, _SUMMARIES, _SUMMARIES_RU):
-        narrow = _Narrow(keys, depth, now)
-        scored_kind = await _scored(session, kind, query, model_key)
-        if words.videos:
-            for place, scored_key in enumerate(scored_kind.keys):
-                if scored_key[0] in words.videos:
-                    scored[(scored_key[0],)] = max(
-                        scored.get((scored_key[0],), -inf),
-                        float(scored_kind.scores[place]),
-                    )
-        for index in np.flatnonzero(scored_kind.scores >= narrow.floor):
-            found_video = scored_kind.keys[index][0]
-            assert isinstance(found_video, str)
-            video_meta = kept(found_video)
-            if video_meta is None:
-                continue
-            narrow.offer(
-                float(scored_kind.scores[index]),
-                (found_video,),
-                video_meta.moment,
-                video_meta.language,
-            )
-        whole.append(narrow)
-    titles, summaries, russian = whole
+        read = await _unit_rows(session, kind, model_key)
+        scores = (
+            read.vectors @ queries
+            if read.keys
+            else np.empty((0, len(lanes)), dtype=np.float32)
+        )
+        narrows: list[_Narrow] = []
+        for at_lane, lane in enumerate(lanes):
+            narrow = _Narrow(lane.keys, lane.depth, now)
+            column = scores[:, at_lane]
+            if lane.words.videos:
+                for place, found in enumerate(read.keys):
+                    if found[0] in lane.words.videos:
+                        video_key = (found[0],)
+                        lane.scored[video_key] = max(
+                            lane.scored.get(video_key, -inf),
+                            float(column[place]),
+                        )
+            for index in np.flatnonzero(column >= narrow.floor):
+                found_video = read.keys[index][0]
+                assert isinstance(found_video, str)
+                video_meta = kept(found_video)
+                if video_meta is None or not lane.takes(video_meta.language):
+                    continue
+                narrow.offer(
+                    float(column[index]),
+                    (found_video,),
+                    video_meta.moment,
+                    video_meta.language,
+                )
+            narrows.append(narrow)
+        whole.append(narrows)
+    for at_lane, lane in enumerate(lanes):
+        titles, summaries, russian = (narrows[at_lane] for narrows in whole)
+        lane.rank_videos(titles, summaries, russian, kept)
 
-    # A video is one candidate by the best of its four vectors — the
-    # kinds' order at a tie, as the console's — and a list of videos
-    # their order by meaning, fused with the videos holding words.
-    videos = _Narrow(keys, top, now, words=fused)
-    by_video_of: dict[Key, dict[str, Candidate]] = {}
+    # The lists: a language filter's are its lane's, and `Все языки`,
+    # where there are two lanes, is both of them fused by rank.
+    candidates: dict[Key, Sequence[Listed]] = {}
     for key in keys:
-        by_video: dict[str, Candidate] = {}
-        for narrow in (titles, summaries, russian, chunks):
-            for ranked in narrow.ranked()[key]:
-                video = ranked.key[0]
-                assert isinstance(video, str)
-                if (
-                    video not in by_video
-                    or ranked.score > by_video[video].score
-                ):
-                    by_video[video] = Candidate(
-                        ranked.score, YOUTUBE, ranked.key
-                    )
-        # Offered best first, so that read order is the meaning's.
-        for candidate in sorted(
-            by_video.values(), key=lambda one: one.score, reverse=True
-        ):
-            videos.offer_in(key, candidate.score, (candidate.key[0],))
-        by_video_of[key] = by_video
-    for video, held_words in sorted(words.videos.items()):
-        video_meta = kept(video)
-        if video_meta is None or (video,) not in scored:
-            continue
-        videos.offer_words(
-            (
-                len(held_words),
-                words.weigh(YOUTUBE, held_words),
-                scored[(video,)],
-            ),
-            scored[(video,)],
-            (video,),
-            video_meta.moment,
-            video_meta.language,
+        holding = [lane.listed(key) for lane in lanes if key in lane.key_set]
+        candidates[key] = (
+            holding[0] if len(holding) == 1 else _balanced(holding, top)
         )
 
-    candidates: dict[Key, list[tuple[Candidate, float | None]]] = {}
-    for key in keys:
-        by_video = by_video_of[key]
-        candidates[key] = [
-            (Candidate(ranked.score, TELEGRAM, ranked.key), ranked.fused)
-            for ranked in posts.ranked()[key]
-        ] + [
-            (by_video[ranked.key[0]], ranked.fused)
-            for ranked in videos.ranked()[key]
-        ]
     # The lines of every list read once, for the union of their keys.
     unique: dict[RowKey, Candidate] = {}
     for listed in candidates.values():
@@ -682,26 +909,52 @@ async def rank(
     model: EmbeddingModel,
     query: str,
     *,
+    translated: str | None = None,
     top: int = 20,
     model_key: str = MODEL_KEY,
     block: int = BLOCK,
     now: datetime | None = None,
 ) -> Lists:
     """The corpus ranked against ``query`` — by its meaning and by its
-    words together — into every list a results message's rows can ask
-    for; a period counts back from ``now``."""
+    words together, into every list a results message's rows can ask
+    for; a period counts back from ``now``.
+
+    Where ``translated`` is the query written in the other language, the
+    channels of that language are ranked by it, and ``Все языки`` is the
+    two languages' rankings fused by rank.
+    """
     vector = decode(model.embed_query(query))
     async with database.session() as session:
+        words = await lexemes(session, query)
+        at = now or datetime.now(UTC)
+        if translated is None:
+            return await _lists(
+                session,
+                (_Phrasing(vector, None, words),),
+                keys=EVERY,
+                top=top,
+                model_key=model_key,
+                block=block,
+                now=at,
+                without=None,
+            )
+        own = language_of(query)
         return await _lists(
             session,
-            vector,
+            (
+                _Phrasing(vector, own, words),
+                _Phrasing(
+                    decode(model.embed_query(translated)),
+                    Lang.EN if own is Lang.RU else Lang.RU,
+                    await lexemes(session, translated),
+                ),
+            ),
             keys=EVERY,
             top=top,
             model_key=model_key,
             block=block,
-            now=now or datetime.now(UTC),
+            now=at,
             without=None,
-            query_words=await lexemes(session, query),
         )
 
 
@@ -721,7 +974,7 @@ async def rank_against(
     async with database.session() as session:
         return await _lists(
             session,
-            vector,
+            (_Phrasing(vector, None),),
             keys=tuple(keys),
             top=top,
             model_key=model_key,

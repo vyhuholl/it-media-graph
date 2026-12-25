@@ -192,6 +192,20 @@ __itgraph_end_sessions: >-
 __itgraph_database_url: >-
   postgresql+asyncpg://{{ itgraph_db_user }}:{{ itgraph_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
 
+# The search's translation, where a key is given: the model the summaries use,
+# by the address and the name that pass is given, so that the bot asks the model
+# the summaries ask and a change of theirs in the vault is the bot's too. The
+# bot's pod holds none of that pass's Secret, and the code's fallback is its own
+# default address — which would carry a key made for another provider there. The
+# suite's stand-in stands in for the address where one is given. Nothing where no
+# key is: no translator is built, and a run without a key writes nothing of this.
+__itgraph_translation_config:
+  BOT_TRANSLATION_BASE_URL: >-
+    {{ itgraph_bot_translation_api_url
+       if itgraph_bot_translation_api_url | length > 0
+       else itgraph_yt_summaries_base_url }}
+  BOT_TRANSLATION_MODEL: "{{ itgraph_yt_summaries_model }}"
+
 # Not secret, and read by every application pod.
 __itgraph_config: >-
   {{ {
@@ -285,8 +299,8 @@ __itgraph_secrets:
     PROXY_PASSWORD: "{{ itgraph_tg_proxy_password }}"
   # DATABASE_URL, and no other: this pod's one URL is its own role's. The chat
   # id and the three topic ids are the chat's inseparable shape: the bot's pod
-  # always holds all four. The webhook's token is added below, where the bot
-  # has a route.
+  # always holds all four. The webhook's token and the search's translation key
+  # are added below: where the bot has a route, and where a key is given.
   itgraph-bot:
     DATABASE_URL: >-
       postgresql+asyncpg://itgraph_bot:{{ itgraph_bot_postgres_password }}@{{ __itgraph_database_host }}:5432/{{ itgraph_db_name }}
@@ -363,6 +377,14 @@ __itgraph_route_goes: >-
 __itgraph_webhook_secret_key:
   itgraph-bot:
     TELEGRAM_WEBHOOK_SECRET: "{{ itgraph_webhook_secret }}"
+# The search's translation key, in the bot's Secret alone and only where one is
+# given: whoever holds it spends the model account's quota or money. Empty, the
+# default, is no translator and a search as it is without a translation; a test
+# environment may hold the bot's own, as it holds its token. Summed with the
+# rest of that Secret, so a new one restarts the bot and nothing else.
+__itgraph_translation_secret_key:
+  itgraph-bot:
+    BOT_TRANSLATION_API_KEY: "{{ itgraph_bot_translation_api_key }}"
 __itgraph_all_secrets: >-
   {{ __itgraph_secrets
      | combine(__itgraph_offsite_secret if __itgraph_has_offsite | bool else {})
@@ -370,6 +392,8 @@ __itgraph_all_secrets: >-
      | combine(__itgraph_yt_exit_secret if __itgraph_has_yt | bool else {})
      | combine(__itgraph_yt_summaries_secret if __itgraph_has_summaries | bool else {})
      | combine(__itgraph_webhook_secret_key if __itgraph_has_webhook | bool else {},
+               recursive=True)
+     | combine(__itgraph_translation_secret_key if itgraph_bot_translation_api_key | length > 0 else {},
                recursive=True) }}
 
 # Each proxy: its name, the password of its SOCKS input, its one outbound, and
@@ -439,7 +463,9 @@ __itgraph_backups_volume: {name: backups, persistentVolumeClaim: {claimName: itg
 # What a pod may reach, by label: database, telegram, youtube, internet. Nothing
 # else leaves a pod but DNS (templates/network-policies.yaml.j2). `telegram`
 # and `youtube` each name a proxy: the collector's and the subtitles', and no
-# pod carries both.
+# pod carries both. `internet` is the summaries pass's — its provider — and the
+# bot's: the Bot API, and the language model its search asks for a query's
+# translation, `api.z.ai` where no other address is given (bot/translation.py).
 __itgraph_may_reach_database: {"itgraph/database": "true"}
 __itgraph_may_reach_tg: {"itgraph/telegram": "true"}
 __itgraph_may_reach_yt: {"itgraph/youtube": "true"}
@@ -570,21 +596,23 @@ __itgraph_job_resources:
   limits: {memory: 1Gi}
 # The heavy profile carries the console, the baselines' fit and the
 # migrations. The console's ceiling is set by `itgraph search`: the
-# model (675 MiB) plus every vector as one float32 matrix, read in
-# blocks, a result's own fields read after the ranking. At the end of
-# the subtitles backfill that is 1,050k rows — posts, videos and
-# subtitle chunks — or 1.6 GB of matrix, about 2.5 GB together, and the
-# corpus grows by some 5 MB a day.
+# model, plus a kind's every vector as one float32 matrix — the largest
+# is the subtitle chunks' — made unit in place and read in blocks, a
+# result's own fields read after the ranking. At the end of the subtitles
+# backfill that is 780k chunks, or 2.2 GB of matrix at the model's 768
+# dimensions, about 3 GB together with the model, and the corpus grows
+# by some 10 MB a day.
 __itgraph_heavy_job_resources:
   requests: {cpu: 100m, memory: 256Mi}
   limits: {memory: 4Gi}
 # The embedding pass: CPU-bound on four ONNX threads, with the model
-# and a batch of texts in memory — measured on the collection host,
-# the loaded model takes 675 MiB and every text in the batch ~22 MiB
-# more, so the 64-text batch peaks just over 2 GiB and the limit
-# carries it with headroom. A CPU limit, unlike every other job's,
-# because this one would otherwise take the node's every core for its
-# run; 4 matches the wrapper's thread count.
+# and a run of texts in memory — measured on the collection host, a run
+# of eight long texts peaks at 1.9 GiB, sixteen at 3.1 and sixty-four
+# over ten, and the speed does not depend on the run (2.9, 2.8 and 2.7
+# texts a second), so the wrapper runs eight and the limit carries it
+# with 2 GiB to spare. A CPU limit, unlike every other job's, because
+# this one would otherwise take the node's every core for its run; 4
+# matches the wrapper's thread count.
 __itgraph_embed_resources:
   requests: {cpu: 1, memory: 2Gi}
   limits: {cpu: 4, memory: 4Gi}
@@ -751,11 +779,11 @@ __itgraph_cronjobs_always:
     # Twenty-three hours, as the baselines': a host down overnight
     # starts the missed run when it is back, the same day.
     starting_deadline: 82800
-    # Twelve hours: the nightly increment is minutes, but the corpus's
-    # first backfill — and a model change re-embeds everything the same
-    # way — measured nine hours on four threads, and a burst day of
-    # walks must fit inside one run too.
-    active_deadline: 43200
+    # An input, twelve hours by default: the nightly increment is
+    # minutes to a few hours, and the corpus's first backfill — and a
+    # model change, which re-embeds everything in this job's own run,
+    # for days — is what raises it.
+    active_deadline: "{{ itgraph_embed_active_deadline | int }}"
     labels: "{{ __itgraph_may_reach_database }}"
     containers:
       - name: itgraph

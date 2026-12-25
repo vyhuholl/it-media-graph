@@ -36,9 +36,19 @@ and its time together, so the reading's time names its content. A video
 is chunked whole and written in one commit with a few others — its row
 replaced, which takes the old chunks with it, and the new chunks after
 — so a run that dies inside a video leaves nothing half of it.
+
+The order of a run is the selections', one drained before the next:
+the posts, the videos' texts, the summaries, and then the tracks. A
+night's increment is minutes in each, and the order is felt only where
+more is due than one pass of a selection covers — a model change, which
+makes every kind the whole corpus. The texts a search lists beside the
+fragments are then hours of the model's time and the tracks' chunks
+days, so no track is chunked while a text is waiting. The tracks due
+are taken newest-read first: a track read a moment ago goes in the next
+turn, and nothing waits behind the backlog.
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -63,18 +73,18 @@ from itgraph.db.yt_videos import YtVideoLookupError
 from itgraph.embed.chunks import Chunk, chunk
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
 
-# The design's batch: minutes of work on four threads, one commit's
-# worth of loss on an interrupt — and a memory the job's limit carries:
-# measured on the collection host, the loaded model takes 675 MiB and
-# each text in the batch ~22 MiB more, so 256 peaked at 9.1 GiB and was
-# OOM-killed inside the 4 Gi the job allows, while 64 stays under
-# 2.1 GiB. A chunk that fills the window costs what a text does.
+# The rows of one selection and one commit: minutes of work on four
+# threads, and one commit's worth of loss on an interrupt. Memory is not
+# the batch's but the wrapper's run (`embed.model.RUN`): a batch's texts
+# reach the model eight at a time, sorted by their tokens, however many
+# of them a batch holds. A chunk that fills the window costs what a
+# text does.
 BATCH = 64
 
 # Videos whose subtitle chunks are written in one commit: what an
 # interrupted run loses is at most these, minutes of work on the longest
-# tracks. Their chunks reach the model in batches of ``BATCH`` all the
-# same, the bound being on memory.
+# tracks. Their chunks reach the model a call of ``BATCH`` pieces, eight
+# at a time inside a call.
 TRACKS = 4
 
 # `yt_text` for Postgres: the title alone when there is no description,
@@ -155,7 +165,7 @@ _DUE_TRACKS = text(
         OR e.lang IS DISTINCT FROM searchable.lang
         OR e.track_read_at IS DISTINCT FROM searchable.track_read_at
         OR e.model_key != :model_key
-     ORDER BY searchable.track_read_at, searchable.video_id
+     ORDER BY searchable.track_read_at DESC, searchable.video_id
      LIMIT :tracks
 """
 )
@@ -327,7 +337,7 @@ async def due_tracks(
 ) -> list[DueTrack]:
     """Up to ``tracks`` videos whose subtitles are due: never chunked, or
     chunked from another track, another reading of the track or another
-    model. The oldest read comes first."""
+    model. The newest read comes first, and at a tie the video's id."""
     rows = await session.execute(
         _DUE_TRACKS, {"model_key": model_key, "tracks": tracks}
     )
@@ -505,6 +515,93 @@ async def _write_tracks(
     )
 
 
+async def _embed_due_posts(
+    session: AsyncSession, model: EmbeddingModel, model_key: str, batch: int
+) -> int:
+    """Up to ``batch`` due posts, embedded and committed; how many."""
+    due = await due_posts(session, model_key, batch)
+    if due:
+        await _upsert_posts(
+            session,
+            due,
+            model.embed_passages([row.body for row in due]),
+            model_key,
+        )
+        await session.commit()
+    return len(due)
+
+
+async def _embed_due_videos(
+    session: AsyncSession, model: EmbeddingModel, model_key: str, batch: int
+) -> int:
+    """Up to ``batch`` due videos' texts, embedded and committed; how many."""
+    due = await due_videos(session, model_key, batch)
+    if due:
+        await _upsert_videos(
+            session,
+            due,
+            model.embed_passages([row.body for row in due]),
+            model_key,
+        )
+        await session.commit()
+    return len(due)
+
+
+async def _embed_due_summaries(
+    session: AsyncSession, model: EmbeddingModel, model_key: str, batch: int
+) -> int:
+    """Up to ``batch`` due summaries, embedded whole and committed; how
+    many."""
+    due = await due_summaries(session, model_key, batch)
+    if due:
+        await _write_summaries(
+            session, due, _embed_summaries(model, due), model_key
+        )
+        await session.commit()
+    return len(due)
+
+
+# One text selection of a run's: a batch embedded and committed, and how
+# many rows it held.
+_DueBatch = Callable[[AsyncSession, EmbeddingModel, str, int], Awaitable[int]]
+
+
+async def _chunk_due_tracks(
+    session: AsyncSession,
+    model: EmbeddingModel,
+    model_key: str,
+    batch: int,
+    tracks: int,
+) -> tuple[int, int]:
+    """The due videos chunked, up to ``tracks`` a turn and a turn a
+    commit, until none is due: how many videos were, and their chunks."""
+    videos = chunks = 0
+    while True:
+        written: list[
+            tuple[DueTrack, datetime, list[tuple[Chunk, bytes]]]
+        ] = []
+        for due in await due_tracks(session, model_key, tracks):
+            # The row as it is now, lines and time of one reading: a
+            # track replaced between the selection and here is
+            # chunked as its new self, and recorded at its new time.
+            stored = await session.get(YtRawSubtitle, (due.video_id, due.lang))
+            if stored is None:
+                continue  # gone between the two: nothing to chunk
+            written.append(
+                (
+                    due,
+                    stored.fetched_at,
+                    _embed_chunks(model, stored.lines, batch),
+                )
+            )
+        if not written:
+            return videos, chunks
+        await _write_tracks(session, written, model_key)
+        await session.commit()
+        videos += len(written)
+        chunks += sum(len(pieces) for _, _, pieces in written)
+
+
 async def run_embed(
     database: Database,
     model: EmbeddingModel,
@@ -516,78 +613,42 @@ async def run_embed(
     """Embed everything due, one committed batch at a time.
 
     A batch is lost, not the run, when the process dies mid-loop: the
-    next run's selection skips what the last commit covered. The four
-    selections interleave, so a large Telegram backfill does not hold the
-    day's YouTube texts behind it, nor a long track the day's posts.
+    next run's selection skips what the last commit covered. The
+    selections are drained one after the other — the posts, the videos'
+    texts, the summaries, and the tracks last — so that no track is
+    chunked while a text is waiting, and a burst of posts holds that
+    day's videos' texts behind it for as long as the posts take (the
+    module's docstring says why the first matters more).
 
     The channels' languages are written first, and committed on their
     own, so that a run interrupted in its first batch has still labelled
     what the collectors brought.
     """
-    posts = 0
-    videos = 0
-    summaries = 0
-    tracks_done = 0
-    chunks = 0
+
+    async def drained(embed: _DueBatch) -> int:
+        """One text selection, a batch at a time until nothing of it is
+        due; how many were embedded."""
+        total = 0
+        while count := await embed(session, model, model_key, batch):
+            total += count
+        return total
+
     async with database.session() as session:
         await label_channels(session)
         await session.commit()
-        while True:
-            due_tg = await due_posts(session, model_key, batch)
-            if due_tg:
-                vecs = model.embed_passages([row.body for row in due_tg])
-                await _upsert_posts(session, due_tg, vecs, model_key)
-                await session.commit()
-                posts += len(due_tg)
-            due_yt = await due_videos(session, model_key, batch)
-            if due_yt:
-                vecs = model.embed_passages([row.body for row in due_yt])
-                await _upsert_videos(session, due_yt, vecs, model_key)
-                await session.commit()
-                videos += len(due_yt)
-            due_sum = await due_summaries(session, model_key, batch)
-            if due_sum:
-                await _write_summaries(
-                    session,
-                    due_sum,
-                    _embed_summaries(model, due_sum),
-                    model_key,
-                )
-                await session.commit()
-                summaries += len(due_sum)
-            due_subs = await due_tracks(session, model_key, tracks)
-            written: list[
-                tuple[DueTrack, datetime, list[tuple[Chunk, bytes]]]
-            ] = []
-            for due in due_subs:
-                # The row as it is now, lines and time of one reading: a
-                # track replaced between the selection and here is
-                # chunked as its new self, and recorded at its new time.
-                stored = await session.get(
-                    YtRawSubtitle, (due.video_id, due.lang)
-                )
-                if stored is None:
-                    continue  # gone between the two: nothing to chunk
-                written.append(
-                    (
-                        due,
-                        stored.fetched_at,
-                        _embed_chunks(model, stored.lines, batch),
-                    )
-                )
-            if written:
-                await _write_tracks(session, written, model_key)
-                await session.commit()
-                tracks_done += len(written)
-                chunks += sum(len(pieces) for _, _, pieces in written)
-            if not due_tg and not due_yt and not due_sum and not due_subs:
-                return EmbedSummary(
-                    posts=posts,
-                    videos=videos,
-                    summaries=summaries,
-                    tracks=tracks_done,
-                    chunks=chunks,
-                )
+        posts = await drained(_embed_due_posts)
+        videos = await drained(_embed_due_videos)
+        summaries = await drained(_embed_due_summaries)
+        tracks_done, chunks = await _chunk_due_tracks(
+            session, model, model_key, batch, tracks
+        )
+    return EmbedSummary(
+        posts=posts,
+        videos=videos,
+        summaries=summaries,
+        tracks=tracks_done,
+        chunks=chunks,
+    )
 
 
 async def embed_recent_posts(

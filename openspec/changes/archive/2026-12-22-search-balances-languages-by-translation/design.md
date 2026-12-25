@@ -42,27 +42,30 @@ See `proposal.md` for why. What shapes the how — read on 2026-12-21 and 2026-1
 
 ### 2. The translator: one request, one attempt, five seconds
 
-`bot/translation.py` holds a `Translator` — called with a query, answering a translation or `None`:
+`bot/translation.py` holds a `Translator` — called with a query, answering a translation or why there is none: `Missing.REFUSED`, asked and unanswered, or `Missing.QUIET`, not asked. The two are what Decision 9's counters are counted by.
 
 ```
 translate(query)
   normalised = " ".join(query.split()).casefold()
   in the cache and an hour old or less  --> the cached translation, nothing sent
-  a failure in the last minute          --> None, nothing sent
+  a failure in the last minute          --> Missing.QUIET, nothing sent
   else  POST {base_url}/chat/completions
            {"model": "glm-4.7-flash", "temperature": 0, "max_tokens": 200,
+            "thinking": {"type": "disabled"},
             "messages": [system: translate the query from <language> into <other>,
                                 the translation alone, no quotes and no explanation;
                          user:   the query]}
-         within five seconds, or None
-  the answer is refused, and None returned, where it is empty, longer than three
-  times the query and forty characters, or written in the query's own script
+         within five seconds, or Missing.REFUSED
+  the answer is refused, and Missing.REFUSED returned, where it is empty, longer than
+  three times the query and forty characters, or written in the query's own script
   accepted --> kept in the cache, returned
 ```
 
 The settings are the bot's own — `bot_translation_api_key`, `bot_translation_base_url`, `bot_translation_model` — with the summarizer's endpoint and model as their defaults: the two passes hold their keys apart, as each workload holds only its own. **Without a key there is no translator**: nothing is built, nothing is sent, and the search is as today.
 
 *Why one attempt:* a reader is waiting on «🔍 Ищу…»; the summarizer's nine pauses of twenty seconds are a background pass's patience, not a search's. *Why five seconds:* a translation of 150 tokens returns in one to three; five covers a slow hour and still leaves a search under the wait a caller has. *Why the answer is refused in the query's own script:* a model asked to translate «Настройка CI/CD» that answers «Я не могу перевести» has returned a sentence in Russian; as an English phrasing it would rank nothing well, and the list would be the poorer for half its rows. *Why `casefold`:* «Ansible» asked twice is one translation.
+
+*Why `thinking` is disabled — a correction made at apply, on 2026-12-22, and not in the first draft:* GLM-4.7 thinks before it answers unless told not to. Z.AI's chat completion reference gives `thinking.type` the default `enabled` and says GLM-4.7 «will think compulsorily»; the thinking is output — seconds, and tokens of the bound — that a translation does not use, and the summarizer's provider is told the same by the role (`itgraph_yt_summaries_request_extra`, whose default is this very object). Without it the one request would likely outrun its five seconds or spend its 200 tokens before the translation, and every search would fall back.
 
 ### 3. The cache and the minute of quiet
 
@@ -117,7 +120,7 @@ The words of the query are probed once and offered to the query's lane; the word
 
 ### 8. The key, and the role
 
-One new input, `itgraph_bot_translation_api_key`, into the bot's Secret as `BOT_TRANSLATION_API_KEY`; empty by default, and the role refuses nothing when it is — a test environment may hold the bot's own credentials, as it holds its token. The bot pod already carries the `internet` label, so the role's list of what each pod reaches gains the model's host under the bot and nothing else. For the suite's stand-in, one more input, `itgraph_bot_translation_api_url` — empty by default, the summarizer's endpoint in the code — on the pattern of `itgraph_tg_api`.
+One new input, `itgraph_bot_translation_api_key`, into the bot's Secret as `BOT_TRANSLATION_API_KEY`; empty by default, and the role refuses nothing when it is — a test environment may hold the bot's own credentials, as it holds its token. The bot pod already carries the `internet` label, so the role's list of what each pod reaches gains the model's host under the bot and nothing else. For the suite's stand-in, one more input, `itgraph_bot_translation_api_url`, empty by default, on the pattern of `itgraph_tg_api`. **Where a key is given, the role also writes the summarizer's address and model into the bot's ConfigMap** — `BOT_TRANSLATION_BASE_URL`, the stand-in's address where one is given, and `BOT_TRANSLATION_MODEL` — and nothing where no key is. *Corrected at apply, on 2026-12-22, by her word (The Operator's Decisions, 5):* the first design had the code fall back on the summarizer's settings, but the bot's pod holds none of the summaries' Secret, where the role puts the summarizer's address and model, so the fallback reached the code's own defaults — right only while the vault names the same address and model, and a change of provider would have carried the new key to the default address.
 
 ### 9. What the bot counts
 
@@ -151,7 +154,7 @@ Proposed, and hers to word — Russian: «Чтобы найти и на втор
 
 ## Migration Plan
 
-No migration. The release carries the code and the role's input; the key is set in each vault by hand. Rollback is the previous tag — the lists are as they were.
+No migration. The release carries the code and the role's input; the key is set in production's vault by hand, and a test environment holds none (The Operator's Decisions, 4). Rollback is the previous tag — the lists are as they were.
 
 ## The Operator's Decisions
 
@@ -160,11 +163,14 @@ Taken on 2026-12-21 and 2026-12-22:
 1. **`Все языки` is a balance made by translating the query**, at the measured price.
 2. **One provider, GLM, with a timeout, a fallback and a cache of translations.**
 3. **The prompt's sentence**: «Бот ищет по смыслу: русским запросом найдутся и английские видео».
+4. **A test environment holds no translation key** (2026-12-22): its deploy proves the role's path with the key empty — no translator, nothing sent, the lists as before — and the model is first asked from production, where `BotStats` counts it.
+5. **The bot asks the model the summaries ask** (2026-12-22): where a translation key is given, the role writes the summarizer's address and model into the bot's ConfigMap, so that the key alone is what production's vault adds.
 
 ## Not Covered By The Requirements
 
 Chosen for her to confirm:
 
+- **Added at apply, on 2026-12-22:** the request tells the model not to think (`thinking: disabled`, Decision 2) — on the provider's reference and the summarizer's own setting. Hard-coded for the one model named; a provider that refuses the field would be a change of inputs *and* of code.
 - Five seconds and one attempt; a translation longer than three times the query and forty characters, or in the query's script, is refused (Decision 2).
 - The cache's hour and thousand entries; the minute of quiet (Decision 3).
 - The Cyrillic rule for a query's language; rows without a language stay with the query (Decisions 4 and 5).

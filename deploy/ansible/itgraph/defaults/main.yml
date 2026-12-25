@@ -10,6 +10,15 @@ itgraph_restore_allowed: false
 # The Bot API's address; empty is Telegram's own.
 itgraph_tg_api: ""
 
+# The search's translation, read by the bot alone: the key of the language
+# model the summaries use, and where it is asked. Empty key, the default, is
+# no translator, and a search as it is without a translation; where a key is
+# given, the bot is also given the summarizer's address and model, as this run
+# gives them to that pass. The end-to-end suite gives a stub's address in their
+# place.
+itgraph_bot_translation_api_key: ""
+itgraph_bot_translation_api_url: ""
+
 # The bot's public route: where Telegram posts its updates, and where its health
 # check is asked from outside. With no host there is no route, and the bot takes
 # updates by polling. A route is given only where Telegram is collected, and only
@@ -55,13 +64,22 @@ itgraph_yt_alert_topic_ru: 0
 itgraph_bot_subscribers: []
 
 # The topic radar's own numbers, read by its Job at each run. The thresholds
-# are moved after `itgraph yt radar --replay` says what another would cost.
+# are moved after `itgraph yt radar --replay` says what another would cost,
+# and are the embedding model's scale: a change of the model derives them
+# again (deploy/runbook.md, «A model changes»).
 itgraph_yt_radar_window_days: 14
 itgraph_yt_radar_max_families: 1
-itgraph_yt_radar_threshold: 0.87
-itgraph_yt_radar_fallback_threshold: 0.9
+itgraph_yt_radar_threshold: 0.6
+itgraph_yt_radar_fallback_threshold: 0.63
 itgraph_yt_radar_max_age_hours: 48
 itgraph_yt_radar_replay_days: 30
+
+# The embedding job's deadline, in seconds. Twelve hours is many nights'
+# increment; the first backfill of a database, and the re-embed a change of
+# the embedding model brings — days, at the corpus of 2026-12 — want more,
+# and the inventory sets it for such a release (deploy/runbook.md, «A model
+# changes»).
+itgraph_embed_active_deadline: 43200
 
 # The off-site store's settings, with itgraph_backup_offsite: b2.
 itgraph_b2_key_id: ""

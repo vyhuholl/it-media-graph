@@ -1,21 +1,25 @@
 """The words of a query, and which stored texts hold them.
 
-The bot's search ranks by meaning, and a small model's meaning loses a
-specific word: asked about AI agents for one configuration tool, the
-best of the texts naming the tool ranked far below the first page. So,
-before the vectors are read, the query is made into lexemes by
-PostgreSQL's own text search — its ``russian`` configuration, which
-stems both scripts, drops the function words of both, and reads
-``AI-агенты`` as ``ai-агент``, ``ai`` and ``агент`` — and each lexeme is
-looked for where the texts already are: a post's message, a video's
-title with its description, its summary with the Russian text beside
-it, and its subtitle track as one text.
+The bot's search ranks by meaning and by words together. The words came
+for a model whose meaning lost a specific word — asked about AI agents
+for one configuration tool, the best of the texts naming the tool ranked
+far below the first page — and they stay for the rare terms, where a
+meaning can still miss a word that almost no text holds. So, before the
+vectors are read, the query is made into lexemes by PostgreSQL's own
+text search — its ``russian`` configuration, which stems both scripts,
+drops the function words of both, and reads ``AI-агенты`` as
+``ai-агент``, ``ai`` and ``агент`` — and each lexeme is looked for where
+the texts already are: a post's message, a video's title with its
+description, its summary with the Russian text beside it, and its
+subtitle track as one text.
 
-A word held by more than one row in fifty of its kind is not searched
-for: it says almost nothing about a text. Each probe stops after that
-many rows and one more, so a common word costs a few rows and never the
-count of every row that holds it. A word that remains weighs the more
-the fewer rows hold it, and a row ranks by the words it holds.
+A word held by more than one row in five hundred of its kind is not
+searched for: it says almost nothing about a text, and on broad words
+the ranking by words cost the better model's meaning more than it found.
+Each probe stops after that many rows and one more, so a common word
+costs a few rows and never the count of every row that holds it. A word
+that remains weighs the more the fewer rows hold it, and a row ranks by
+the words it holds.
 
 Nothing is stored here. The words are read from an index over the text
 itself, which every write rebuilds with its row: a lexicon stored beside
@@ -31,7 +35,7 @@ subtitles are the meaning's, as of any other video.
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import TextClause, text
 from sqlalchemy.engine import Row
@@ -45,15 +49,18 @@ from itgraph.db.models import (
 )
 from itgraph.embed.search import _SUMMARIES, _VIDEOS, TELEGRAM, YOUTUBE
 
-__all__ = ["COMMON", "WORDS", "Held", "held", "lexemes"]
+__all__ = ["COMMON", "WORDS", "Counts", "Held", "counted", "held", "lexemes"]
 
 # The query's first so many lexemes are searched for: a query is a phrase,
 # and its eighth word is already an afterthought.
 WORDS = 8
 # A word held by more than one row in ``COMMON`` of its kind is not
 # searched for in that kind. The corpus grows and what is common grows
-# with it, where a number would not.
-COMMON = 50
+# with it, where a number would not. One in five hundred was measured on
+# the operator's marks beside the model the search runs: the loosest
+# bound that takes most of what the broad words cost the meaning, and
+# still holds the rare terms.
+COMMON = 500
 
 POSTS = TELEGRAM
 VIDEOS = YOUTUBE
@@ -162,6 +169,25 @@ class Held:
         return sum(self.weights[platform][word] for word in words)
 
 
+class Counts(NamedTuple):
+    """How many rows of each YouTube kind a search may list: what a
+    word's commonness is measured against."""
+
+    titles: int
+    summaries: int
+    tracks: int
+
+
+async def counted(session: AsyncSession, model_key: str) -> Counts:
+    """The three counts, read once for every phrasing of a search: the
+    posts are counted by the ranker, which reads them for their
+    moments."""
+    titles, summaries, tracks = (
+        await session.execute(_COUNTS, {"model_key": model_key})
+    ).one()
+    return Counts(titles, summaries, tracks)
+
+
 async def lexemes(session: AsyncSession, query: str) -> list[str]:
     """The query's lexemes, as PostgreSQL's text search makes them: each
     once, the first ``WORDS`` in the query's order.
@@ -182,24 +208,27 @@ async def held(
     channels: Sequence[int],
     posts: int,
     model_key: str,
+    counts: Counts | None = None,
 ) -> Held:
     """Probe the four kinds for each of ``words``, among the posts of
     ``channels`` — ``posts`` rows with a vector — and the texts whose
     vectors were made by ``model_key``.
 
     A word is probed a kind at a time, stopping after the kind's bound —
-    its rows in fifty, and one: a probe that returns that many and one
+    its rows in five hundred, and one: a probe that returns that many and one
     more says the word is common in the kind, and the kind's rows are
     dropped from what it holds. A word common in every kind is in no
     ranking by words. A video's word is weighed where it is rarest of its
-    three kinds.
+    three kinds. ``counts`` are the three YouTube kinds' rows, where a
+    search has already read them for another phrasing; unread, they are
+    read here.
     """
     empty = Held({}, {}, {POSTS: {}, VIDEOS: {}})
     if not words:
         return empty
     titles, summaries, tracks = (
-        await session.execute(_COUNTS, {"model_key": model_key})
-    ).one()
+        counts if counts is not None else await counted(session, model_key)
+    )
     rows_of = {
         POSTS: posts,
         TITLES: titles,

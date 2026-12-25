@@ -20,7 +20,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-detect` | Every 15m: runs `tg derive && tg alerts`, `tg score`, and `apply-reviews` (for both platforms' rising & family cards) |
 | `itgraph-offer-families` | Every 15m (`:09,:24,:39,:54`, 7m after `detect`): detects affiliation candidates (TG/YT/cross) and queues bot cards; fetches missing YT payloads in 1 call if keyed |
 | `itgraph-tg-baselines` | Daily (04:30 MSK): Telegram channel baselines |
-| `itgraph-embed` | Daily (04:00 MSK): embeds posts, video titles/descriptions, summaries, and subtitle chunks using the bundled local model (resumes cleanly; initial backfill takes hours) |
+| `itgraph-embed` | Daily (04:00 MSK): embeds posts, video titles/descriptions and summaries, then subtitle chunks newest first, with the bundled local model; resumes cleanly — a night is minutes to hours, the first backfill and a model change's re-embed days ([Embeddings](#embeddings)) |
 | `itgraph-backup` | Every 4h: takes due `daily/` or `weekly/` dumps and uploads to B2 if configured (no-op takes ~4s) |
 | `itgraph-yt-watch`, `itgraph-yt-refresh`, `itgraph-yt-backfill` | YouTube Data API collection jobs; rendered only when a YouTube API key is set (`backfill` also gated by `itgraph_yt_backfill_enabled`) |
 | `itgraph-yt-lookup` | Daily (06:00 MSK, when YT keyed): resolves TG-linked and YT-mentioned YouTube handles/videos (`yt rising-lookups`) |
@@ -161,7 +161,7 @@ Arguments arrive as typed, preserving spaces and quotes, and the exit code match
 
 Each command gets its own Job from the `itgraph-console` ConfigMap so two commands do not collide, and the Job is deleted once the command exits. If the connection drops, it finishes or times out on its own and disappears.
 
-Long-running jobs can run detached via `embed` (uses its CronJob resource limits/deadline) or `--detach` after the variant flag (also automatic for `yt subtitles --resume`):
+Long-running jobs can run detached via `embed` (uses its CronJob resource limits/deadline; not at a change of the embedding model — [A model changes](#a-model-changes)) or `--detach` after the variant flag (also automatic for `yt subtitles --resume`):
 
 ```bash
 scripts/on-host.sh embed
@@ -372,6 +372,28 @@ Every inventory must declare `itgraph_yt_summaries_api_key` explicitly (empty in
 - **One video wanted out of turn** (for example one just alerted about): `scripts/on-host.sh --summaries yt summarize --fetch <url|id>`. Summarizes one stored video with a searchable track now, bypassing daily/per-run/monthly/minute ceilings and backfill, while honoring the provider key, an open halt, active `429` waits, and existing current-track summaries or refusals; records a run, clears any `yt_urgent_videos` row on summary or refusal, and exits non-zero if halted, rate-limited, or failed.
 - **Infra repo alerts:** graph `itgraph_youtube_summaries_last_run_timestamp_seconds` by outcome and alert on `itgraph_youtube_summaries_halted == 1` (5m), `complete` stale >3h (15m hold), and prolonged `rate_limited`/`failed`.
 
+## Embeddings
+
+Every vector is made by the model the image carries — `Snowflake/snowflake-arctic-embed-m-v2.0`, its int8 ONNX export, under the key `snowflake-arctic-embed-m-v2.0-int8` — by `itgraph-embed` and, between its runs, by the radar for the posts it compares ([CLI docs](../src/itgraph/README.md#text-embeddings-embed-and-search)). The vector tables hold one row a text, so a vector of a new model replaces the old one where it is made and nothing runs beside the working release: the search, the words and the radar rank rows of their own model's key alone.
+
+| Input | Purpose & default | Where |
+|---|---|---|
+| `itgraph_embed_active_deadline` | Seconds a run of `itgraph-embed` may take (`43200`, twelve hours). A release that changes the embedding model sets it to days, in both inventories, for that release | inventory |
+
+### A model changes
+
+A change of the embedding model is a release whose first `itgraph-embed` run remakes every vector, in place: 4–8 days at four threads on the corpus of 2026-12 — posts, video texts and summaries in the first day, then the subtitle chunks, newest first. The release carries what follows from the model: the radar's two thresholds in the role's defaults and the words bound in the code. The inventories set one thing for it.
+
+1. **Both inventories:** `itgraph_embed_active_deadline: 1209600` — fourteen days — for this release.
+2. **Tag the release; deploy to the test environment** — the role's run, its pods up and its embed job started on its own database.
+3. **Deploy to production the same day, in the evening before 04:00 Moscow.** The 04:00 run is the re-embed: one pod for as long as the work takes. `concurrencyPolicy: Forbid` keeps each next firing off it, and a pod that dies — a node's reboot — is not retried (`backoffLimit: 0`); the next firing continues from what the last commit covered.
+4. **Leave `scripts/on-host.sh embed` out of it.** It starts a run at any hour with the same deadline and resources, but the Job it makes is not the CronJob's own: the controller finds a CronJob's jobs by a controller owner reference, and a Job made by hand carries an owner reference without it. The 04:00 firing would start a second run beside it. Two runs corrupt nothing — a batch is one transaction, and the second to write a video's track fails on its row and dies — but a crashed Job is the last thing these days need.
+5. **The first day:** the embed Job (`ssh YOU@HOST 'sudo k3s kubectl -n itgraph get jobs'`; its `embedded …` line comes at its end, and until then its absence is the run), the bot pod's memory (`kubectl top pod`; its limit is `1.5Gi` and the model grew), and a search or two as the posts return, channel by channel. The radar depends on none of it — it makes the vectors it compares — and its first passes are about an hour late. The words come back with the rows: a word is common against the rows already remade, so the first hours search only the rarest.
+6. **When the Job is `Complete`** — its one line, `embedded … (snowflake-arctic-embed-m-v2.0-int8)`, four to eight days later — set the deadline back to the default by the next role run: remove the inventory's line.
+7. **To go back:** revert the pin; the previous tag's first run remakes the old vectors the same way, in two to three days, the old model being the faster — and its thresholds and words bound return with it.
+
+While the run is on, a role run that must stop writers — a migration, a change of the database — cannot outwait it: it aborts after its hour and leaves everything as it was, as [A job the run cannot outwait](#a-job-the-run-cannot-outwait) says. Deploy such a release with the model's, or after the run completes. The vector tables grow by about 0.9 GB as their rows are rewritten, and every dump after them by as much.
+
 ## Topic radar
 
 A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each active, started, non-expired subscriber in `bot_subscribers`, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. Subscriptions are managed through `🛠️ Админка` in the bot admin's DM (`itgraph_bot_admin`).
@@ -381,17 +403,21 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_bot_admin` | Single bot admin's private chat id (`BOT_ADMIN_ID`; receives manual-review cards, early-access applications, `/status`, and `🛠️ Админка`) | vault |
 | `itgraph_bot_subscribers` | Legacy one-time startup bootstrap seed (`[]` = none; does not overwrite or re-activate rows once `chat_id` is stored) | inventory |
 | `itgraph_bot_search_hash_key` | Secret keying the blake2b hash of a stranger's chat id for trial counts (20–64 letters and digits; generate 32 random chars) | vault |
+| `itgraph_bot_translation_api_key` | Key of the language model the bot asks for a search query's translation (**empty** = no translator; a search is as it is without a translation) | vault, `no_log` |
+| `itgraph_bot_translation_api_url` | Where that model is asked (**empty** = the summarizer's address, as this run gives it to that pass; the end-to-end suite gives a stub's) | inventory |
 | `itgraph_yt_radar_window_days` | Days of Russian Telegram compared (`14`) | inventory |
 | `itgraph_yt_radar_max_families` | Families that may hold a close post and still pass (`1`) | inventory |
-| `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.87`) | inventory |
-| `itgraph_yt_radar_fallback_threshold` | Cosine for a title judged alone (`0.9`; below the other is refused) | inventory |
+| `itgraph_yt_radar_threshold` | Cosine a post is close from, blended (`0.6`; the embedding model's scale — see [Embeddings](#embeddings)) | inventory |
+| `itgraph_yt_radar_fallback_threshold` | Cosine for a title judged alone (`0.63`; below the other is refused) | inventory |
 | `itgraph_yt_radar_max_age_hours` | Hours a queued candidate waits for its summary (`48`) | inventory |
 | `itgraph_yt_radar_replay_days` | Days a replay judges (`30`) | inventory |
+
+**The search's translation.** Where `itgraph_bot_translation_api_key` is set, the bot's public search sends a reader's query — once a search, with a fixed instruction and nothing of the reader — over HTTPS to the language model the summaries use, to have it written in the other language, so that each language's channels rank by their own phrasing and `Все языки` holds both ([CLI docs](../src/itgraph/README.md#bot)). Where the key is set, the role also writes the summarizer's address and model (`itgraph_yt_summaries_base_url`, `itgraph_yt_summaries_model`) into the ConfigMap as `BOT_TRANSLATION_BASE_URL` and `BOT_TRANSLATION_MODEL`, so the bot asks the model the summaries ask — its pod holds none of that pass's Secret — and a change of either is a restart the next run brings; without a key neither is written. Nothing is stored: the translation lives in the bot's memory for an hour. Without a translation in five seconds the search is answered as without one. The bot reaches the model by the `internet` label it already carries for the Bot API, from the host's own address; the role refuses nothing where the key is empty, and a test environment may hold the bot's own key, as it holds its token. `/status` in the admin's DM counts the searches `translated`, `translation_refused` and `translation_skipped`.
 
 **Rollout:**
 1. Set `itgraph_bot_admin` and `itgraph_bot_search_hash_key` in the test environment's vault, then in production's vault (its own key).
 2. Deploy (test → prod). On startup, `BOT_SUBSCRIBER_IDS` bootstraps any existing subscribers into `bot_subscribers` with unlimited terms (`expires_at = NULL`).
-3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
+3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/archive/2026-12-21-add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
 4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn radar alerts on).
 
 

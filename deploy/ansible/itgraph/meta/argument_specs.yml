@@ -217,6 +217,12 @@ argument_specs:
       itgraph_yt_radar_comments_schedule:
         type: str
         description: When the radar's comments job runs, in itgraph_timezone.
+      itgraph_embed_active_deadline:
+        type: int
+        description: >-
+          Seconds a run of the embedding job may take. Twelve hours, the default, is many nights' increment; a
+          release that changes the embedding model re-embeds every vector in the job's own run, and sets it to
+          days.
       itgraph_backup_offsite:
         type: str
         required: true
@@ -239,6 +245,17 @@ argument_specs:
       itgraph_tg_api:
         type: str
         description: The Bot API's address; empty for Telegram's own. The end-to-end suite gives a stub.
+      itgraph_bot_translation_api_key:
+        type: str
+        no_log: true
+        description: >-
+          The key of the language model the bot asks for a search query's translation, held by the bot
+          alone; empty, the default, is no translator.
+      itgraph_bot_translation_api_url:
+        type: str
+        description: >-
+          Where that model is asked; empty is the summarizer's own address, as the run gives it to that
+          pass, beside the summarizer's model. The end-to-end suite gives a stub's.
       itgraph_public_host:
         type: str
         description: >-

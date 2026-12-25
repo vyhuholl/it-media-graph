@@ -338,6 +338,12 @@ class BotStats:
     similar: int = 0
     applications: int = 0
     applications_dropped: int = 0
+    # Searches answered with a translation of the query, and without one:
+    # asked of the model, which refused or did not answer in time; and
+    # not asked — the minute of quiet after a failure, or no key.
+    translated: int = 0
+    translation_refused: int = 0
+    translation_skipped: int = 0
     # When each destination's digest last went out, by its key. In memory:
     # a bot that restarts sends its next digest at the next hour, not at
     # once, so restarting is not a way to make it repeat itself.
@@ -381,6 +387,12 @@ class BotStats:
             line += f", {self.refused} refused"
         if self.failed_searches:
             line += f", {self.failed_searches} failed_searches"
+        if self.translated:
+            line += f", {self.translated} translated"
+        if self.translation_refused:
+            line += f", {self.translation_refused} translation_refused"
+        if self.translation_skipped:
+            line += f", {self.translation_skipped} translation_skipped"
         if self.similar:
             line += f", {self.similar} similar"
         if self.applications:

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The role on a throwaway k3d cluster at the server's k3s version, and what it deploys
-# checked from outside. A stand-in for the Bot API runs in the cluster, so that nothing
-# here depends on Telegram; nothing reaches Telegram, YouTube or B2. It fails, never
-# skips, without its tools, and deletes its cluster on the way out. `make test-e2e`.
+# checked from outside. A stand-in for the Bot API runs in the cluster, and one for
+# the language model, so that nothing here depends on Telegram or on a model; nothing
+# reaches Telegram, YouTube, a model or B2. It fails, never skips, without its tools,
+# and deletes its cluster on the way out. `make test-e2e`.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -131,6 +132,45 @@ telegram_calls() {
 		'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8081/calls").read().decode())'
 }
 
+say 'the stand-in for the language model, answering every translation alike'
+kubectl -n e2e-telegram create configmap model --from-file="$here/e2e_model.py" >/dev/null
+kubectl -n e2e-telegram apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: model}
+  template:
+    metadata:
+      labels: {app: model}
+    spec:
+      containers:
+        - name: model
+          image: $image
+          command: [python3, -u, /stub/e2e_model.py]
+          volumeMounts: [{name: stub, mountPath: /stub}]
+      volumes: [{name: stub, configMap: {name: model}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model
+spec:
+  selector: {app: model}
+  ports: [{port: 8082, targetPort: 8082}]
+YAML
+kubectl -n e2e-telegram rollout status deployment/model --timeout=180s >/dev/null
+model_api=http://model.e2e-telegram.svc:8082
+
+# What the stand-in was asked, a JSON line a request.
+model_calls() {
+	kubectl -n e2e-telegram exec deployment/model -- python3 -c \
+		'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8082/calls").read().decode())'
+}
+
 # Steers the stand-in: enqueue an update, refuse a topic, or reset what it saw.
 telegram_control() { # <action> [json body]
 	kubectl -n e2e-telegram exec deployment/telegram -- python3 -c \
@@ -145,7 +185,7 @@ sent_to() { # <chat id> <topic id | none>
 			and (.fields.message_thread_id // "none") == $topic)] | length'
 }
 
-# The bot may reach the stand-in: a policy the suite alone applies.
+# The bot may reach the two stand-ins: a policy the suite alone applies.
 allow_stub() { # <namespace>
 	kubectl apply -f - >/dev/null <<YAML
 apiVersion: networking.k8s.io/v1
@@ -161,7 +201,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: e2e-telegram}
-      ports: [{protocol: TCP, port: 8081}]
+      ports: [{protocol: TCP, port: 8081}, {protocol: TCP, port: 8082}]
 YAML
 }
 
@@ -177,9 +217,10 @@ role() { # <entry> [ansible-playbook arguments]
 				-e "{\"itgraph_kubectl\": [\"kubectl\"]}" \
 				-e itgraph_image="$image" \
 				-e itgraph_postgres_image="$postgres_image" \
-				-e itgraph_proxy_image="$proxy_image" \
-				-e itgraph_tg_api="$telegram_api" \
-				"$@"
+			-e itgraph_proxy_image="$proxy_image" \
+			-e itgraph_tg_api="$telegram_api" \
+			-e itgraph_bot_translation_api_url="$model_api" \
+			"$@"
 	)
 }
 
@@ -1381,7 +1422,7 @@ ok "Telegram's weekly list names the channel once, by its best post, then its ol
 
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 5, date: $at,
 	chat: {id: -100000003, type: "supergroup", is_forum: true}, message_thread_id: 7301, is_topic_message: true,
-	from: {id: 7, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
+	from: {id: 100000093, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
 	entities: [{type: "bot_command", offset: 0, length: 16}]}}')"
 status_answered() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.message_thread_id == "7301"
@@ -1549,7 +1590,7 @@ kubectl -n "$namespace" delete networkpolicy e2e-probe-asks-the-bot e2e-probe-re
 telegram_control reset
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 6, date: $at,
 	chat: {id: -100000003, type: "supergroup", is_forum: true}, message_thread_id: 7301, is_topic_message: true,
-	from: {id: 7, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
+	from: {id: 100000093, is_bot: false, first_name: "fake"}, text: "/status@fake_bot",
 	entities: [{type: "bot_command", offset: 0, length: 16}]}}')"
 until_true 60 'the bot did not take updates by polling again' status_answered
 ok 'the bot is back on polling'
@@ -1663,7 +1704,8 @@ kubectl -n "$namespace" delete job e2e-families >/dev/null
 raised="$(read_rows "SELECT string_agg(channel_a::text || '+' || channel_b::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
 [ "$raised" = '9900000011+9900000013 9900000011+9900000014 9900000012+9900000013' ] || fail "the job raised: ${raised:-nothing}"
 ok 'the job run by hand raises the three pairs that await review with a seed on a side, and neither pair confirmed already'
-family_cards_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+family_cards_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093"
+	and (.fields | has("message_thread_id") | not)
 	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 3 ]; }
 until_true 120 'the bot did not send the three cards' family_cards_in_topic
 read -r family_hub family_radio family_notes <<<"$(read_rows "SELECT string_agg(id::text, ' ' ORDER BY id) FROM tg_affiliation_offers")"
@@ -1674,7 +1716,7 @@ family_pair_text() { # <the channel whose description names the other> <the othe
 	printf '🌳 Возможно, семья: <a href="https://t.me/%s">@%s</a> и <a href="https://t.me/%s">@%s</a>\nВ описании <a href="https://t.me/%s">@%s</a> есть ссылка на <a href="https://t.me/%s">@%s</a>.' "$1" "$1" "$2" "$2" "$1" "$1" "$2" "$2"
 }
 family_message() { # <a button the card was sent with> <the recording>: that card as Telegram gives a bot its own message back — its text with every link of it as an entity, not as markup
-	jq -c -s --arg chat -100000003 --arg held "$1" '
+	jq -c -s --arg chat 100000093 --arg held "$1" '
 		def units: explode | map(if . > 65535 then 2 else 1 end) | add;
 		def given: . as $call | .fields.text as $html
 			| [$html | scan("<a href=\"([^\"]*)\">([^<]*)</a>")] as $links
@@ -1692,9 +1734,8 @@ family_press() { # <callback data> <the message it is on> <a button its card was
 	message="$(family_message "$3" <(telegram_calls) || true)"
 	[ -n "$message" ] && [ "$message" != null ] || fail "no card the stand-in was asked for holds a button $3"
 	telegram_control enqueue "$(jq -c -n --argjson at "$(date +%s)" --arg data "$1" --argjson id "$2" --argjson message "$message" '
-		{callback_query: {id: ("fake-" + ($data | gsub(":"; "-"))), from: {id: 7, is_bot: false, first_name: "fake"},
-			message: ({message_id: $id, date: $at, chat: {id: -100000003, type: "supergroup", is_forum: true},
-				message_thread_id: 7303, is_topic_message: true} + $message),
+		{callback_query: {id: ("fake-" + ($data | gsub(":"; "-"))), from: {id: 100000093, is_bot: false, first_name: "fake"},
+			message: ({message_id: $id, date: $at, chat: {id: 100000093, type: "private"}} + $message),
 			chat_instance: "fake-instance", data: $data}}')"
 }
 family_hub_talks="$(family_pair_text fake_e2e_kern_hub fake_e2e_acme_talks)"
@@ -1704,7 +1745,7 @@ family_talks_card='🌱 Канал из новой семьи
 <a href="https://t.me/fake_e2e_acme_talks">@fake_e2e_acme_talks</a> — «Acme Talks»
 Теперь в одной семье с <a href="https://t.me/fake_e2e_kern_hub">@fake_e2e_kern_hub</a>. Разметить?'
 family_known() { # <a jq program> <the recording>: jq over the recording, told what the database holds of the offers
-	local known=(--arg chat -100000003 --arg hub "$family_hub" --arg radio "$family_radio" --arg notes "$family_notes"
+	local known=(--arg chat 100000093 --arg hub "$family_hub" --arg radio "$family_radio" --arg notes "$family_notes"
 		--arg hub_message "$family_hub_message" --arg radio_message "$family_radio_message" --arg notes_message "$family_notes_message"
 		--arg talks_message "$family_talks_message" --arg hub_talks "$family_hub_talks" --arg hub_radio "$family_hub_radio"
 		--arg notes_talks "$family_notes_talks" --arg talks_card "$family_talks_card")
@@ -1716,7 +1757,7 @@ family_pressed() { # <the recording>: three cards in the topic; the first decide
 	local answered
 	family_known '
 		def card($text; $offer): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and ((.fields.reply_markup | fromjson | .inline_keyboard) == [[
 				{text: "✅ Да", callback_data: "tf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "tf:" + $offer + ":no"}]]));
 		([card($hub_talks; $hub)] | length == 1) and ([card($hub_radio; $radio)] | length == 1) and ([card($notes_talks; $notes)] | length == 1)
@@ -1729,7 +1770,7 @@ family_pressed() { # <the recording>: three cards in the topic; the first decide
 		([edit($hub_message; $hub_talks + "\n\n✅ Семья")] | length == 1)
 		and ([.[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $hub_message)] | length == 1)
 		and ([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and (.fields.text | test("^🌱 Канал из новой семьи")))]
-			| length == 1 and .[0].fields.message_thread_id == "7303" and .[0].fields.text == $talks_card
+			| length == 1 and (.[0].fields | has("message_thread_id") | not) and .[0].fields.text == $talks_card
 			and ((.[0].fields.reply_parameters // "") | test("\"message_id\": ?" + $hub_message))
 			and ((.[0].fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and ((.[0].fields.reply_markup | fromjson | .inline_keyboard) == [[
@@ -1835,7 +1876,8 @@ said="$(kubectl -n "$namespace" logs "job/e2e-cross-family" | sed -n 's/^cross: 
 kubectl -n "$namespace" delete job e2e-cross-family >/dev/null
 case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
 ok 'the job run by hand raises the pair across the platforms, and says so in a line of counts'
-cross_card_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003"
+cross_card_in_topic() { [ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093"
+	and (.fields | has("message_thread_id") | not)
 	and (.fields.text | test("^🌳 Возможно, семья: ")))] | length')" = 1 ]; }
 until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' cross_card_in_topic
 read -r family_cross family_cross_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
@@ -1860,10 +1902,10 @@ cross_review_recorded() { [ "$(read_rows "SELECT review_yt_decision::text FROM a
 until_true 120 '«Может быть» did not record the channel'"'"'s review' cross_review_recorded
 telegram_calls >"$work/cross.txt"
 cross_pressed() { # <the recording>: the pair's card in the topic, decided by a press, the channel's card sent under it, and that decided by a press too
-	jq -s -e --arg chat -100000003 --arg cross "$family_cross" --arg cross_message "$family_cross_message" \
+	jq -s -e --arg chat 100000093 --arg cross "$family_cross" --arg cross_message "$family_cross_message" \
 		--arg review_message "$family_cross_review_message" --arg card "$family_cross_card" --arg review "$family_cross_review" '
 		def sent($text; $reply): .[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $text
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true"))
 			and (($reply == "" or ((.fields.reply_parameters // "") | test("\"message_id\": ?" + $reply)))));
 		def edited($message; $text): .[] | select(.method == "editMessageText" and .fields.chat_id == $chat and .fields.message_id == $message
 			and (.fields | has("reply_markup") | not) and .fields.text == $text);
@@ -1939,16 +1981,16 @@ family_listed_card='🌳 Возможно, семья: <a href="https://t.me/fak
 Склеит: <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a> и <a href="https://www.youtube.com/@synthetic_talks_hub">«Synthetic Talks Hub»</a> — пока по одному.
 
 В ссылках YouTube-канала есть <a href="https://t.me/fake_e2e_kern_notes">@fake_e2e_kern_notes</a>.'
-listed_card_in_topic() { [ "$(telegram_calls | jq -s --arg card "$family_listed_card" '[.[] | select(.method == "sendMessage" and .fields.chat_id == "-100000003" and .fields.text == $card)] | length')" = 1 ]; }
+listed_card_in_topic() { [ "$(telegram_calls | jq -s --arg card "$family_listed_card" '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000093" and (.fields | has("message_thread_id") | not) and .fields.text == $card)] | length')" = 1 ]; }
 until_true 120 'the bot did not send the pair'"'"'s card into the Telegram topic' listed_card_in_topic
 read -r family_listed family_listed_message <<<"$(read_rows "SELECT id::text || ' ' || message_id::text FROM affiliation_offers
 	WHERE tg_channel_id = 9900000016 AND yt_channel_id = 'UCfakeE2EListed000000000' AND delivered_at IS NOT NULL")"
 [ -n "${family_listed_message:-}" ] || fail 'no offer of the pair by a listed link has its card sent'
 telegram_calls >"$work/listed.txt"
 listed_sent() { # <the recording>: the card once in the topic, with the two buttons of its offer and no preview, and no other card or review asked of the chat
-	jq -s -e --arg chat -100000003 --arg offer "$family_listed" --arg card "$family_listed_card" '
+	jq -s -e --arg chat 100000093 --arg offer "$family_listed" --arg card "$family_listed_card" '
 		([.[] | select(.method == "sendMessage" and .fields.chat_id == $chat and .fields.text == $card
-			and .fields.message_thread_id == "7303" and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1)
+			and (.fields | has("message_thread_id") | not) and ((.fields.link_preview_options // "") | test("\"is_disabled\": ?true")))] | length == 1)
 		and ([.[] | select(.method == "sendMessage" and (.fields.text | test("^🌳 Возможно, семья: |^🌱 Канал из новой семьи")))] | map(.fields.text) == [$card])
 		and ([.[] | select(.method == "sendMessage" and .fields.text == $card)] | first | (.fields.reply_markup | fromjson | .inline_keyboard) == [[
 			{text: "✅ Да", callback_data: "cf:" + $offer + ":yes"}, {text: "❌ Нет", callback_data: "cf:" + $offer + ":no"}]])' "$1" >/dev/null ||
@@ -2228,12 +2270,18 @@ ok "one direct message reaches the subscriber, opening with the heading, quoting
 
 # --- public bot search, onboarding, early access, and similar search ----------------
 
-say 'an unlisted chat onboards, searches with the real model, switches a filter, asks for early access, subscriber gets similar items, and operator opens access'
+say 'an unlisted chat onboards, searches in Russian with the query translated by the model and in English with the real model, switches a filter, asks for early access, subscriber gets similar items, and operator opens access'
 # Two more posts of quantum computing beside the block's four, and after them one of a
 # made-up word no channel uses. Measured with this model, by meaning alone that post is
 # the eighth for the query below, on the second page; "quantum" and "computing" are held
-# by more than one post in fifty and are not searched, "zorblek" by this post alone, and
-# the ranking by the word puts it first.
+# by more than one post of the few the search may list — past the line of one in five
+# hundred, which is one row here — and are not searched, "zorblek" by this post alone,
+# and the ranking by the word puts it first.
+# Six posts of quantum computing in Russian, in the channel the embedding job labels
+# Russian: asked in Russian as written, they fill the first page and the English posts
+# of the topic stay below it. The model's stand-in answers the Russian query with its
+# English one, and by it the English posts come into the page and fill the English
+# filter's list.
 psql_in "$namespace" "
 	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
 	SELECT 9900000001, number, jsonb_build_object('_', 'Message', 'id', number, 'message', body,
@@ -2244,7 +2292,16 @@ psql_in "$namespace" "
 	             (6, 'Distributed systems consensus basics'),
 	             (7, 'Quantum computing explained step by step'),
 	             (8, 'Quantum computing explained simply'),
-	             (9, 'Zorblek maintenance checklist')) v(number, body)" >/dev/null
+	             (9, 'Zorblek maintenance checklist')) v(number, body);
+	INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
+	SELECT 9900000002, number, jsonb_build_object('_', 'Message', 'id', number, 'message', body,
+	   'date', to_char((now() - interval '2 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'))
+	FROM (VALUES (3, 'Квантовые вычисления: основные принципы'),
+	             (4, 'Как работают квантовые компьютеры'),
+	             (5, 'Квантовые алгоритмы простыми словами'),
+	             (6, 'Введение в квантовые вычисления'),
+	             (7, 'Квантовые вычисления и криптография'),
+	             (8, 'Будущее квантовых компьютеров')) v(number, body)" >/dev/null
 probe "$namespace" e2e-embed-search '{"itgraph/database": "true"}' \
 	'["itgraph", "embed"]' '{"activeDeadlineSeconds": 280}' \
 	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
@@ -2271,7 +2328,55 @@ search_prompted() {
 }
 until_true 60 'search mode prompt did not arrive' search_prompted
 
+# Asked in Russian: the model is asked once, for the query into English; the page
+# holds the Russian posts beside the English ones, which the query as written keeps
+# below its first page.
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 23, date: $at,
+	chat: {id: 100000002, type: "private", first_name: "Applicant"},
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	text: "Квантовые вычисления"}}')"
+translated_edited() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
+		and ((.fields.text | [scan("fake_e2e_radar1/[0-9]+")] | unique | length) >= 1)
+		and ((.fields.text | [scan("fake_e2e_radar2/[0-9]+")] | unique | length) >= 2))] | length >= 1' >/dev/null
+}
+until_true 180 'the Russian query was not answered with English posts in its page' translated_edited
+[ "$(model_calls | jq -s '[.[] | select(.path == "/chat/completions"
+	and (.body.messages[0].content | contains("from Russian into English"))
+	and .body.messages[1].content == "Квантовые вычисления" and .body.model != null)] | length')" = 1 ] ||
+	fail 'the model was not asked once for the Russian query, into English'
+translated_msg_id="$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002")][0].fields.message_id | tonumber')"
+[ "$(read_rows 'SELECT used FROM bot_search_trials')" = 1 ] || fail 'the translated search was not spent'
+ok 'a Russian query is translated by the model and its page holds the English posts on the topic'
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" --argjson mid "$translated_msg_id" '{callback_query: {
+	id: "e2e-filter-en", chat_instance: "1", data: "q:l:en",
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	message: {message_id: $mid, date: $at, chat: {id: 100000002, type: "private"}, text: "results"}}}')"
+english_listed() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
+		and ((.fields.reply_markup | fromjson | [.inline_keyboard[][] | .text] | index("✅ Английский")) != null)
+		and ((.fields.text | [scan("fake_e2e_radar1/[0-9]+")] | unique | length) >= 3)
+		and ((.fields.text | [scan("fake_e2e_radar2/")] | length) == 0))] | length >= 1' >/dev/null
+}
+until_true 60 'the English filter did not list the English posts alone' english_listed
+ok 'under the English filter the list is the English posts alone, ranked by the translation'
+
+# The stand-in's answer is English whatever it is asked: for the English query below
+# it is refused, as written in the query's own language, and that search is as one
+# without a translation.
+telegram_control reset
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 25, date: $at,
+	chat: {id: 100000002, type: "private", first_name: "Applicant"},
+	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
+	text: "🔍 Поиск"}}')"
+search_prompted() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
+		and (.fields.text | contains("Осталось запросов: 9 из 10")))] | length == 1' >/dev/null
+}
+until_true 60 'search mode prompt did not arrive the second time' search_prompted
+
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 26, date: $at,
 	chat: {id: 100000002, type: "private", first_name: "Applicant"},
 	from: {id: 100000002, is_bot: false, first_name: "Applicant", username: "fake_applicant"},
 	text: "Quantum computing zorblek"}}')"
@@ -2282,8 +2387,8 @@ search_edited() {
 }
 until_true 180 'the search placeholder was not edited with the expected hit' search_edited
 results_msg_id="$(telegram_calls | jq -s '[.[] | select(.method == "editMessageText" and .fields.chat_id == "100000002"
-	and (.fields.text | contains("fake_e2e_radar1/9") and contains("fake_e2e_radar1/2")))][0].fields.message_id | tonumber')"
-[ "$(read_rows 'SELECT used FROM bot_search_trials')" = 1 ] || fail 'trial spend was not recorded as 1'
+		and (.fields.text | contains("fake_e2e_radar1/9") and contains("fake_e2e_radar1/2")))][0].fields.message_id | tonumber')"
+[ "$(read_rows 'SELECT used FROM bot_search_trials')" = 2 ] || fail 'trial spend was not recorded as 2'
 
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" --argjson mid "$results_msg_id" '{callback_query: {
 	id: "e2e-filter-1", chat_instance: "1", data: "q:s:tg",
@@ -2317,12 +2422,6 @@ similar_replied() {
 }
 until_true 180 'the similar-search press was not answered' similar_replied
 
-role main -e '{"itgraph_bot_subscribers": [100000001, 100000002]}' >"$work/ea-role.log" 2>&1 || {
-	tail -40 "$work/ea-role.log" >&2
-	fail 'the role with the applicant listed failed'
-}
-kubectl -n "$namespace" set env deployment/itgraph-bot YOUTUBE_RADAR_QUIET_FROM_HOUR=0 YOUTUBE_RADAR_QUIET_TO_HOUR=0 >/dev/null
-kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back with the applicant listed'
 telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{callback_query: {
 	id: "e2e-ea-open", chat_instance: "1", data: "ea:100000002",
 	from: {id: 100000093, is_bot: false, first_name: "Admin"},
@@ -2332,7 +2431,7 @@ access_opened() {
 		and (.fields.text | contains("Доступ открыт")))] | length == 1' >/dev/null
 }
 until_true 60 'the applicant did not receive the access-opened message' access_opened
-ok 'onboarding, real-model search, filter edit, trial spend, early-access request, similar search, and access opening all succeeded'
+ok 'onboarding, real-model search in English, filter edit, trial spend, early-access request, similar search, and access opening all succeeded'
 
 psql_in "$namespace" "
 	DELETE FROM tg_raw_messages WHERE channel_id IN (9900000001, 9900000002);

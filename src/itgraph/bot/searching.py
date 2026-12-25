@@ -15,6 +15,11 @@ Each job runs under its own event loop with a ``Database`` built for
 that loop and disposed when the job finishes, under a 30-second
 ``statement_timeout`` so a stalled read ends as an error rather than
 wedging the thread. Handlers wait at most 60 seconds for a job.
+
+A job translates the query first, where the searcher holds a translator
+(``bot.translation``): one request, bounded by the translator, and a
+search is never lost to the model — without a translation in time the
+lists are those of a search without one. What became of it is counted.
 """
 
 import asyncio
@@ -32,6 +37,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from itgraph.bot.app import BotStats
+from itgraph.bot.translation import Missing, Translator
 from itgraph.config import settings
 from itgraph.db.session import Database
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
@@ -78,6 +84,7 @@ class Searcher:
         stats: BotStats | None = None,
         model_key: str = MODEL_KEY,
         block: int = BLOCK,
+        translator: Translator | None = None,
     ) -> None:
         self._database_url = database_url
         self._model_factory = model_factory or _default_model_factory
@@ -86,6 +93,7 @@ class Searcher:
         self._stats = stats
         self._model_key = model_key
         self._block = block
+        self._translator = translator
 
         self._lock = threading.Lock()
         self._in_flight = 0
@@ -186,7 +194,9 @@ class Searcher:
         top: int = 20,
         now: datetime | None = None,
     ) -> Lists:
-        """Rank the corpus against ``query`` using the lazily loaded model."""
+        """Rank the corpus against ``query`` using the lazily loaded model
+        — by the query, and by its translation too where the translator
+        gave one in time."""
         started = time.monotonic()
 
         async def work(
@@ -197,6 +207,7 @@ class Searcher:
                 database,
                 model,
                 query,
+                translated=await self._translated(query),
                 top=top,
                 model_key=self._model_key,
                 block=self._block,
@@ -206,6 +217,35 @@ class Searcher:
         lists = await self.run(work, needs_model=True)
         logger.info("bot search finished in %.2fs", time.monotonic() - started)
         return lists
+
+    async def _translated(self, query: str) -> str | None:
+        """The query in the other language, or ``None``: where no
+        translator is held, where the model was left alone, or where it
+        was asked and gave none — refused, too slow, or broken. Each is
+        counted, so the first weeks show how often the model failed the
+        search."""
+        stats = self._stats
+        if self._translator is None:
+            if stats is not None:
+                stats.translation_skipped += 1
+            return None
+        try:
+            answer = await self._translator.translate(query)
+        except Exception:
+            # As one that returned nothing: a search is never lost to the
+            # model.
+            logger.warning("bot search translation failed", exc_info=True)
+            answer = Missing.REFUSED
+        if isinstance(answer, str):
+            if stats is not None:
+                stats.translated += 1
+            return answer
+        if stats is not None:
+            if answer is Missing.REFUSED:
+                stats.translation_refused += 1
+            else:
+                stats.translation_skipped += 1
+        return None
 
     async def similar(
         self,
