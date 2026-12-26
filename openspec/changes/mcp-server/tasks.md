@@ -30,7 +30,7 @@
 ## 6. Ansible Deployment Role And Tests
 
 - [x] 6.1 Update `deploy/ansible/itgraph/` defaults, `vars/main.yml`, input validation, `templates/mcp.yaml.j2`, `templates/network-policies.yaml.j2`, password rotation, checksums, and rollout/settle list for `Deployment/itgraph-mcp`, `Service/itgraph-mcp`, `Secret/itgraph-mcp`, `itgraph_mcp` DB role, optional `Ingress/itgraph-mcp` + `Middleware/mcp-strip-prefix` + `Certificate/itgraph-mcp-tls` (reusing `itgraph-bot-tls` when sharing `itgraph_public_host` with distinct paths) + `NetworkPolicy/itgraph-mcp-ingress`, strict DNS+database-only egress, `restricted` PSS, `readOnlyRootFilesystem: true`, and route cleanup when omitted.
-- [ ] 6.2 Add Ansible role render/drift/validation tests covering `itgraph-mcp` secret isolation, egress isolation, password-change restarting only `itgraph-mcp`, test-env refusal of public route, malformed path/limit/collision rejection, shared-host TLS reuse, and route removal; verify `make validate` (including `ansible-lint`) and `make test-e2e` pass.
+- [x] 6.2 Add Ansible role render/drift/validation tests covering `itgraph-mcp` secret isolation, egress isolation, password-change restarting only `itgraph-mcp`, test-env refusal of public route, malformed path/limit/collision rejection, shared-host TLS reuse, and route removal; verify `make validate` (including `ansible-lint`) and `make test-e2e` pass.
 
 ## 7. Verification, Rollout, And Final Launch Copy
 
