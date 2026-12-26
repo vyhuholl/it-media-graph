@@ -2,8 +2,10 @@
 # The role on a throwaway k3d cluster at the server's k3s version, and what it deploys
 # checked from outside. A stand-in for the Bot API runs in the cluster, and one for
 # the language model, so that nothing here depends on Telegram or on a model; nothing
-# reaches Telegram, YouTube, a model or B2. It fails, never skips, without its tools,
-# and deletes its cluster on the way out. `make test-e2e`.
+# reaches Telegram, YouTube, a model or B2. Nor on the hour: no schedule fires
+# (inputs/e2e.yml), and where the clock would hold the bot, the suite takes it off.
+# It fails, never skips, without its tools, and deletes its cluster on the way out.
+# `make test-e2e`.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -833,9 +835,8 @@ kubectl -n "$namespace" delete pod e2e-previous --wait=false >/dev/null
 kubectl -n "$namespace" exec -i statefulset/itgraph-postgres -c postgres -- \
 	psql -X -q -U itgraph -d itgraph_previous -v ON_ERROR_STOP=1 -f - <"$here/e2e_seed.sql"
 kubectl -n "$namespace" delete job --all >/dev/null
-# The tier asked for by name. A scheduled run takes what is due, and the schedule's
-# own tick may have made this week's full dump already — of the database of this
-# cluster, with none of the seeds — between the role's first deploy and this job.
+# The tier asked for by name: a scheduled run takes what is due, and this job is
+# to dump the seeded rows in full, whatever is due of this cluster's own database.
 kubectl -n "$namespace" get cronjob itgraph-backup -o json |
 	jq --arg url "$previous_url" '{apiVersion: "batch/v1", kind: "Job",
 		metadata: {name: "e2e-dump", namespace: .metadata.namespace},
@@ -899,6 +900,16 @@ grep -q 'emptied' "$work/cut-data.log" || fail 'the failure did not say the data
 [ -z "$(kubectl -n "$namespace" get lease itgraph-deploy -o name --ignore-not-found)" ] || fail 'a failed restore left the lock held'
 ok 'a dump cut past its table of contents leaves the database empty, the schedules back and the lock free'
 
+# The bot's quiet hours are taken off from here to the end of the routes: a
+# restore raises an alert through the bot and reads it delivered, and at night
+# the bot would hold it. The role reads the same window and is given none
+# (inputs/e2e.yml), so it proves its alerts at any hour.
+kubectl -n "$namespace" set env deployment/itgraph-bot \
+	ALERT_QUIET_FROM_HOUR=0 ALERT_QUIET_TO_HOUR=0 \
+	YOUTUBE_ALERT_QUIET_FROM_HOUR=0 YOUTUBE_ALERT_QUIET_TO_HOUR=0 >/dev/null
+kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null ||
+	fail 'the bot did not come back without quiet hours'
+
 say 'a suspended schedule stays so'
 kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": true}}' >/dev/null
 
@@ -916,24 +927,13 @@ ok 'the restore completes'
 kubectl -n "$namespace" patch cronjob itgraph-tg-baselines --type=merge -p '{"spec": {"suspend": false}}' >/dev/null
 ok 'the schedules are as they were found'
 
-# The schedules are back, and a tick one of theirs missed while they stood suspended
-# runs the moment they are: what it writes into the copy is written before the copy
-# is read, not while. Fifteen seconds is past the controller's longest look at one.
-sleep 15
-schedules_settled() {
-	[ "$(kubectl -n "$namespace" get cronjob -o json |
-		jq '[.items[].status.active // [] | length] | add // 0')" = 0 ]
-}
-until_true 60 'a job the schedules started on their return did not end' schedules_settled
-
 read_rows() { psql_in "$namespace" "$1"; }
 [ "$(read_rows "SELECT count(*) FROM tg_channels WHERE discovered_via = 'own_subscriptions'")" = 0 ] || fail 'subscriptions in the copy'
 [ "$(read_rows 'SELECT count(*) FROM tg_channels')" = 3 ] || fail "channels in the copy: $(read_rows 'SELECT count(*) FROM tg_channels')"
 [ "$(read_rows 'SELECT count(*) FROM tg_pending_mentions')" = 0 ] || fail 'pending mentions in the copy'
 [ "$(read_rows "SELECT count(*) FROM yt_channels WHERE reject_note IS NOT NULL OR kind_note IS NOT NULL")" = 0 ] || fail 'notes in the copy'
 [ "$(read_rows 'SELECT count(*) FROM tg_affiliation_candidates WHERE decision_note IS NOT NULL')" = 0 ] || fail 'a note on a pair in the copy'
-# The pair of the dump, and not the table's size: the schedules are back by now, and
-# one a tick of theirs missed while they stood suspended runs the moment they are.
+# The dump's own pair, by its channels.
 [ "$(read_rows 'SELECT count(*) FROM tg_affiliation_candidates WHERE channel_a = 4 AND channel_b = 5')" = 1 ] ||
 	fail 'the decision on a pair did not come across'
 # The dump's own records and payload, by their ids: the families pass buys a
@@ -969,39 +969,30 @@ reader_reads_the_copy() {
 reader_reads_the_copy
 ok 'a dump older than the reader comes out readable by it, and by nothing more'
 
-trial_alerts="$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band = 2147483647')"
-if grep -q 'Delivered through the bot: could not be proven' "$work/restore.log"; then
-	[ "$trial_alerts" = 0 ] || fail 'an alert raised in quiet hours'
-	grep -q 'YouTube: could not be proven' "$work/restore.log" || fail 'the YouTube trial was not reported as not proven'
-	[ "$(read_rows 'SELECT count(*) FROM yt_alerts')" = 0 ] || fail 'a YouTube alert raised in quiet hours'
-	ok 'inside quiet hours, the alerts are reported as not proven'
-else
-	[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band = 2147483647 AND delivered_at IS NOT NULL')" = 1 ] ||
-		fail 'the bot did not deliver the synthetic alert'
-	# By what each trial raised, and not by how many messages a topic holds: the
-	# schedules are back, and a job of theirs may have had the bot speak.
-	telegram_calls >"$work/telegram.txt"
-	synthetic="$(read_rows 'SELECT message_id FROM tg_alerts WHERE band = 2147483647')"
-	jq -s -e --argjson id "$synthetic" '[.[] | select(.method == "sendMessage" and .answered == $id
-		and .fields.message_thread_id == "7303")] | length == 1' "$work/telegram.txt" >/dev/null ||
-		fail "the synthetic alert was not sent to the Telegram topic: $(jq -c -s '[.[] | select(.method == "sendMessage")
-			| {topic: .fields.message_thread_id, answered}]' "$work/telegram.txt")"
-	[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band <> 2147483647 AND message_id IS NOT NULL')" = 0 ] ||
-		fail 'an alert of the dump was sent'
-	ok "the bot delivers one alert, the synthetic one, and none of the dump, to the chat's Telegram topic"
-	grep -q 'YouTube: to the topics en,ru' "$work/restore.log" || fail 'the YouTube trial did not reach both topics'
-	# What the trial raised: a synthetic video of a seed of each language.
-	for raised in 'itgTrialEn0 7301 English' 'itgTrialRu0 7302 Russian'; do
-		read -r video topic name <<<"$raised"
-		jq -s -e --arg video "$video" --arg topic "$topic" '[.[] | select(.method == "sendMessage"
-			and .fields.message_thread_id == $topic and (.fields.text | contains("watch?v=" + $video)))] | length == 1' \
-			"$work/telegram.txt" >/dev/null || fail "the $name topic did not receive the alert on $video"
-	done
-	# The trial's own videos, and not whatever a schedule has since collected.
-	[ "$(read_rows "SELECT count(*) FROM yt_raw_videos WHERE video_id LIKE 'itgTrial%'")" = 0 ] ||
-		fail 'the synthetic videos were left behind'
-	ok "a synthetic YouTube alert reaches each of the chat's YouTube topics, and is removed after"
-fi
+# By what each trial raised, and not by how many messages a topic holds.
+[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band = 2147483647 AND delivered_at IS NOT NULL')" = 1 ] ||
+	fail 'the bot did not deliver the synthetic alert'
+telegram_calls >"$work/telegram.txt"
+synthetic="$(read_rows 'SELECT message_id FROM tg_alerts WHERE band = 2147483647')"
+jq -s -e --argjson id "$synthetic" '[.[] | select(.method == "sendMessage" and .answered == $id
+	and .fields.message_thread_id == "7303")] | length == 1' "$work/telegram.txt" >/dev/null ||
+	fail "the synthetic alert was not sent to the Telegram topic: $(jq -c -s '[.[] | select(.method == "sendMessage")
+		| {topic: .fields.message_thread_id, answered}]' "$work/telegram.txt")"
+[ "$(read_rows 'SELECT count(*) FROM tg_alerts WHERE band <> 2147483647 AND message_id IS NOT NULL')" = 0 ] ||
+	fail 'an alert of the dump was sent'
+ok "the bot delivers one alert, the synthetic one, and none of the dump, to the chat's Telegram topic"
+grep -q 'YouTube: to the topics en,ru' "$work/restore.log" || fail 'the YouTube trial did not reach both topics'
+# What the trial raised: a synthetic video of a seed of each language.
+for raised in 'itgTrialEn0 7301 English' 'itgTrialRu0 7302 Russian'; do
+	read -r video topic name <<<"$raised"
+	jq -s -e --arg video "$video" --arg topic "$topic" '[.[] | select(.method == "sendMessage"
+		and .fields.message_thread_id == $topic and (.fields.text | contains("watch?v=" + $video)))] | length == 1' \
+		"$work/telegram.txt" >/dev/null || fail "the $name topic did not receive the alert on $video"
+done
+# The trial's own videos.
+[ "$(read_rows "SELECT count(*) FROM yt_raw_videos WHERE video_id LIKE 'itgTrial%'")" = 0 ] ||
+	fail 'the synthetic videos were left behind'
+ok "a synthetic YouTube alert reaches each of the chat's YouTube topics, and is removed after"
 [ "$(read_rows 'SELECT count(*) FROM tg_baseline_runs WHERE completed_at IS NOT NULL')" -ge 1 ] || fail 'no baseline run on the copy'
 [ "$(read_rows 'SELECT count(*) FROM yt_baseline_runs WHERE completed_at IS NOT NULL')" -ge 1 ] || fail 'no YouTube baseline run on the copy'
 grep -q 'A baseline run of each platform' "$work/restore.log" || fail 'the restore did not report a run of each platform'
@@ -1159,11 +1150,12 @@ ok 'the next run brings an emptied environment back'
 # --- the bot's routes ----------------------------------------------------------------
 
 say 'the routes, a digest in parts, a refused topic, /status in a topic'
-# Settings of the suite's own on the bot, taken off at the end: no quiet hours, the
-# digest due at once, a quick poll, so that nothing here waits on the clock. Seeded
-# with the bot stopped, so that its first pass sees the rows: a first digest with
-# nothing held counts as today's. Twenty-four alerts for the digest — two messages'
-# worth, one taking eighteen of them since an alert was trimmed to Telegram's shape.
+# Settings of the suite's own on the bot, taken off at the end with the quiet hours
+# the restore took off: the digest due at once, a quick poll, so that nothing here
+# waits on the clock. Seeded with the bot stopped, so that its first pass sees the
+# rows: a first digest with nothing held counts as today's. Twenty-four alerts for
+# the digest — two messages' worth, one taking eighteen of them since an alert was
+# trimmed to Telegram's shape.
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=0 >/dev/null
 kubectl -n "$namespace" wait --for=delete pod -l app=itgraph-bot --timeout=120s >/dev/null 2>&1 || true
 telegram_control reset
@@ -1189,9 +1181,7 @@ psql_in "$namespace" "
 	       CASE WHEN video_id LIKE 'e2eDigest%' THEN now() END
 	FROM yt_raw_video_stats WHERE video_id LIKE 'e2e%'" >/dev/null
 kubectl -n "$namespace" set env deployment/itgraph-bot \
-	ALERT_QUIET_FROM_HOUR=0 ALERT_QUIET_TO_HOUR=0 \
-	YOUTUBE_ALERT_QUIET_FROM_HOUR=0 YOUTUBE_ALERT_QUIET_TO_HOUR=0 YOUTUBE_ALERT_DIGEST_HOUR=0 \
-	ALERT_POLL_SECONDS=2 >/dev/null
+	YOUTUBE_ALERT_DIGEST_HOUR=0 ALERT_POLL_SECONDS=2 >/dev/null
 kubectl -n "$namespace" scale deployment itgraph-bot --replicas=1 >/dev/null
 kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/dev/null || fail 'the bot did not come back'
 
@@ -1387,8 +1377,8 @@ tg_suite_run() { # <completed at>: a run of the suite's own, for its channel alo
 	SELECT id FROM run"
 }
 tg_run="$(tg_suite_run "$tg_noon - interval '1 hour'")"
-# The second wind reads its norm from the newest run, which a refresh on its schedule
-# could otherwise be: the same run again, completed now.
+# The second wind reads its norm from the newest run, which a restore's own refresh
+# otherwise is: the same run again, completed now.
 tg_newest="$(tg_suite_run 'now()')"
 tg_monday="$(read_rows "SELECT to_char((DATE '$tg_week' + 7)::timestamp + interval '10 hours', 'YYYY-MM-DD\"T\"HH24:MI:SS') || '+03:00'")"
 psql_in "$namespace" "DELETE FROM tg_weekly_lists WHERE week_start = '$tg_week'" >/dev/null
@@ -1871,7 +1861,6 @@ psql_in "$namespace" "
 	  ('handle', 'fake_e2e_kern_podcast', 'UCfakeE2EPodcast00000000', now())" >/dev/null
 kubectl -n "$namespace" create job e2e-cross-family --from=cronjob/itgraph-offer-families >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-cross-family --timeout=180s >/dev/null || fail 'the job that offers possible families failed'
-# The scheduled run may have raised the pair first: how many it raised is not what is read here.
 said="$(kubectl -n "$namespace" logs "job/e2e-cross-family" | sed -n 's/^cross: //p')"
 kubectl -n "$namespace" delete job e2e-cross-family >/dev/null
 case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
@@ -1965,7 +1954,6 @@ psql_in "$namespace" "
 	    {\"title\": \"Fake Nobody (Telegram)\", \"address\": \"t.me/fake_e2e_linked_nobody\"}]', 0, now())" >/dev/null
 kubectl -n "$namespace" create job e2e-listed-family --from=cronjob/itgraph-offer-families >/dev/null
 kubectl -n "$namespace" wait --for=condition=complete job/e2e-listed-family --timeout=180s >/dev/null || fail 'the job that offers possible families failed'
-# The scheduled run may have raised the pair first: how many it raised is not what is read here.
 said="$(kubectl -n "$namespace" logs "job/e2e-listed-family" | sed -n 's/^cross: //p')"
 kubectl -n "$namespace" delete job e2e-listed-family >/dev/null
 case "$said" in '1 pair(s) proposed, '*) ;; *) fail "the job said of the pairs across the platforms: ${said:-nothing}" ;; esac
@@ -2446,9 +2434,17 @@ kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/d
 # --- taking over what the previous path made ---------------------------------------
 
 say 'a namespace as the previous path left it'
+# Its schedules are made days that never come as it is rendered: the takeover retires
+# those CronJobs by name, and a tick of one of theirs inside the block would run the
+# previous image — what the role is there to prevent, not what the block is to meet.
 sed -e "s|NAMESPACE|$takeover|g" -e "s|POSTGRES_IMAGE|$postgres_image|g" -e "s|IMAGE|$image|g" -e "s|CLASS|$class|g" \
+	-e 's|^\( *schedule: \).*|\1"0 0 31 2 *"|' \
 	"$here/e2e_previous.yaml" |
 	kubectl apply --server-side --field-manager=itgraph -f - >/dev/null
+[ "$(kubectl -n "$takeover" get cronjob -o json |
+	jq '[.items[] | select(.spec.schedule != "0 0 31 2 *")] | length')" = 0 ] ||
+	fail 'a schedule of the previous path can fire inside the block'
+ok 'the previous path'"'"'s schedules are days that never come, so none fires inside the block'
 kubectl -n "$takeover" rollout status statefulset/itgraph-postgres --timeout=300s >/dev/null
 kubectl -n "$takeover" rollout status deployment/itgraph-console --timeout=180s >/dev/null
 # Its probe, as the previous path wrote it, reads the socket, which answers before
@@ -2565,5 +2561,16 @@ ok 'the taken-over namespace enforces restricted'
 [ "$(psql_in "$takeover" 'SELECT rolcanlogin FROM pg_roles WHERE rolname = '"'"'itgraph_metrics'"'"'')" = t ] || fail 'the exporter has no login'
 kubectl -n "$takeover" rollout status deployment/itgraph-metrics --timeout=60s >/dev/null || fail 'the exporter is not up'
 ok 'the exporter is up, through its own role'
+
+# Nothing fired on a schedule during the run, in either namespace: every schedule
+# is a day that never comes (inputs/e2e.yml), and none has ever been scheduled —
+# which is what makes the suite the same at any hour it starts.
+for ns in "$namespace" "$takeover"; do
+	[ "$(kubectl -n "$ns" get cronjob -o json |
+		jq '[.items[] | select(.spec.schedule != "0 0 31 2 *"
+			or .status.lastScheduleTime != null or ((.status.active // []) | length) > 0)] | length')" = 0 ] ||
+		fail "a schedule that can fire, or one that fired, in $ns"
+done
+ok 'no schedule fired during the run: each is a day that never comes'
 
 printf 'e2e: %s checks passed\n' "$pass"
