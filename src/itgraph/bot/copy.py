@@ -31,6 +31,9 @@ __all__ = [
     "BTN_DELETE",
     "BTN_GRANT_ACCESS",
     "BTN_MANAGE_SUBS",
+    "BTN_MCP",
+    "BTN_MCP_ISSUE",
+    "BTN_MCP_ROTATE",
     "BTN_NEW_SEARCH",
     "BTN_NEXT",
     "BTN_NO",
@@ -109,6 +112,7 @@ DESCRIPTION_PROFILE = (
 
 # Reply keyboard labels.
 BTN_SEARCH = "🔍 Поиск"
+BTN_MCP = "🤖 MCP"
 BTN_ABOUT = "ℹ️ О боте"
 BTN_CANCEL = "↩️ Отмена"
 BTN_ADMIN = "🛠️ Админка"
@@ -118,6 +122,8 @@ BTN_BACK = "↩️ Назад"
 
 # Inline button labels.
 BTN_NEW_SEARCH = "🔍 Новый поиск"
+BTN_MCP_ISSUE = "🔑 Выдать токен"
+BTN_MCP_ROTATE = "🔄 Сменить токен"
 BTN_REQUEST_ACCESS = "🙋 Хочу ранний доступ"
 BTN_GRANT_ACCESS = "✅ Выдать доступ"
 BTN_SIMILAR = "🔎 Похожее"
@@ -367,10 +373,115 @@ def subscriber_deleted(target: str) -> str:
     return f"Подписка отключена для <code>{target}</code>."
 
 
+def mcp_snippets(endpoint_url: str, token_placeholder: str) -> str:
+    """Short connection snippets for Cursor, Claude Code, Kilo Code, curl."""
+    url = endpoint_url or "https://example.com/itgraph-mcp/mcp"
+    return (
+        "<b>Cursor</b> (<code>.cursor/mcp.json</code>):\n"
+        f"<pre>{{\n"
+        f'  "mcpServers": {{\n'
+        f'    "itgraph": {{\n'
+        f'      "url": "{url}",\n'
+        f'      "headers": {{"Authorization": "Bearer {token_placeholder}"}}\n'
+        f"    }}\n"
+        f"  }}\n"
+        f"}}</pre>\n\n"
+        "<b>Claude Code</b>:\n"
+        f"<pre>claude mcp add --transport http itgraph {url} "
+        f'--header "Authorization: Bearer {token_placeholder}"</pre>\n\n'
+        "<b>Kilo Code</b> (<code>kilo.jsonc</code>):\n"
+        f"<pre>{{\n"
+        f'  "mcp": {{\n'
+        f'    "itgraph": {{\n'
+        f'      "type": "remote",\n'
+        f'      "url": "{url}",\n'
+        f'      "headers": {{"Authorization": "Bearer {{env:ITGRAPH_MCP_TOKEN}}"}},\n'
+        f'      "enabled": true\n'
+        f"    }}\n"
+        f"  }}\n"
+        f"}}</pre>\n\n"
+        "<b>curl</b>:\n"
+        f'<pre>curl -H "Authorization: Bearer {token_placeholder}" '
+        f'-H "Content-Type: application/json" '
+        f'-d \'{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}\' {url}</pre>'
+    )
+
+
+def mcp_menu_text(
+    *,
+    endpoint_url: str,
+    created_label: str | None,
+    last_used_label: str | None,
+    meaning_used: int,
+    meaning_limit: int,
+    transcript_used: int,
+    transcript_limit: int,
+    read_used: int,
+    read_limit: int,
+) -> str:
+    """Status and setup screen for active subscribers pressing `🤖 MCP`."""
+    if created_label is None:
+        status = "Токен: ещё не выдан. Нажми <code>🔑 Выдать токен</code>."
+    else:
+        used_part = (
+            f"последний запрос {last_used_label}"
+            if last_used_label is not None
+            else "запросов пока не было"
+        )
+        status = (
+            f"Токен: активен (выдан {created_label}, {used_part}).\n"
+            "Сам токен повторно не показывается — если потерял его, нажми "
+            "<code>🔄 Сменить токен</code>."
+        )
+    usage = (
+        "Сегодня (по Москве):\n"
+        f"• Поиск по смыслу и похожие: {meaning_used} из {meaning_limit}\n"
+        f"• Фрагменты субтитров: {transcript_used} из {transcript_limit}\n"
+        f"• Остальные запросы: {read_used} из {read_limit}"
+    )
+    return (
+        "<b>🤖 MCP для редакторов и агентов</b>\n\n"
+        f"{status}\n\n"
+        f"{usage}\n\n"
+        f"{mcp_snippets(endpoint_url, '<ТВОЙ_ТОКЕН>')}"
+    )
+
+
+def mcp_token_issued_text(
+    *, raw_token: str, endpoint_url: str, rotated: bool
+) -> str:
+    """One-time display of a newly issued or rotated Bearer token."""
+    intro = (
+        "Готово — старый токен больше не работает, вот новый."
+        if rotated
+        else "Готово — вот твой личный токен."
+    )
+    return (
+        f"<b>{intro}</b>\n\n"
+        f"<code>{raw_token}</code>\n\n"
+        "⚠️ Сохрани его сейчас: второй раз бот этот токен не покажет. "
+        "Лучше положить его в переменную окружения "
+        "<code>ITGRAPH_MCP_TOKEN</code>.\n\n"
+        f"{mcp_snippets(endpoint_url, '<ITGRAPH_MCP_TOKEN>')}"
+    )
+
+
+MCP_ROTATE_CONFIRM = (
+    "Сменить токен? Старый перестанет работать сразу, а новый бот покажет "
+    "только один раз."
+)
+MCP_ROTATE_CANCELLED = "Ок — старый токен остаётся активным."
+MCP_ALREADY_EXISTS = (
+    "У тебя уже есть активный токен. Если нужно выпустить новый, нажми "
+    "<code>🔄 Сменить токен</code>."
+)
+
+
 def all_buttons() -> tuple[str, ...]:
     """Every static button label, for style checks."""
     return (
         BTN_SEARCH,
+        BTN_MCP,
         BTN_ABOUT,
         BTN_CANCEL,
         BTN_ADMIN,
@@ -378,6 +489,8 @@ def all_buttons() -> tuple[str, ...]:
         BTN_RESET_QUERIES,
         BTN_BACK,
         BTN_NEW_SEARCH,
+        BTN_MCP_ISSUE,
+        BTN_MCP_ROTATE,
         BTN_REQUEST_ACCESS,
         BTN_GRANT_ACCESS,
         BTN_SIMILAR,
@@ -430,6 +543,41 @@ def all_prose(limit: int = 10) -> tuple[str, ...]:
         SIMILAR_EMPTY,
         SIMILAR_HEADING,
         remaining_counter(9, limit),
+        mcp_menu_text(
+            endpoint_url="https://example.com/itgraph-mcp/mcp",
+            created_label=None,
+            last_used_label=None,
+            meaning_used=1,
+            meaning_limit=50,
+            transcript_used=2,
+            transcript_limit=60,
+            read_used=3,
+            read_limit=300,
+        ),
+        mcp_menu_text(
+            endpoint_url="https://example.com/itgraph-mcp/mcp",
+            created_label="22 дек, 12:00",
+            last_used_label="22 дек, 12:30",
+            meaning_used=1,
+            meaning_limit=50,
+            transcript_used=2,
+            transcript_limit=60,
+            read_used=3,
+            read_limit=300,
+        ),
+        mcp_token_issued_text(
+            raw_token="itg_fake-test-token",
+            endpoint_url="https://example.com/itgraph-mcp/mcp",
+            rotated=False,
+        ),
+        mcp_token_issued_text(
+            raw_token="itg_fake-test-token",
+            endpoint_url="https://example.com/itgraph-mcp/mcp",
+            rotated=True,
+        ),
+        MCP_ROTATE_CONFIRM,
+        MCP_ROTATE_CANCELLED,
+        MCP_ALREADY_EXISTS,
     )
 
 

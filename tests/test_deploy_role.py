@@ -113,6 +113,7 @@ def test_each_stream_parses_and_holds_what_it_should(
             "postgres",
             "bot",
             "metrics",
+            "mcp",
             "watch",
             "cronjobs",
         }
@@ -450,6 +451,7 @@ SECRET_KEYS = {
             {"TELEGRAM_BOT_TOKEN", "BOT_ADMIN_ID", "BOT_SEARCH_HASH_KEY"},
         ),
         ("Deployment", "itgraph-metrics", set()),
+        ("Deployment", "itgraph-mcp", set()),
         ("CronJob", "itgraph-detect", set()),
         ("CronJob", "itgraph-tg-baselines", set()),
         ("CronJob", "itgraph-yt-score", set()),
@@ -499,6 +501,7 @@ def test_the_bot_and_the_exporter_get_their_own_roles_url(
     for name, role in (
         ("itgraph-bot", "itgraph_bot"),
         ("itgraph-metrics", "itgraph_metrics"),
+        ("itgraph-mcp", "itgraph_mcp"),
         ("itgraph-database", "itgraph"),
     ):
         url = named(objects, "Secret", name)["stringData"]["DATABASE_URL"]
@@ -906,6 +909,7 @@ REACH = {
     "itgraph-watch": {"itgraph/database", "itgraph/telegram"},
     "itgraph-bot": {"itgraph/database", "itgraph/internet"},
     "itgraph-metrics": {"itgraph/database"},
+    "itgraph-mcp": {"itgraph/database"},
     "itgraph-detect": {"itgraph/database"},
     "itgraph-tg-baselines": {"itgraph/database"},
     "itgraph-yt-score": {"itgraph/database"},
@@ -1122,6 +1126,7 @@ def test_no_value_of_one_set_is_in_the_others_objects(
         "itgraph_postgres_password",
         "itgraph_bot_postgres_password",
         "itgraph_metrics_postgres_password",
+        "itgraph_mcp_postgres_password",
         "itgraph_tg_proxy_password",
     )
 
@@ -1149,6 +1154,7 @@ def test_no_secret_is_outside_the_secret_streams(
             "itgraph_postgres_password",
             "itgraph_bot_postgres_password",
             "itgraph_metrics_postgres_password",
+            "itgraph_mcp_postgres_password",
             "itgraph_reader_postgres_password",
             "itgraph_tg_proxy_password",
             "itgraph_yt_api_key",
@@ -1194,7 +1200,12 @@ def test_a_new_bot_token_changes_the_bots_template_alone(
     assert annotation(changed, "Deployment", "itgraph-bot") != annotation(
         rendered["a"], "Deployment", "itgraph-bot"
     )
-    for name in ("itgraph-watch", "itgraph-metrics", "itgraph-proxy"):
+    for name in (
+        "itgraph-watch",
+        "itgraph-metrics",
+        "itgraph-mcp",
+        "itgraph-proxy",
+    ):
         assert annotation(changed, "Deployment", name) == annotation(
             rendered["a"], "Deployment", name
         ), name
@@ -1220,6 +1231,7 @@ def test_the_bot_holds_the_chat_and_nothing_else_does(
     for kind, name in (
         ("Deployment", "itgraph-watch"),
         ("Deployment", "itgraph-metrics"),
+        ("Deployment", "itgraph-mcp"),
         ("CronJob", "itgraph-detect"),
     ):
         keys = keys_of(objects, kind, name)
@@ -1245,7 +1257,12 @@ def test_a_new_youtube_topic_restarts_the_bot_alone(
     assert annotation(changed, "itgraph-bot") != annotation(
         rendered["a"], "itgraph-bot"
     )
-    for name in ("itgraph-watch", "itgraph-metrics", "itgraph-proxy"):
+    for name in (
+        "itgraph-watch",
+        "itgraph-metrics",
+        "itgraph-mcp",
+        "itgraph-proxy",
+    ):
         assert annotation(changed, name) == annotation(rendered["a"], name)
 
 
@@ -1403,6 +1420,30 @@ def test_defaults_are_held_to_the_code() -> None:
     assert (
         defaults["itgraph_yt_alert_spike_z"]
         == fields["youtube_alert_spike_z"].default
+    )
+    assert (
+        defaults["itgraph_mcp_daily_vector_limit"]
+        == fields["mcp_daily_vector_limit"].default
+    )
+    assert (
+        defaults["itgraph_mcp_daily_transcript_limit"]
+        == fields["mcp_daily_transcript_limit"].default
+    )
+    assert (
+        defaults["itgraph_mcp_daily_read_limit"]
+        == fields["mcp_daily_read_limit"].default
+    )
+    assert (
+        defaults["itgraph_mcp_rate_per_minute"]
+        == fields["mcp_rate_per_minute"].default
+    )
+    assert (
+        defaults["itgraph_mcp_vector_rate_per_minute"]
+        == fields["mcp_vector_rate_per_minute"].default
+    )
+    assert (
+        defaults["itgraph_mcp_max_concurrent_vector"]
+        == fields["mcp_max_concurrent_vector"].default
     )
     # The restore's trial reads one window for whether the bot may speak:
     # the bot's, for both platforms, is that same window in the same zone.
@@ -1658,6 +1699,7 @@ def test_the_subtitles_settings_reach_the_pods_and_restart_nothing(
         "itgraph-watch",
         "itgraph-bot",
         "itgraph-metrics",
+        "itgraph-mcp",
         "itgraph-proxy",
     ):
         assert annotation(moved, name) == annotation(rendered["a"], name), name
@@ -1764,7 +1806,12 @@ def test_the_summaries_settings_reach_the_pods_and_restart_nothing(
     assert held["YOUTUBE_SUMMARIES_BASE_URL"] == "https://provider.invalid/v1"
     assert held["YOUTUBE_SUMMARIES_MODEL"] == "another-model"
     assert held["YOUTUBE_SUMMARIES_REQUEST_EXTRA"] == "{}"
-    for name in ("itgraph-watch", "itgraph-bot", "itgraph-metrics"):
+    for name in (
+        "itgraph-watch",
+        "itgraph-bot",
+        "itgraph-metrics",
+        "itgraph-mcp",
+    ):
         assert template(moved, name) == template(rendered["a"], name), name
 
 
@@ -1823,6 +1870,7 @@ def test_a_new_config_for_the_subtitles_exit_restarts_that_proxy_alone(
             "itgraph-watch",
             "itgraph-bot",
             "itgraph-metrics",
+            "itgraph-mcp",
         ):
             assert annotation(moved, name) == annotation(
                 rendered["a"], name
@@ -2101,7 +2149,12 @@ def test_a_new_webhook_secret_restarts_the_bot_alone(
     assert annotation(rotated, "itgraph-bot") != annotation(
         routed, "itgraph-bot"
     )
-    for name in ("itgraph-watch", "itgraph-metrics", "itgraph-proxy"):
+    for name in (
+        "itgraph-watch",
+        "itgraph-metrics",
+        "itgraph-mcp",
+        "itgraph-proxy",
+    ):
         assert annotation(rotated, name) == annotation(routed, name), name
     assert rotated["foundation"] == routed["foundation"]
 
@@ -2178,7 +2231,12 @@ def test_the_radar_settings_reach_the_pods_and_restart_nothing(
         },
     )
     assert config(moved)["YOUTUBE_RADAR_THRESHOLD"] == "0.9"
-    for name in ("itgraph-watch", "itgraph-bot", "itgraph-metrics"):
+    for name in (
+        "itgraph-watch",
+        "itgraph-bot",
+        "itgraph-metrics",
+        "itgraph-mcp",
+    ):
         assert template(moved, name) == template(rendered["a"], name), name
 
     # The subscriber list is in the bot's Secret: a changed one restarts the
@@ -2191,5 +2249,5 @@ def test_the_radar_settings_reach_the_pods_and_restart_nothing(
     assert template(listed, "itgraph-bot") != template(
         rendered["a"], "itgraph-bot"
     )
-    for name in ("itgraph-watch", "itgraph-metrics"):
+    for name in ("itgraph-watch", "itgraph-metrics", "itgraph-mcp"):
         assert template(listed, name) == template(rendered["a"], name), name

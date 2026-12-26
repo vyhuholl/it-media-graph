@@ -268,6 +268,16 @@ async def seed(connection: Any) -> None:
         NOW,
     )
     await connection.execute(
+        "INSERT INTO mcp_tokens (subscriber, token_hash, created_at) "
+        "VALUES ('fakehash00000001', 'fake-mcp-token-hash-1', $1)",
+        NOW,
+    )
+    await connection.execute(
+        "INSERT INTO mcp_usage_days (subscriber, day, read_calls) "
+        "VALUES ('fakehash00000001', $1, 3)",
+        NOW.date(),
+    )
+    await connection.execute(
         "INSERT INTO yt_radar_deliveries (video_id, subscriber, passed_at) "
         "VALUES ($1, 'fakehash00000001', $2)",
         FAKE_VIDEO,
@@ -512,6 +522,8 @@ async def test_a_seeded_database_fails_the_read_back(
         "open day summary markers: 1",
         "undelivered radar alerts: 1",
         "radar subscribers: 1",
+        "MCP tokens: 1",
+        "MCP usage rows: 1",
         "recorded alert message ids: 1",
         "recorded YouTube alert message ids: 1",
         "recorded radar alert message ids: 1",
@@ -653,6 +665,13 @@ async def test_neutralising_passes_the_read_back_and_keeps_what_it_should(
         )
         assert (
             await connection.fetchval("SELECT count(*) FROM bot_known_chats")
+            == 0
+        )
+        assert (
+            await connection.fetchval("SELECT count(*) FROM mcp_tokens") == 0
+        )
+        assert (
+            await connection.fetchval("SELECT count(*) FROM mcp_usage_days")
             == 0
         )
         # The list and both its entries are closed, and kept: the part

@@ -57,6 +57,7 @@ SECRETS = (
     "itgraph_postgres_password",
     "itgraph_bot_postgres_password",
     "itgraph_metrics_postgres_password",
+    "itgraph_mcp_postgres_password",
     "itgraph_reader_postgres_password",
     "itgraph_tg_proxy_password",
     "itgraph_yt_api_key",
@@ -549,7 +550,7 @@ def test_a_check_only_diffs(tmp_path: Path) -> None:
 
     assert not run.failed, run.output
     assert run.changing() == []
-    assert len(run.called("diff")) == 9
+    assert len(run.called("diff")) == 10
 
 
 def test_a_secrets_diff_is_never_shown(tmp_path: Path) -> None:
@@ -1932,6 +1933,7 @@ LONG_RUNNING = (
     "itgraph-postgres",
     "itgraph-bot",
     "itgraph-metrics",
+    "itgraph-mcp",
     "itgraph-proxy",
     "itgraph-proxy-youtube",
     "itgraph-watch",
@@ -2370,6 +2372,7 @@ def marks_set() -> str:
                         ("owner", "itgraph_postgres_password"),
                         ("bot", "itgraph_bot_postgres_password"),
                         ("metrics", "itgraph_metrics_postgres_password"),
+                        ("mcp", "itgraph_mcp_postgres_password"),
                         ("reader", "itgraph_reader_postgres_password"),
                     )
                 }
@@ -3431,10 +3434,19 @@ def test_what_a_route_rendered_is_deleted_once_it_is_no_longer_given(
     )
     [read] = run.called("get", "deployment/itgraph-console")
     asked = " ".join(read["args"])
-    for kind in (TRAEFIK, CERT_MANAGER):
-        assert (f"{kind}/" in asked) == (kind in has and not route)
-    # Only a run that takes a route away has a use for the cluster's kinds.
-    assert bool(run.called("api-resources")) == (not route)
+    for obj in OF_OTHER_KINDS:
+        kind, name = obj.split("/", 1)
+        if kind == "middleware.traefik.io":
+            assert (f"{TRAEFIK}/{name}" in asked) == (
+                TRAEFIK in has and not route
+            )
+        elif kind == "certificate.cert-manager.io":
+            assert (f"{CERT_MANAGER}/{name}" in asked) == (
+                CERT_MANAGER in has and not route
+            )
+        else:
+            assert (obj in asked) == (CERT_MANAGER in has and not route)
+    assert bool(run.called("api-resources")) is True
     assert WEBHOOK_SECRET not in run.output
     assert not [
         call for call in run.calls if WEBHOOK_SECRET in " ".join(call["args"])

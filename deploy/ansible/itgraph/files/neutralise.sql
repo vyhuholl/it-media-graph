@@ -59,6 +59,9 @@ DELETE FROM bot_subscribers WHERE true;
 DELETE FROM bot_search_trials WHERE true;
 -- Known private chats seen by the bot belong to production, not the copy.
 DELETE FROM bot_known_chats WHERE true;
+-- MCP Bearer token hashes and daily usage counters belong to production, not the copy.
+DELETE FROM mcp_tokens WHERE true;
+DELETE FROM mcp_usage_days WHERE true;
 
 -- An id names a message of the chat it was sent to, and this copy's bot speaks
 -- to another chat: cleared, so no alert of the dump is answered here with the

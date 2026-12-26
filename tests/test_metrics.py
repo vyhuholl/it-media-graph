@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from itgraph.db.mcp import McpBucket
 from itgraph.db.models import (
     Alert,
     AlertKind,
@@ -105,6 +106,11 @@ EXPECTED = {
     "itgraph_youtube_rising_offers_computed_timestamp_seconds",
     "itgraph_youtube_rising_offers_oldest_undelivered_seconds",
     "itgraph_youtube_rising_decisions_oldest_unapplied_seconds",
+    "itgraph_mcp_active_tokens",
+    "itgraph_mcp_calls_today",
+    "itgraph_mcp_quota_refusals_today",
+    "itgraph_mcp_busy_refusals_today",
+    "itgraph_mcp_last_call_timestamp_seconds",
 }
 
 
@@ -698,6 +704,7 @@ async def test_no_series_reads_the_big_tables_and_no_label_comes_from_data(
         | {outcome.value for outcome in YtSubtitleRunOutcome}
         | {outcome.value for outcome in YtSummaryRunOutcome}
         | {outcome.value for outcome in YtPassOutcome}
+        | {bucket.value for bucket in McpBucket}
     )
     body = render(read)
     for family in read:

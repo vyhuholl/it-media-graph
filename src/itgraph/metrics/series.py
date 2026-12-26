@@ -18,16 +18,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.config import settings
 from itgraph.db import yt_alerts
+from itgraph.db.mcp import McpBucket, msk_day
 from itgraph.db.models import (
     BackfillState,
     BaselineRun,
     Channel,
     FloodEvent,
+    McpToken,
+    McpUsageDay,
     Platform,
     PollState,
     RisingOffer,
@@ -716,6 +719,71 @@ async def _yt_rising_offers(
     ]
 
 
+async def _mcp(session: AsyncSession, now: datetime) -> list[Family]:
+    """Durable MCP token and daily usage aggregates (no hashes or queries)."""
+    active_tokens = await session.scalar(
+        text(
+            "SELECT count(*) FROM mcp_active_token_states "
+            "WHERE token_revoked_at IS NULL "
+            "  AND subscriber_revoked_at IS NULL "
+            "  AND (subscriber_expires_at IS NULL OR subscriber_expires_at > :now)"
+        ),
+        {"now": now},
+    )
+    last_call = await session.scalar(select(func.max(McpToken.last_used_at)))
+    today = msk_day(now)
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(McpUsageDay.vector_calls), 0),
+                func.coalesce(func.sum(McpUsageDay.transcript_calls), 0),
+                func.coalesce(func.sum(McpUsageDay.read_calls), 0),
+                func.coalesce(func.sum(McpUsageDay.vector_refusals), 0),
+                func.coalesce(func.sum(McpUsageDay.transcript_refusals), 0),
+                func.coalesce(func.sum(McpUsageDay.read_refusals), 0),
+                func.coalesce(func.sum(McpUsageDay.busy_refusals), 0),
+            ).where(McpUsageDay.day == today)
+        )
+    ).one()
+    calls = (
+        ({"bucket": McpBucket.VECTOR.value}, float(row[0])),
+        ({"bucket": McpBucket.TRANSCRIPT.value}, float(row[1])),
+        ({"bucket": McpBucket.READ.value}, float(row[2])),
+    )
+    refusals = (
+        ({"bucket": McpBucket.VECTOR.value}, float(row[3])),
+        ({"bucket": McpBucket.TRANSCRIPT.value}, float(row[4])),
+        ({"bucket": McpBucket.READ.value}, float(row[5])),
+    )
+    return [
+        _gauge(
+            "itgraph_mcp_active_tokens",
+            "Unrevoked MCP tokens linked to currently active subscribers.",
+            float(active_tokens or 0),
+        ),
+        Family(
+            "itgraph_mcp_calls_today",
+            "MCP tool calls spent on the current Moscow day, by bucket.",
+            calls,
+        ),
+        Family(
+            "itgraph_mcp_quota_refusals_today",
+            "MCP daily-quota refusals on the current Moscow day, by bucket.",
+            refusals,
+        ),
+        _gauge(
+            "itgraph_mcp_busy_refusals_today",
+            "MCP vector-concurrency busy refusals on the current Moscow day.",
+            float(row[6]),
+        ),
+        _gauge(
+            "itgraph_mcp_last_call_timestamp_seconds",
+            "When the newest MCP token call occurred; 0 when none.",
+            _timestamp(last_call),
+        ),
+    ]
+
+
 async def read_families(
     session: AsyncSession, *, now: datetime
 ) -> list[Family]:
@@ -730,6 +798,7 @@ async def read_families(
         *await _telegram_weekly_list(session),
         *await _rising_offers(session, now),
         *await _yt_rising_offers(session, now),
+        *await _mcp(session, now),
     ]
 
 

@@ -1,0 +1,88 @@
+# The standalone MCP server: stateless Streamable HTTP over ClusterIP, and an
+# optional TLS Ingress mirroring the bot's route. No session volume, no proxy,
+# and no outbound internet access: DNS and PostgreSQL alone.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: itgraph-mcp
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: itgraph-mcp
+  template:
+    metadata:
+      labels: {{ __itgraph_mcp_labels | to_json }}
+      annotations:
+        itgraph/config-checksum: {{ __itgraph_checksums.mcp | to_json }}
+    spec: {{ __itgraph_mcp_spec | to_json }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: itgraph-mcp
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  type: ClusterIP
+  selector:
+    app: itgraph-mcp
+  ports:
+    - {name: http, port: 80, targetPort: http}
+{% if __itgraph_has_mcp_route | bool %}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: mcp-strip-prefix
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  stripPrefix:
+    prefixes:
+      - {{ itgraph_mcp_public_path | to_json }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: itgraph-mcp
+  namespace: {{ itgraph_namespace | to_json }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: {{ (itgraph_namespace ~ '-mcp-strip-prefix@kubernetescrd') | to_json }}
+spec:
+  ingressClassName: {{ itgraph_ingress_class | to_json }}
+  tls:
+    - hosts:
+        - {{ itgraph_mcp_public_host | to_json }}
+      secretName: {{ __itgraph_mcp_tls_secret | to_json }}
+  rules:
+    - host: {{ itgraph_mcp_public_host | to_json }}
+      http:
+        paths:
+{% for path in ("mcp", "healthz") %}
+          - path: {{ (itgraph_mcp_public_path ~ "/" ~ path) | to_json }}
+            pathType: Exact
+            backend:
+              service:
+                name: itgraph-mcp
+                port:
+                  name: http
+{% endfor %}
+{% endif %}
+{% if __itgraph_mcp_needs_cert | bool %}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: itgraph-mcp-tls
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  secretName: itgraph-mcp-tls
+  issuerRef:
+    name: {{ itgraph_cluster_issuer | to_json }}
+    kind: ClusterIssuer
+  dnsNames:
+    - {{ itgraph_mcp_public_host | to_json }}
+{% endif %}

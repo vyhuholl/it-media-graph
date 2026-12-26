@@ -44,14 +44,14 @@ New tables (no `tg_`/`yt_` prefix per `AGENTS.md` naming rules):
 
 - `mcp_tokens`:
   - `id` (`bigserial`, PK)
-  - `subscriber` (`text`, NOT NULL, FK -> `bot_subscribers(subscriber)` ON DELETE CASCADE)
+  - `subscriber` (`text`, NOT NULL — matches `bot_subscribers.subscriber` without a foreign key, same convention as `yt_radar_deliveries`, so `neutralise.sql` checks each table independently)
   - `token_hash` (`text`, NOT NULL, UNIQUE)
   - `created_at` (`timestamptz`, NOT NULL, default `now()`)
   - `last_used_at` (`timestamptz`, nullable; throttled update e.g. at most once per minute per token to avoid write amplification on every call)
   - `revoked_at` (`timestamptz`, nullable)
   - Partial unique index on `(subscriber) WHERE revoked_at IS NULL`
 - `mcp_usage_days`:
-  - `subscriber` (`text`, NOT NULL, FK -> `bot_subscribers(subscriber)` ON DELETE CASCADE)
+  - `subscriber` (`text`, NOT NULL — matches `bot_subscribers.subscriber` without a foreign key, same convention as `yt_radar_deliveries`)
   - `day` (`date`, NOT NULL — calendar date in `Europe/Moscow`)
   - `vector_calls` (`int`, NOT NULL, default `0`)
   - `transcript_calls` (`int`, NOT NULL, default `0`)

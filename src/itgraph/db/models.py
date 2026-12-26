@@ -4537,6 +4537,86 @@ class BotSearchTrial(Base):
         return f"BotSearchTrial(account={self.account!r}, used={self.used})"
 
 
+class McpToken(Base):
+    """One subscriber's personal MCP Bearer token, stored as a SHA-256 hash.
+
+    ``subscriber`` matches ``bot_subscribers.subscriber`` without a foreign
+    key (same convention as ``yt_radar_deliveries``) so restore scripts
+    neutralise each table independently. At most one unrevoked token may
+    exist per subscriber. No raw token, ``chat_id``, or ``@username`` lives
+    here.
+    """
+
+    __tablename__ = "mcp_tokens"
+    __table_args__ = (
+        Index(
+            "uq_mcp_tokens_active_subscriber",
+            "subscriber",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    subscriber: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    def __repr__(self) -> str:
+        return f"McpToken(id={self.id!r}, subscriber={self.subscriber!r})"
+
+
+class McpUsageDay(Base):
+    """Per-subscriber daily MCP counters for one Europe/Moscow calendar day.
+
+    Holds aggregate call and refusal counts only — never query text or raw
+    tokens. ``subscriber`` matches ``bot_subscribers.subscriber`` without a
+    foreign key so restore neutralisation clears this table independently.
+    """
+
+    __tablename__ = "mcp_usage_days"
+
+    subscriber: Mapped[str] = mapped_column(Text, primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    vector_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    transcript_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    read_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    vector_refusals: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    transcript_refusals: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    read_refusals: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    busy_refusals: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    def __repr__(self) -> str:
+        return f"McpUsageDay(subscriber={self.subscriber!r}, day={self.day!r})"
+
+
 class YtBaselineRun(Base):
     """One refresh of YouTube's baselines, and the parameters it used.
 

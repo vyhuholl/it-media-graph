@@ -1383,6 +1383,30 @@ def metrics() -> None:
     _run(run())
 
 
+@app.command()
+def mcp() -> None:
+    """Serve the subscriber-only Streamable HTTP MCP server.
+
+    Authenticates personal Bearer tokens against ``mcp_tokens`` joined with
+    active ``bot_subscribers``. Connect it with the ``itgraph_mcp`` role.
+    """
+    from itgraph.config import settings
+    from itgraph.mcp.server import McpRuntime, serve_mcp
+
+    async def run() -> None:
+        runtime = McpRuntime(str(settings.database_url))
+        try:
+            await serve_mcp(
+                runtime,
+                host=settings.mcp_bind_host,
+                port=settings.mcp_port,
+            )
+        finally:
+            await runtime.dispose()
+
+    _run(run())
+
+
 @tg_app.command()
 def derive(
     rebuild: Annotated[

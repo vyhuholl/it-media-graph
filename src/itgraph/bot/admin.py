@@ -78,6 +78,7 @@ from itgraph.db.bot_subscriptions import (
     active_subscriber_chat_ids,
     get_subscriber,
     grant_subscription,
+    is_active_subscriber,
     last_active_date,
     list_active_subscribers,
     lookup_username,
@@ -494,7 +495,7 @@ def build_admin_router(
     *,
     admin_id: int | None,
     state: AdminState,
-    default_reply_markup: Callable[[int], ReplyKeyboardMarkup],
+    default_reply_markup: Callable[..., ReplyKeyboardMarkup],
     clear_search: Callable[[int], None],
     now: Callable[[], datetime] | None = None,
 ) -> Router:
@@ -535,9 +536,15 @@ def build_admin_router(
     async def exit_admin(message: Message) -> None:
         clear_search(message.chat.id)
         state.clear()
+        async with database.session() as session:
+            is_sub = await is_active_subscriber(
+                session, message.chat.id, now=clock()
+            )
         await message.answer(
             "Ок — вернулись в основное меню.",
-            reply_markup=default_reply_markup(message.chat.id),
+            reply_markup=default_reply_markup(
+                message.chat.id, is_subscriber=is_sub
+            ),
         )
 
     @router.message(F.text == BTN_MANAGE_SUBS)

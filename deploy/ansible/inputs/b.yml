@@ -24,6 +24,7 @@ itgraph_yt_alert_topic_ru: 7202
 itgraph_postgres_password: fakeOwnerPasswordSetBbbbb
 itgraph_bot_postgres_password: fakeBotPasswordSetBbbbbbb
 itgraph_metrics_postgres_password: fakeMetricsPasswordSetBbb
+itgraph_mcp_postgres_password: fakeMcpPasswordSetBbbbbbb
 itgraph_reader_postgres_password: ""
 itgraph_tg_proxy_password: fakeProxyPasswordSetBbbbb
 itgraph_tg_proxy_outbound:

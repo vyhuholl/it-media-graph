@@ -39,6 +39,20 @@ itgraph_ingress_labels:
 # is holding for the bot.
 itgraph_webhook_drop_pending: false
 
+# The MCP server's optional public route, over TLS: mirroring the bot's. With
+# no host there is no Ingress and Service/itgraph-mcp stays ClusterIP.
+itgraph_mcp_public_host: ""
+itgraph_mcp_public_path: /itgraph-mcp
+
+# The MCP server's per-subscriber limits and concurrency. A test holds these
+# to the settings' defaults in config.py.
+itgraph_mcp_daily_vector_limit: 50
+itgraph_mcp_daily_transcript_limit: 60
+itgraph_mcp_daily_read_limit: 300
+itgraph_mcp_rate_per_minute: 20
+itgraph_mcp_vector_rate_per_minute: 6
+itgraph_mcp_max_concurrent_vector: 2
+
 # The one alert chat's two YouTube topics, alongside the required chat and its
 # Telegram topic: the four go together, all non-zero (tasks/inputs.yml).
 itgraph_yt_alert_topic_en: 0

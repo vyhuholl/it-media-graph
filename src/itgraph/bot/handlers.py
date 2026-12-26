@@ -96,6 +96,7 @@ from itgraph.bot.destinations import (
     Platform,
     subscriber_destination,
 )
+from itgraph.bot.mcp import build_mcp_router
 from itgraph.bot.public import build_public_router, reply_default
 from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
 from itgraph.bot.search_render import render_similar_page
@@ -937,14 +938,27 @@ def build_dispatcher(
             database,
             admin_id=effective_admin,
             state=admin_state,
-            default_reply_markup=lambda cid: reply_default(
-                cid, admin_id=effective_admin
+            default_reply_markup=lambda cid, is_subscriber=False: (
+                reply_default(
+                    cid,
+                    admin_id=effective_admin,
+                    is_subscriber=is_subscriber,
+                )
             ),
             clear_search=search_mode.discard,
             now=clock,
         )
     )
     dispatcher.include_router(subscriber)
+    dispatcher.include_router(
+        build_mcp_router(
+            database,
+            clear_search=search_mode.discard,
+            clear_admin=admin_state.clear,
+            admin_id=effective_admin,
+            now=clock,
+        )
+    )
     dispatcher.include_router(
         build_public_router(
             database,

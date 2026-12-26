@@ -15,10 +15,10 @@
 
 ### Requirement: The Exporter Reads No MCP Token Hash
 
-Enforced by its database role, `itgraph_metrics` SHALL read only `mcp_tokens` `(subscriber, revoked_at, last_used_at)`, `bot_subscribers` `(subscriber, revoked_at, expires_at)`, and `mcp_usage_days`, and MUST NOT read `mcp_tokens.token_hash`.
+Enforced by its database role, `itgraph_metrics` SHALL read only `mcp_active_token_states`, `mcp_tokens` `(last_used_at)`, and `mcp_usage_days`, and MUST NOT read `mcp_tokens.token_hash`, `mcp_tokens.subscriber`, or `bot_subscribers`.
 
-#### Scenario: Exporter role cannot read token hashes
+#### Scenario: Exporter role cannot read token hashes or subscribers
 
 - **GIVEN** the `itgraph_metrics` database role
-- **WHEN** it selects `token_hash` from `mcp_tokens`
+- **WHEN** it selects `token_hash` or `subscriber` from `mcp_tokens`, or `subscriber` from `bot_subscribers`
 - **THEN** PostgreSQL refuses with a permission error

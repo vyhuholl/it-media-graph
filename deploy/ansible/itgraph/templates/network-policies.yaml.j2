@@ -203,8 +203,35 @@ spec:
             matchLabels: {{ itgraph_ingress_labels | to_json }}
       ports:
         - {protocol: TCP, port: 8080}
+{% endif %}
+{% if __itgraph_has_mcp_route | bool %}
 ---
-# cert-manager's solver, up in this namespace while the bot's certificate is
+# The MCP server's HTTP port, from the ingress controller's pods alone: the
+# two paths its Ingress routes. Where no route is configured nothing is
+# admitted here, and the port answers the node's probes and no one else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: itgraph-mcp-ingress
+  namespace: {{ itgraph_namespace | to_json }}
+spec:
+  podSelector:
+    matchLabels:
+      app: itgraph-mcp
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ itgraph_ingress_namespace | to_json }}
+          podSelector:
+            matchLabels: {{ itgraph_ingress_labels | to_json }}
+      ports:
+        - {protocol: TCP, port: 8080}
+{% endif %}
+{% if (__itgraph_has_webhook | bool) or (__itgraph_has_mcp_route | bool) %}
+---
+# cert-manager's solver, up in this namespace while a route's certificate is
 # issued or renewed: the ingress controller brings it the challenge, on that
 # port alone, and it needs to reach nothing.
 apiVersion: networking.k8s.io/v1

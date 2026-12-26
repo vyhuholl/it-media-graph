@@ -26,6 +26,7 @@ itgraph_yt_alert_topic_ru: 7302
 itgraph_postgres_password: fakeOwnerPasswordSetEeeee
 itgraph_bot_postgres_password: fakeBotPasswordSetEeeeeee
 itgraph_metrics_postgres_password: fakeMetricsPasswordSetEee
+itgraph_mcp_postgres_password: fakeMcpPasswordSetE2Eeeee
 itgraph_reader_postgres_password: ""
 itgraph_tg_proxy_password: fakeProxyPasswordSetEeeee
 itgraph_tg_proxy_outbound:
@@ -37,3 +38,35 @@ itgraph_yt_api_key: ""
 itgraph_yt_summaries_api_key: ""
 itgraph_backup_offsite: none
 itgraph_restore_allowed: true
+# Nothing fires on a schedule here, so the suite is the same at any hour it
+# starts. Every schedule is a day that never comes: a tick landing inside a
+# run — a daily one meeting a block, or one missed while a restore held the
+# schedules and starting the moment they were given back — was the one thing
+# e2e.sh could not choose. The suite starts what it needs by hand, from the
+# CronJob (`create job --from`), and reads at its end that none fired.
+itgraph_detect_schedule: "0 0 31 2 *"
+itgraph_offer_families_schedule: "0 0 31 2 *"
+itgraph_yt_watch_schedule: "0 0 31 2 *"
+itgraph_backup_schedule: "0 0 31 2 *"
+itgraph_embed_schedule: "0 0 31 2 *"
+itgraph_tg_baselines_schedule: "0 0 31 2 *"
+itgraph_yt_refresh_schedule: "0 0 31 2 *"
+itgraph_yt_lookup_schedule: "0 0 31 2 *"
+itgraph_yt_score_schedule: "0 0 31 2 *"
+itgraph_yt_baselines_schedule: "0 0 31 2 *"
+itgraph_yt_weekly_schedule: "0 0 31 2 *"
+itgraph_tg_weekly_schedule: "0 0 31 2 *"
+itgraph_tg_offer_schedule: "0 0 31 2 *"
+itgraph_yt_offer_schedule: "0 0 31 2 *"
+itgraph_yt_backfill_schedule: "0 0 31 2 *"
+itgraph_yt_subtitles_schedule: "0 0 31 2 *"
+itgraph_yt_channel_links_schedule: "0 0 31 2 *"
+itgraph_yt_summaries_schedule: "0 0 31 2 *"
+itgraph_yt_radar_schedule: "0 0 31 2 *"
+itgraph_yt_radar_comments_schedule: "0 0 31 2 *"
+# No quiet hours for the role to read: equal bounds are no window at all, so a
+# restore proves its alerts and a run with the collector waits for its poll at
+# any hour. The bot's own are e2e.sh's to take off, as it does from the
+# restore to the end of the routes.
+itgraph_quiet_from_hour: 0
+itgraph_quiet_to_hour: 0
