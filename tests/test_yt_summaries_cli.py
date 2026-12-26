@@ -40,6 +40,12 @@ from itgraph.db.yt_summaries import DueVideo, record_refusal, record_run
 
 runner = CliRunner()
 LINK = "https://www.youtube.com/watch?v=fakevid0001"
+# The command reads the clock itself, as the schedule makes it, so the seed's
+# clock stands still for nothing here: its videos are published ten days
+# before the moment this module is read, inside the poll loop's horizon
+# whenever the suite runs — at the seed's own date they left it, and nothing
+# was due any more.
+TODAY = datetime.now(UTC)
 
 
 @pytest.fixture
@@ -75,9 +81,16 @@ def _seeding(url: str, body: Any) -> None:
 
 async def _seed(database: Database, *numbers: int) -> list[str]:
     """Videos of the seed channel, the lowest number the longest: the due
-    order is the order of the numbers."""
+    order is the order of the numbers. Each is published ten days before
+    ``TODAY``, wherever the seed's own clock stands."""
+    age = NOW - TODAY + timedelta(days=10)
     for number in numbers:
-        await seed(database, number, minutes=10.0 + len(numbers) - number)
+        await seed(
+            database,
+            number,
+            minutes=10.0 + len(numbers) - number,
+            age=age,
+        )
     return [video_id(number) for number in numbers]
 
 
