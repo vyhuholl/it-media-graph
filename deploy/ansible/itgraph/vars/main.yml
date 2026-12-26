@@ -241,6 +241,7 @@ __itgraph_config: >-
        'MCP_VECTOR_RATE_PER_MINUTE': itgraph_mcp_vector_rate_per_minute | string,
        'MCP_MAX_CONCURRENT_VECTOR': itgraph_mcp_max_concurrent_vector | string,
      } | combine({'TELEGRAM_BOT_API_URL': itgraph_tg_api} if itgraph_tg_api | length > 0 else {})
+       | combine(__itgraph_translation_config if itgraph_bot_translation_api_key | length > 0 else {})
        | combine({'MCP_PUBLIC_URL': 'https://' ~ itgraph_mcp_public_host ~ itgraph_mcp_public_path ~ '/mcp'}
                  if __itgraph_has_mcp_route | bool else {}) }}
 
