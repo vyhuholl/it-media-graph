@@ -32,12 +32,13 @@
 - [x] 6.1 Update `deploy/ansible/itgraph/` defaults, `vars/main.yml`, input validation, `templates/mcp.yaml.j2`, `templates/network-policies.yaml.j2`, password rotation, checksums, and rollout/settle list for `Deployment/itgraph-mcp`, `Service/itgraph-mcp`, `Secret/itgraph-mcp`, `itgraph_mcp` DB role, optional `Ingress/itgraph-mcp` + `Middleware/mcp-strip-prefix` + `Certificate/itgraph-mcp-tls` (reusing `itgraph-bot-tls` when sharing `itgraph_public_host` with distinct paths) + `NetworkPolicy/itgraph-mcp-ingress`, strict DNS+database-only egress, `restricted` PSS, `readOnlyRootFilesystem: true`, and route cleanup when omitted.
 - [x] 6.2 Add Ansible role render/drift/validation tests covering `itgraph-mcp` secret isolation, egress isolation, password-change restarting only `itgraph-mcp`, test-env refusal of public route, malformed path/limit/collision rejection, shared-host TLS reuse, and route removal; verify `make validate` (including `ansible-lint`) and `make test-e2e` pass.
 
-## 7. Verification, Rollout, And Final Launch Copy
+## 7. Verification, Rollout, And Launch Copy
 
 - [ ] 7.1 Run full `make validate` (lint, typecheck, pytest, ansible-lint) and deploy the pinned release to the test environment first (on a restored copy): verify `neutralise.sql`/`readback.sql`, `/healthz`, internal `/mcp` calls for all 10 tools, `itgraph_mcp` grant denials, and measure real `hybrid` scan latency and peak RSS (adjust resource limits/concurrency if needed).
-- [ ] 7.2 Add Grafana panels and alerts for `itgraph-mcp` pod health and `itgraph_mcp_*` series in the infrastructure repository.
+- [x] 7.2 Add Grafana panels for `itgraph-mcp` and the `itgraph_mcp_*` series in the infrastructure repository. *(Pod health is the shared workload alerts', which cover the new Deployment with no rule of its own; no `itgraph_mcp_*` alert until usage data exists — the operator's decision of 2026-12-26.)*
 - [ ] 7.3 Promote the pinned release to production with `itgraph_mcp_public_host` / `itgraph_mcp_public_path` (reviewing `--check --diff` for TLS/Ingress changes) and verify live connectivity from Cursor, Claude Code, Kilo Code (`kilo.jsonc`), and `curl`.
-- [ ] 7.4 **Final step (only after MCP is live and verified):** update `ℹ️ О боте` in `src/itgraph/bot/copy.py`, BotFather `Description` and `About`, and the public Terms of Use / Privacy Policy pages to cover subscriber MCP access, SHA-256 hashed Bearer tokens, and aggregate daily counters with no query text stored; verify copy tests and `make validate` pass.
+- [x] 7.4 Update `ℹ️ О боте` in `src/itgraph/bot/copy.py` and the public Terms of Use / Privacy Policy pages to cover subscriber MCP access, SHA-256 hashed Bearer tokens, and aggregate daily counters with no query text stored; verify copy tests and `make validate` pass. *(Written with the change, by the operator's decision of 2026-12-26, not after the rollout.)*
+- [ ] 7.5 Set the bot's BotFather `Description` and `About` by hand to say the subscription includes MCP access (the operator's, before promotion).
 
 ## Workflow follow-up
 

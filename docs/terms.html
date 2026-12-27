@@ -38,7 +38,7 @@
 
     <main data-lang="en">
       <h1>Terms of Use</h1>
-      <p class="updated">Last updated: 21 December 2026</p>
+      <p class="updated">Last updated: 26 December 2026</p>
 
       <div class="panel">
         <p><strong>itgraph uses YouTube API Services. By using itgraph, you agree to be bound by the YouTube Terms of Service: <a href="https://www.youtube.com/t/terms">https://www.youtube.com/t/terms</a>.</strong></p>
@@ -47,6 +47,7 @@
       <h2>What itgraph is</h2>
       <p>itgraph is an analytics tool built and run by an individual developer (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). It follows a curated list of public YouTube and Telegram channels about IT, flags videos and posts getting unusually strong engagement, and offers semantic search through a Telegram bot. Anyone may use the bot in a private chat for up to 10 free trial searches and request early access for unlimited search and topic-radar alerts; radar delivery itself is granted manually.</p>
       <p>For trial searches, the bot stores only a keyed hash of the chat ID and the number of spent queries — never query text. To manage subscriptions and resolve <code>@username</code> in private chats, a separate table keeps chat ID, lowercased <code>@username</code> (if set), and last-seen time, with no message or query text and no link to trial counts. When a user presses <code>🙋 Хочу ранний доступ</code>, the bot forwards their chat ID, a profile mention, and their <code>@username</code> (if set) once to the developer's private chat. Active subscribers' chat IDs, optional usernames, optional expiry dates, and lifecycle markers are stored in PostgreSQL; subscriptions can be limited in days, expire automatically, and may be revoked or have trial counts reset by the developer.</p>
+      <p>The subscription also includes <strong>MCP access</strong>: an active subscriber can connect a coding assistant or editor that speaks MCP (Cursor, Claude Code, Kilo Code, and others) to itgraph. The <code>🤖 MCP</code> button in the bot issues a personal access token and the connection instructions. The token is shown once, and the database keeps only its SHA-256 hash, so replacing it (<code>🔄 Сменить токен</code>) revokes the previous one at once. Over MCP, itgraph returns the same public posts, videos, subtitles, and metrics the search shows, read-only, within daily limits per token (search by meaning, transcript fragments, other reads) that reset at midnight Moscow time; the developer may change the limits or revoke a token at any time. Of the requests made over MCP, only aggregate daily counters are kept — no query text, arguments, or results. Data returned over MCP that comes from the YouTube API Services is subject to the YouTube Terms of Service.</p>
 
       <h2>Your agreement</h2>
       <ul>
@@ -71,7 +72,7 @@
 
     <main data-lang="ru">
       <h1>Условия использования</h1>
-      <p class="updated">Обновлено: 21 декабря 2026</p>
+      <p class="updated">Обновлено: 26 декабря 2026</p>
 
       <div class="panel">
         <p><strong>itgraph использует YouTube API Services. Пользуясь itgraph, вы принимаете Условия использования YouTube: <a href="https://www.youtube.com/t/terms">https://www.youtube.com/t/terms</a>.</strong></p>
@@ -80,6 +81,7 @@
       <h2>Что такое itgraph</h2>
       <p>itgraph — аналитический инструмент, который разрабатывает и поддерживает один человек (GitHub: <a href="https://github.com/vyhuholl">vyhuholl</a>). Он отслеживает отобранный вручную список публичных IT-каналов на YouTube и в Telegram, находит видео и посты с необычно сильным откликом и предоставляет поиск по смыслу через Telegram-бота. Любой пользователь может открыть бота в личных сообщениях, выполнить до 10 бесплатных пробных запросов и отправить заявку на ранний доступ к безлимитному поиску и радару тем; доступ к радару открывается вручную.</p>
       <p>Для пробных запросов бот хранит только ключ-хеш ID чата и счётчик потраченных запросов — без текста запросов. Для управления подписками и поиска по <code>@username</code> в отдельной таблице хранятся ID чата, <code>@username</code> (в нижнем регистре, если задан) и время последнего обращения — без текстов сообщений, текстов запросов и связи со счётчиками пробных запросов. При нажатии <code>🙋 Хочу ранний доступ</code> бот один раз передаёт в личный чат разработчика ID чата, упоминание профиля и <code>@username</code> (если задан). Подписки (ID чата, необязательный <code>@username</code>, необязательный срок действия и служебные отметки) хранятся в PostgreSQL; подписка может иметь срок в днях и завершается автоматически, а разработчик может её отключить или сбросить пробные запросы не-подписчикам.</p>
+      <p>В подписку входит и <strong>доступ через MCP</strong>: активный подписчик может подключить к itgraph ассистента или редактор кода, умеющий работать с MCP (Cursor, Claude Code, Kilo Code и другие). Кнопка <code>🤖 MCP</code> в боте выдаёт личный токен доступа и инструкцию по подключению. Токен показывается один раз, а в базе хранится только его хеш SHA-256, поэтому смена токена (<code>🔄 Сменить токен</code>) сразу отзывает прежний. Через MCP itgraph отдаёт те же публичные посты, видео, субтитры и метрики, что и поиск, только для чтения и в пределах дневных лимитов на токен (поиск по смыслу, фрагменты субтитров, остальные запросы); лимиты обнуляются в полночь по Москве, и разработчик вправе менять их или отозвать токен в любой момент. О запросах через MCP остаются только счётчики за день — без текстов запросов, аргументов и результатов. Данные, полученные через MCP из YouTube API Services, подпадают под Условия использования YouTube.</p>
 
       <h2>Ваше согласие</h2>
       <ul>

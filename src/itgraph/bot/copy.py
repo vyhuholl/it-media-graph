@@ -271,13 +271,25 @@ def about_text(*, status_line: str, is_subscriber: bool) -> str:
         else "• Радар — свежие хиты EN YouTube, о которых ещё молчит "
         "RU IT-Telegram (по подписке)."
     )
+    mcp_note = (
+        "• <code>🤖 MCP</code> — та же база прямо в редакторе кода или агенте "
+        "(Cursor, Claude Code, Kilo Code): нажми кнопку внизу, бот выдаст "
+        "личный токен и инструкцию."
+        if is_subscriber
+        else "• <code>🤖 MCP</code> — та же база прямо в редакторе кода или "
+        "агенте (Cursor, Claude Code, Kilo Code), по личному токену "
+        "(по подписке)."
+    )
     return (
         "ITGraph помогает IT-блогерам находить темы и быстро собирать "
         "фактуру.\n\n"
         "• <code>🔍 Поиск</code> — поиск по смыслу по постам IT Telegram и "
         "видео YouTube (RU и EN), вплоть до момента в субтитрах.\n"
-        f"{radar_note}\n\n"
+        f"{radar_note}\n"
+        f"{mcp_note}\n\n"
         f"{status_line}\n\n"
+        "Сам токен в базе не хранится — только его хэш; о запросах остаются "
+        "только счётчики за день, без текстов запросов.\n\n"
         f'<a href="{TERMS_URL}">Условия использования</a> · '
         f'<a href="{PRIVACY_URL}">Политика конфиденциальности</a>'
     )

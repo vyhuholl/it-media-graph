@@ -43,11 +43,22 @@ An active, non-expired row in `bot_subscribers` SHALL entitle the chat to MCP ac
 - **WHEN** they interact with the bot or their AI client calls `/mcp`
 - **THEN** the bot's reply keyboard omits `🤖 MCP` and `/mcp` refuses requests with HTTP 403
 
-### Requirement: Launch Copy And Legal Updates Follow MCP Rollout
+### Requirement: Launch Copy And Legal Updates Ship With The MCP Release
 
-Once MCP is implemented and verified, external-facing texts — `ℹ️ О боте`, BotFather `Description` and `About`, and the public Terms of Use and Privacy Policy — SHALL be updated to state that the subscription includes MCP access and to describe hashed MCP tokens and aggregate daily usage counters (with no query text stored). Until MCP is live, those texts MUST NOT advertise MCP as already available.
+External-facing texts — `ℹ️ О боте`, BotFather `Description` and `About`, and the public Terms of Use and Privacy Policy — SHALL state that the subscription includes MCP access and describe hashed MCP tokens and aggregate daily usage counters with no query text stored. They are written with the change and reach users with the release that brings the MCP server (the operator's decision of 2026-12-26), so no release carries the server without them.
 
-#### Scenario: Copy updated as final step
+#### Scenario: A subscriber reads that the access is theirs
 
-- **WHEN** the MCP server is deployed and verified
-- **THEN** `ℹ️ О боте`, BotFather `Description`/`About`, Terms, and Privacy Policy accurately reflect subscriber MCP access, Bearer token hashing, and daily counters without query text
+- **WHEN** an active subscriber opens `ℹ️ О боте`
+- **THEN** it names `🤖 MCP` and the token the bot issues, and says the database keeps a hash of the token and daily counters, never query text
+
+#### Scenario: A stranger reads that the access comes with the subscription
+
+- **GIVEN** a chat without an active subscription
+- **WHEN** it opens `ℹ️ О боте`
+- **THEN** the MCP line says the access comes by subscription and invites no press on `🤖 MCP`
+
+#### Scenario: Terms and Privacy Policy describe what MCP keeps
+
+- **WHEN** the Terms of Use or the Privacy Policy are read in either language
+- **THEN** they say the access is a subscriber's, the token is stored as a SHA-256 hash and never as itself, and only daily counters are kept, with no query text

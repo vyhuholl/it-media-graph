@@ -17,6 +17,8 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-proxy` | xray SOCKS5 proxy with a single outbound and no `freedom` fallback (unreachable exit fails closed) |
 | `itgraph-proxy-youtube` | Isolated xray proxy for YouTube site reads (`subtitles`, `channel-links`), rendered only when a YouTube API key is set; no pod reaches both proxies |
 | `itgraph-metrics` | Read-only Prometheus exporter on port 9090 (DB only, no network calls) |
+| `itgraph-mcp` | MCP server for the coding agents of active subscribers (`Recreate`; DNS and the database alone, no proxy): listens on HTTP `8080` — `GET /healthz` always, `/mcp` by a subscriber's Bearer token — behind `Service/itgraph-mcp` (`ClusterIP`, `80 → 8080`) |
+| `itgraph-mcp` route | With `itgraph_mcp_public_host` set only: `Ingress/itgraph-mcp` (two `Exact` paths over TLS) and `Middleware/mcp-strip-prefix`; `Certificate/itgraph-mcp-tls` unless it shares the bot's host, where `itgraph-bot-tls` serves both; see [MCP server](#mcp-server) |
 | `itgraph-detect` | Every 15m: runs `tg derive && tg alerts`, `tg score`, and `apply-reviews` (for both platforms' rising & family cards) |
 | `itgraph-offer-families` | Every 15m (`:09,:24,:39,:54`, 7m after `detect`): detects affiliation candidates (TG/YT/cross) and queues bot cards; fetches missing YT payloads in 1 call if keyed |
 | `itgraph-tg-baselines` | Daily (04:30 MSK): Telegram channel baselines |
@@ -259,7 +261,7 @@ Test-environment restore rehearsals run in one command from the infrastructure r
 
 What the role executes:
 1. **Load & migrate:** stops the bot and schedules, restores the dump, checks every table row count, and migrates the schema (pre-scrub dumps have personal fields stripped first). A dump carries no index: `pg_restore` builds each one after the data, and the four word indexes over the raw tables (`ix_*_words`) take about half an hour of this step on the working database's dump.
-2. **Neutralise & verify:** runs `files/neutralise.sql` and `files/readback.sql`. This wipes operator notes/subscriptions, closes unsent alerts (TG & YT), weekly lists, second-wind items, daily summaries, and rising/family cards (keeping pending button clicks unapplied for production), and scans all payloads for personal data. If neutralisation fails before finishing, the test database is wiped; rerun restore to completion if killed mid-run.
+2. **Neutralise & verify:** runs `files/neutralise.sql` and `files/readback.sql`. This wipes operator notes/subscriptions, closes unsent alerts (TG & YT), weekly lists, second-wind items, daily summaries, and rising/family cards (keeping pending button clicks unapplied for production), clears MCP token hashes and usage counters, and scans all payloads for personal data. If neutralisation fails before finishing, the test database is wiped; rerun restore to completion if killed mid-run.
 3. **Exercise live writes:** starts the bot, runs fresh baselines and a fresh dump, verifies weekly `--preview` outputs include second-wind sections, and sends synthetic alerts to all three test topics (deleted at the end). During quiet hours (midnight-spanning if start > end, disabled if equal), alert delivery cannot be proven and the report notes the quiet window instead.
 
 > **Residual WAL:** old values can persist in test-VM WAL segments until overwritten, accessible only to the same two operators who have production access.
@@ -421,6 +423,31 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn radar alerts on).
 
 
+## MCP server
+
+`itgraph-mcp` serves the project's public data to the coding agents of active subscribers over MCP (Streamable HTTP): ten read-only tools, each call charged to the subscriber's daily limit. It is a second copy of the app image (`itgraph mcp`), kept apart from the bot so that a search by meaning — seconds of CPU over every vector — never delays a webhook or an alert ([CLI docs](../src/itgraph/README.md#mcp)). It reaches DNS and the database alone, under its own role `itgraph_mcp`: public `seed` data, the tokens' hashes and the daily counters, and no curation column. Its Secret holds one value, the database URL with that role's password.
+
+A token is issued in the bot: `🤖 MCP` in a subscriber's keyboard shows the status and the connection snippets, and issues or replaces the one token. The database keeps its SHA-256 hash alone; the raw token is shown once. Per Moscow day the server counts, per subscriber, calls and refusals in three buckets — `vector` (search by meaning), `transcript`, `read` — and nothing of a request: no query text, argument or result.
+
+| Input | Value |
+|---|---|
+| `itgraph_mcp_postgres_password` | The `itgraph_mcp` role's password: 20 or more letters and digits, required. The role sets it in place and restarts `itgraph-mcp` alone when it changes |
+| `itgraph_mcp_public_host`, `itgraph_mcp_public_path` | The optional public route, as the bot's ([The bot's public route](#the-bots-public-route)): a bare host and one path segment, `/itgraph-mcp` by default. Empty, there is no Ingress and the Service stays `ClusterIP` |
+| `itgraph_mcp_daily_vector_limit`, `itgraph_mcp_daily_transcript_limit`, `itgraph_mcp_daily_read_limit` | Calls a subscriber may make per bucket in a Moscow day: `50`, `60`, `300` |
+| `itgraph_mcp_rate_per_minute`, `itgraph_mcp_vector_rate_per_minute` | Calls a subscriber may make in a minute: `20` in all, `6` of them in `vector` |
+| `itgraph_mcp_max_concurrent_vector` | Searches by meaning the server runs at once, for all subscribers together: `2`. A call that finds them busy is refused `busy` and spends nothing |
+
+A route belongs to an environment that collects — one is refused where `itgraph_tg_collection` is false — and exposes two paths, `<path>/mcp` and `<path>/healthz`, the prefix stripped on the way in; the ingress controller's pods alone are admitted to port `8080`. On the bot's host the path must differ from the bot's, and the bot's certificate serves both; on a host of its own the route brings `Certificate/itgraph-mcp-tls`. The bot is given the route's address as `MCP_PUBLIC_URL`, for its snippets.
+
+**Rollout:**
+1. The password reaches every environment from the infrastructure repository, where it derives from the vault seed as the other database roles' passwords do; no vault holds it.
+2. Deploy (test → prod). In test there is no route: the server runs, and `/healthz` and `/mcp` are asked inside the cluster.
+3. Give production its route in the inventory, and read the run with `--check --diff` for the Ingress, the middleware and the certificate.
+4. Check it from outside: `https://<host><path>/healthz` answers `200`, and a real client (Cursor, Claude Code, Kilo Code) connects with a token the bot issued.
+
+A restore clears `mcp_tokens` and `mcp_usage_days`, and `readback.sql` fails a copy that still holds a row of either. The daily counters and the number of active tokens are on the dashboard of the infrastructure repository; whether the pod runs, restarts or holds its memory is the shared workload alerts'.
+
+
 ## Monitoring
 
 `itgraph metrics` serves Prometheus series on port 9090, `GET /metrics` (returning 503 if Postgres is unreachable). It runs as a standalone read-only process, so that the collector opens no listening port and the bot's one port is HTTP `8080` — its health check, and its webhook where it has a public route — which serves no series. It computes every series at scrape time from the database, and never contacts Telegram, YouTube, or B2.
@@ -463,6 +490,11 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 | `itgraph_youtube_weekly_list_delivered_timestamp_seconds{route}` | when the latest weekly list for that language was delivered; `0` if never |
 | `itgraph_telegram_weekly_list_computed_timestamp_seconds` | when the latest Telegram weekly list was computed; `0` if never |
 | `itgraph_telegram_weekly_list_delivered_timestamp_seconds` | when the latest Telegram weekly list was delivered; `0` if never |
+| `itgraph_mcp_active_tokens` | how many MCP tokens are unrevoked and belong to active subscribers |
+| `itgraph_mcp_calls_today{bucket}` | calls charged in the current Moscow day, by bucket (`vector`, `transcript`, `read`); reset at Moscow midnight |
+| `itgraph_mcp_quota_refusals_today{bucket}` | calls refused because the day's limit of that bucket was spent |
+| `itgraph_mcp_busy_refusals_today` | searches by meaning refused because the server already ran its cap of them; they spend nothing |
+| `itgraph_mcp_last_call_timestamp_seconds` | when a token was last used; `0` if never |
 | `itgraph_youtube_rising_lookups_timestamp_seconds` | when the last scheduled `itgraph-yt-lookup` pass finished; `0` if never |
 
 The process connects as `itgraph_metrics` (read-only over operational columns only — no titles, handles, descriptions, scores, or references; all label values are code constants). Alert rules and dashboards live in the infrastructure repository; workload alerts go to the shared monitoring bot.

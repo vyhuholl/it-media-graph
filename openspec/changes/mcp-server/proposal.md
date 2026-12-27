@@ -33,7 +33,7 @@ First prospective subscribers asked for an API/MCP interface so their own AI age
   - Persistent reply-keyboard button `🤖 MCP` right after `🔍 Поиск`, visible exclusively to active subscribers.
   - Pressing `🤖 MCP` shows status (whether a token exists, last used/quota), concise setup snippets for Cursor / Claude Code / Kilo Code / `curl`, and inline buttons to issue or rotate the token (`🔄 Сменить токен` revokes the previous token immediately).
 - Add dedicated PostgreSQL least-privilege role `itgraph_mcp` (SELECT only on public read tables/views — `channel_families` view without `*_affiliation_candidates`, column-level `SELECT (subscriber, expires_at, revoked_at)` on `bot_subscribers`, minimal access on `mcp_tokens` and `mcp_usage_days`), isolated Kubernetes `NetworkPolicy` (no internet, no proxy egress), `restricted` PSS + `readOnlyRootFilesystem: true`, durable metrics in `itgraph-metrics`, and restore neutralisation/readback checks for `mcp_tokens` and `mcp_usage_days`.
-- **Deferred final step (after MCP is built and tested):** update `ℹ️ О боте`, BotFather `Description` and `About`, and the public Terms of Use / Privacy Policy pages to mention MCP access and token/usage-counter handling.
+- **Launch copy, written with the change (the operator's decision of 2026-12-26):** `ℹ️ О боте` and the public Terms of Use / Privacy Policy pages mention MCP access and token/usage-counter handling; BotFather `Description` and `About` the operator sets by hand before promotion.
 
 ## Capabilities
 
@@ -44,7 +44,7 @@ First prospective subscribers asked for an API/MCP interface so their own AI age
 ### Modified Capabilities
 
 - `bot-search`: Private-chat default reply keyboard includes `🤖 MCP` immediately after `🔍 Поиск` for active subscribers only (non-subscribers continue to see `🔍 Поиск` and `ℹ️ О боте` alone).
-- `bot-subscriptions`: Active subscriptions include MCP access and `🤖 MCP` token management; strangers and revoked/expired subscribers are rejected by both bot MCP callbacks and the MCP server. Copy updates for `ℹ️ О боте`, `Description`, `About`, Terms, and Privacy Policy are sequenced as the final rollout step.
+- `bot-subscriptions`: Active subscriptions include MCP access and `🤖 MCP` token management; strangers and revoked/expired subscribers are rejected by both bot MCP callbacks and the MCP server. Copy for `ℹ️ О боте`, Terms, and Privacy Policy is written with the change; `Description` and `About` are set by the operator by hand before promotion.
 - `collection-deploy`: Adds `itgraph-mcp` Deployment, Service, Secret, `itgraph_mcp` database role/password mark, optional public route (`Ingress`, `StripPrefix` `Middleware`, `Certificate`, ingress `NetworkPolicy`), strict egress policy (DNS + Postgres only), and test-environment guards.
 - `collection-monitoring`: Adds durable MCP usage and token-activity Prometheus series served by `itgraph-metrics` under minimal `itgraph_metrics` grants (no subscriber identifiers, token hashes, or query text).
 - `database-backups`: Restore neutralisation clears `mcp_tokens` and `mcp_usage_days`, and `readback.sql` fails if any row remains in a restored copy.
@@ -62,4 +62,4 @@ First prospective subscribers asked for an API/MCP interface so their own AI age
 - **Deploy / Backups**:
   - Updates under `deploy/ansible/itgraph/` (defaults, vars, input validation, `mcp.yaml.j2`, `network-policies.yaml.j2`, password rotation, checksums, settle/rollout list, test coverage in `tests/`).
   - Updates to `deploy/ansible/itgraph/files/neutralise.sql` and `deploy/ansible/itgraph/files/readback.sql`.
-- **Docs / Legal (final step)**: BotFather `About`/`Description`, `ℹ️ О боте`, `docs/` or GitHub Pages Terms/Privacy Policy, `src/itgraph/README.md`, `README.md` / `README.ru.md` if applicable.
+- **Docs / Legal**: `ℹ️ О боте`, the Terms/Privacy Policy pages in `docs/` (GitHub Pages), `src/itgraph/README.md`, `README.md` / `README.ru.md` if applicable; BotFather `About`/`Description` by the operator by hand.

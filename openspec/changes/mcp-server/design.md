@@ -24,7 +24,7 @@ See `proposal.md` for motivation and scope. Relevant existing constraints in thi
 - OAuth 2.1 / PKCE / RFC 9728 discovery (deferred unless web-UI connectors such as ChatGPT/Claude.ai become a requirement; an OAuth shim can later sit in front of the same `/mcp` tool surface).
 - Bulk export endpoints, cursor dumps of the entire corpus, or LLM prompt-wrapper tools.
 - Multi-token-per-subscriber management, per-token scopes, or separate MCP billing tiers.
-- Editing `ℹ️ О боте`, BotFather `Description`/`About`, Terms, or Privacy Policy before MCP is built and verified (sequenced explicitly as the final phase in `tasks.md`).
+- OAuth-style consent screens or an in-bot onboarding wizard beyond the `🤖 MCP` screen.
 
 ## Decisions
 
@@ -103,8 +103,8 @@ Role grants:
 - Add `DELETE FROM mcp_tokens WHERE true;` and `DELETE FROM mcp_usage_days WHERE true;` to `deploy/ansible/itgraph/files/neutralise.sql`.
 - Add matching zero-row checks to `deploy/ansible/itgraph/files/readback.sql` (and rely on the existing test that removes each `neutralise.sql` statement in turn and verifies `readback.sql` fails).
 
-### 8. Final-step copy and legal updates
-- Per operator decision, `ℹ️ О боте`, BotFather `Description`/`About`, Terms of Use, and Privacy Policy are updated **only after** `itgraph-mcp` is implemented, tested in the test environment, and ready to launch, so nothing advertises MCP before it exists.
+### 8. Copy and legal updates ship with the change
+- The first decision kept the texts after the rollout, so that nothing advertised MCP before it existed. **By the operator's decision of 2026-12-26 they are written with the change instead**, once the server had passed the throwaway cluster of `make test-e2e`: `ℹ️ О боте`, the Terms of Use and the Privacy Policy name the subscriber's MCP access, the hashed tokens and the daily counters. The pages are published from `docs/` on `master`, so they describe MCP once that is pushed, before the release is deployed; the bot's text reaches users with the release itself. BotFather `Description`/`About` the operator sets by hand.
 
 ## Risks / Trade-offs
 
@@ -116,9 +116,8 @@ Role grants:
 
 ## Migration Plan
 
-1. Merge code + Alembic migration + Ansible role updates to `master` (all verified with `make validate`).
+1. Merge code + Alembic migration + Ansible role updates + the launch copy (`ℹ️ О боте`, Terms, Privacy Policy) to `master` (all verified with `make validate`).
 2. Add `itgraph_mcp_postgres_password` and test-env vars to test inventory; deploy pinned tag to the **test environment** first (restored copy: verify `neutralise.sql`/`readback.sql` wipe `mcp_tokens` and `mcp_usage_days`, verify `itgraph-mcp` serves `/healthz` and `/mcp` internally, measure real `hybrid` scan latency/RSS, test all 10 tools and `itgraph_mcp` grant denials).
-3. Update Grafana dashboards & alerts in the infrastructure repository for `itgraph-mcp` pod health and `itgraph_mcp_*` series.
-4. Promote pinned release to production with `itgraph_mcp_public_host` and `itgraph_mcp_public_path` configured (check `--check --diff` for Let's Encrypt / Ingress / Middleware); verify with real clients (Cursor, Claude Code, Kilo Code, `curl`).
-5. **Final step**: update `ℹ️ О боте`, BotFather `Description`/`About`, Terms of Use, and Privacy Policy.
-6. **Rollback**: revert the pinned release (and unset `itgraph_mcp_public_host` to drop the Ingress). Downgrading the schema is only run on a scratch `*_test` database per `AGENTS.md`; on production, leaving `mcp_tokens`/`mcp_usage_days` unused is safe and non-destructive.
+3. Add Grafana panels for `itgraph-mcp` and the `itgraph_mcp_*` series to the infrastructure repository's «itgraph» dashboard. Pod health is the shared workload alerts', which cover the new Deployment with no rule of its own, and no alert reads an `itgraph_mcp_*` series until usage data exists (the operator's decision of 2026-12-26): the counters are on the dashboard to show whether limits need tuning.
+4. Before promoting, the operator sets the bot's BotFather `Description`/`About` by hand, then promotes the pinned release to production with `itgraph_mcp_public_host` and `itgraph_mcp_public_path` configured (check `--check --diff` for Let's Encrypt / Ingress / Middleware); verify with real clients (Cursor, Claude Code, Kilo Code, `curl`).
+5. **Rollback**: revert the pinned release (and unset `itgraph_mcp_public_host` to drop the Ingress). Downgrading the schema is only run on a scratch `*_test` database per `AGENTS.md`; on production, leaving `mcp_tokens`/`mcp_usage_days` unused is safe and non-destructive.
