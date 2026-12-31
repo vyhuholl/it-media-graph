@@ -122,7 +122,7 @@ Pressing `ℹ️ О боте` in any private chat SHALL reply with the HTML summ
 
 #### Scenario: Unstarted subscriber opens about
 
-- **GIVEN** an active subscriber whose `started_at` is null
+- **GIVEN** an active subscriber whose `started_at` is null and who has not opted out
 - **WHEN** they press `ℹ️ О боте`
 - **THEN** the bot replies with the subscriber overview, `<b>Статус:</b> ✅ подписка активна · поиск без лимита · сообщения о горячих темах начнутся после /start`, `?lang=ru` Terms and Privacy links, and no subscription-request button
 
