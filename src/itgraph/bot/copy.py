@@ -452,7 +452,7 @@ def mcp_menu_text(
             "<code>🔄 Сменить токен</code>."
         )
     prompts = "\n\n".join(
-        f"• <code>{prompt}</code>" for prompt in MCP_EXAMPLE_PROMPTS
+        f"<pre>{prompt}</pre>" for prompt in MCP_EXAMPLE_PROMPTS
     )
     return (
         "<b>🤖 ITGraph MCP — поиск по базе каналов в твоём ИИ-агенте</b>\n\n"

@@ -171,11 +171,15 @@ async def test_mcp_menu_issue_hide_rotate_and_stranger_rejection(
         in menu["text"]
     )
     assert (
-        "• <code>Используя ITGraph MCP, собери подборку публикаций по "
+        "<pre>Используя ITGraph MCP, собери подборку публикаций по "
         "мультиагентным системам" in menu["text"]
     )
-    assert "о канале @tg_1red2black" in menu["text"]
-    assert "каналы про Golang" in menu["text"]
+    assert (
+        "<pre>Расскажи всё, что знаешь из ITGraph MCP о канале "
+        "@tg_1red2black" in menu["text"]
+    )
+    assert "<pre>Найди в базе ITGraph MCP каналы про Golang" in menu["text"]
+    assert "• <code>" not in menu["text"]
     assert "Cursor" not in menu["text"]
     assert "Kilo Code" not in menu["text"]
     assert _button_labels(menu["reply_markup"]) == [BTN_MCP_ISSUE]
