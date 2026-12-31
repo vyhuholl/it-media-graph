@@ -1,6 +1,8 @@
 # The standalone MCP server: stateless Streamable HTTP over ClusterIP, and an
-# optional TLS Ingress mirroring the bot's route. No session volume, no proxy,
-# and no outbound internet access: DNS and PostgreSQL alone.
+# optional TLS Ingress mirroring the bot's route — under a path where one is
+# given, which comes off on the way in; at the host's root, the server's own
+# paths are the public ones. No session volume, no proxy, and no outbound
+# internet access: DNS and PostgreSQL alone.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +34,7 @@ spec:
   ports:
     - {name: http, port: 80, targetPort: http}
 {% if __itgraph_has_mcp_route | bool %}
+{% if __itgraph_mcp_has_path | bool %}
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -42,6 +45,7 @@ spec:
   stripPrefix:
     prefixes:
       - {{ itgraph_mcp_public_path | to_json }}
+{% endif %}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -50,7 +54,9 @@ metadata:
   namespace: {{ itgraph_namespace | to_json }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+{% if __itgraph_mcp_has_path | bool %}
     traefik.ingress.kubernetes.io/router.middlewares: {{ (itgraph_namespace ~ '-mcp-strip-prefix@kubernetescrd') | to_json }}
+{% endif %}
 spec:
   ingressClassName: {{ itgraph_ingress_class | to_json }}
   tls:

@@ -18,7 +18,7 @@ Everywhere below, substitute your own `HOST` and `YOU`: host access requires you
 | `itgraph-proxy-youtube` | Isolated xray proxy for YouTube site reads (`subtitles`, `channel-links`), rendered only when a YouTube API key is set; no pod reaches both proxies |
 | `itgraph-metrics` | Read-only Prometheus exporter on port 9090 (DB only, no network calls) |
 | `itgraph-mcp` | MCP server for the coding agents of active subscribers (`Recreate`; DNS and the database alone, no proxy): listens on HTTP `8080` — `GET /healthz` always, `/mcp` by a subscriber's Bearer token — behind `Service/itgraph-mcp` (`ClusterIP`, `80 → 8080`) |
-| `itgraph-mcp` route | With `itgraph_mcp_public_host` set only: `Ingress/itgraph-mcp` (two `Exact` paths over TLS) and `Middleware/mcp-strip-prefix`; `Certificate/itgraph-mcp-tls` unless it shares the bot's host, where `itgraph-bot-tls` serves both; see [MCP server](#mcp-server) |
+| `itgraph-mcp` route | With `itgraph_mcp_public_host` set only: `Ingress/itgraph-mcp` (two `Exact` paths over TLS), `Middleware/mcp-strip-prefix` under a path, and none at the host's root; `Certificate/itgraph-mcp-tls` unless it shares the bot's host, where `itgraph-bot-tls` serves both; see [MCP server](#mcp-server) |
 | `itgraph-detect` | Every 15m: runs `tg derive && tg alerts`, `tg score`, and `apply-reviews` (for both platforms' rising & family cards) |
 | `itgraph-offer-families` | Every 15m (`:09,:24,:39,:54`, 7m after `detect`): detects affiliation candidates (TG/YT/cross) and queues bot cards; fetches missing YT payloads in 1 call if keyed |
 | `itgraph-tg-baselines` | Daily (04:30 MSK): Telegram channel baselines |
@@ -432,12 +432,12 @@ A token is issued in the bot: `🤖 MCP` in a subscriber's keyboard shows the st
 | Input | Value |
 |---|---|
 | `itgraph_mcp_postgres_password` | The `itgraph_mcp` role's password: 20 or more letters and digits, required. The role sets it in place and restarts `itgraph-mcp` alone when it changes |
-| `itgraph_mcp_public_host`, `itgraph_mcp_public_path` | The optional public route, as the bot's ([The bot's public route](#the-bots-public-route)): a bare host and one path segment, `/itgraph-mcp` by default. Empty, there is no Ingress and the Service stays `ClusterIP` |
+| `itgraph_mcp_public_host`, `itgraph_mcp_public_path` | The optional public route: a bare host, and a path of one segment (`/itgraph-mcp` by default) or empty, for `/mcp` and `/healthz` on the name itself — the bot's route needs its path, this one does not ([The bot's public route](#the-bots-public-route)). An empty host means no Ingress, and the Service stays `ClusterIP` |
 | `itgraph_mcp_daily_vector_limit`, `itgraph_mcp_daily_transcript_limit`, `itgraph_mcp_daily_read_limit` | Calls a subscriber may make per bucket in a Moscow day: `50`, `60`, `300` |
 | `itgraph_mcp_rate_per_minute`, `itgraph_mcp_vector_rate_per_minute` | Calls a subscriber may make in a minute: `20` in all, `6` of them in `vector` |
 | `itgraph_mcp_max_concurrent_vector` | Searches by meaning the server runs at once, for all subscribers together: `2`. A call that finds them busy is refused `busy` and spends nothing |
 
-A route belongs to an environment that collects — one is refused where `itgraph_tg_collection` is false — and exposes two paths, `<path>/mcp` and `<path>/healthz`, the prefix stripped on the way in; the ingress controller's pods alone are admitted to port `8080`. On the bot's host the path must differ from the bot's, and the bot's certificate serves both; on a host of its own the route brings `Certificate/itgraph-mcp-tls`. The bot is given the route's address as `MCP_PUBLIC_URL`, for its snippets.
+A route belongs to an environment that collects — one is refused where `itgraph_tg_collection` is false — and exposes two paths, `<path>/mcp` and `<path>/healthz`: `/mcp` and `/healthz` on the name itself where the path is empty, and under the path, stripped on the way in, where it is not. The ingress controller's pods alone are admitted to port `8080`. On the bot's host the path must differ from the bot's, and the bot's certificate serves both; on a host of its own the route brings `Certificate/itgraph-mcp-tls`. The bot is given the route's address as `MCP_PUBLIC_URL`, for its snippets. Moving a route to the host's root takes away the middleware its path needed, as a removed route takes away its objects.
 
 **Rollout:**
 1. The password reaches every environment from the infrastructure repository, where it derives from the vault seed as the other database roles' passwords do; no vault holds it.

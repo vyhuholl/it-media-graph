@@ -219,6 +219,12 @@ Database and proxies SHALL admit only namespace workloads needing them (proxies:
 - **THEN** ingress to `itgraph-mcp` admits TCP `8080` from pods matching the configured ingress controller namespace and labels alone
 - **AND** `Ingress/itgraph-mcp` routes `<mcp_path>/mcp` and `<mcp_path>/healthz` and nothing else
 
+#### Scenario: With MCP routing configured at the host's root, the server's own paths are the public ones
+
+- **GIVEN** `itgraph_mcp_public_host` set and `itgraph_mcp_public_path` empty
+- **WHEN** the MCP Ingress is rendered
+- **THEN** `Ingress/itgraph-mcp` routes `/mcp` and `/healthz` and nothing else, and no `Middleware/mcp-strip-prefix` is rendered or named
+
 #### Scenario: Without webhook configured, nothing is exposed outside the cluster
 
 - **GIVEN** `itgraph_public_host` and `itgraph_webhook_secret` empty
@@ -1364,7 +1370,7 @@ The role SHALL deploy `Deployment/itgraph-mcp` and `Service/itgraph-mcp` (`Clust
 
 ### Requirement: MCP Secret, Config, And Optional Route Are Scoped
 
-`Secret/itgraph-mcp` SHALL hold only `itgraph_mcp`'s `DATABASE_URL`; MCP limits/concurrency live as non-secret config, and changing `itgraph_mcp_postgres_password` or MCP config SHALL restart `itgraph-mcp` alone. Optional public routing mirrors `itgraph-bot` validation and cleanup.
+`Secret/itgraph-mcp` SHALL hold only `itgraph_mcp`'s `DATABASE_URL`; MCP limits/concurrency live as non-secret config, and changing `itgraph_mcp_postgres_password` or MCP config SHALL restart `itgraph-mcp` alone. Optional public routing mirrors `itgraph-bot` validation and cleanup; an empty `itgraph_mcp_public_path` SHALL serve the host's root, where no prefix middleware is rendered and one left by an earlier path is deleted.
 
 #### Scenario: Changing MCP password restarts only itgraph-mcp
 
@@ -1383,8 +1389,14 @@ The role SHALL deploy `Deployment/itgraph-mcp` and `Service/itgraph-mcp` (`Clust
 - **WHEN** the role runs with `itgraph_mcp_public_host` empty
 - **THEN** those route objects are deleted while `Deployment/itgraph-mcp` and `Service/itgraph-mcp` remain running
 
+#### Scenario: Moving the MCP route to the host's root removes the prefix middleware
+
+- **GIVEN** `Middleware/mcp-strip-prefix` on the cluster, `itgraph_mcp_public_host` set and `itgraph_mcp_public_path` empty
+- **WHEN** the role runs
+- **THEN** the middleware is deleted, while `Ingress/itgraph-mcp` stays and routes `/mcp` and `/healthz`
+
 #### Scenario: Malformed MCP public path or limit fails validation
 
-- **GIVEN** `itgraph_mcp_public_path` lacking a leading slash or containing nested slashes, colliding with `itgraph_public_path` on the same host, or any MCP daily/rate/concurrency limit below 1
+- **GIVEN** `itgraph_mcp_public_path` neither empty nor a leading slash with one segment, colliding with `itgraph_public_path` on the same host, or any MCP daily/rate/concurrency limit below 1
 - **WHEN** the role runs
 - **THEN** input validation fails before any cluster call

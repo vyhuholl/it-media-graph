@@ -299,8 +299,9 @@ argument_specs:
       itgraph_mcp_public_path:
         type: str
         description: >-
-          The path the MCP server is served under; a leading slash and one segment. Its /mcp and
-          /healthz alone are routed. Must differ from itgraph_public_path when sharing itgraph_public_host.
+          The path the MCP server is served under: a leading slash and one segment, or empty, the
+          server's /mcp and /healthz being the host's own. Those two alone are routed. Must differ
+          from itgraph_public_path when sharing itgraph_public_host.
       itgraph_mcp_daily_vector_limit:
         type: int
         description: Daily vector-scan calls allowed per active subscriber (resets 00:00 Europe/Moscow).

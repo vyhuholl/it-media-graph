@@ -40,7 +40,9 @@ itgraph_ingress_labels:
 itgraph_webhook_drop_pending: false
 
 # The MCP server's optional public route, over TLS: mirroring the bot's. With
-# no host there is no Ingress and Service/itgraph-mcp stays ClusterIP.
+# no host there is no Ingress and Service/itgraph-mcp stays ClusterIP. A path
+# is for a name shared with other routes; empty, /mcp and /healthz are the
+# host's own paths.
 itgraph_mcp_public_host: ""
 itgraph_mcp_public_path: /itgraph-mcp
 

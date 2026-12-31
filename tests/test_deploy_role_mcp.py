@@ -53,17 +53,23 @@ SHARED_ROUTE = {
     "itgraph_mcp_public_host": BOT_HOST,
     "itgraph_mcp_public_path": "/itgraph-mcp",
 }
+SHARED_ROOT_ROUTE = {**SHARED_ROUTE, "itgraph_mcp_public_path": ""}
 MCP_SERVICE = {"name": "itgraph-mcp", "port": {"name": "http"}}
 
 MCP_ROUTE_BUILT_IN = (
     "ingress.networking.k8s.io/itgraph-mcp",
     "networkpolicy.networking.k8s.io/itgraph-mcp-ingress",
 )
+# Of kinds not every cluster has, as `kubectl get` names them: the middleware
+# of the route's path, and the certificate a name of its own brings.
+MCP_MIDDLEWARE = "middlewares.traefik.io/mcp-strip-prefix"
 MCP_ROUTE_CRDS = (
-    "middleware.traefik.io/mcp-strip-prefix",
-    "certificate.cert-manager.io/itgraph-mcp-tls",
+    MCP_MIDDLEWARE,
+    "certificates.cert-manager.io/itgraph-mcp-tls",
     "secret/itgraph-mcp-tls",
 )
+# What a shared host leaves behind of a route that had a name of its own.
+STALE_MCP_CERT = MCP_ROUTE_CRDS[1:]
 
 
 def _annotation(streams: dict[str, list[dict[str, Any]]], name: str) -> str:
@@ -297,6 +303,36 @@ def test_mcp_route_shared_host_reuses_bot_tls_certificate(
             assert "itgraph_mcp_postgres_password" not in json.dumps(c)
 
 
+def test_mcp_route_at_the_hosts_root_exposes_the_server_s_own_paths(
+    tmp_path: Path,
+) -> None:
+    streams = render_set("a", tmp_path / "root", extra=SHARED_ROOT_ROUTE)
+    objects = everything(streams)
+
+    ingress = named(objects, "Ingress", "itgraph-mcp")
+    [rule_spec] = ingress["spec"]["rules"]
+    assert [
+        (p["path"], p["pathType"], p["backend"]["service"])
+        for p in rule_spec["http"]["paths"]
+    ] == [
+        ("/mcp", "Exact", MCP_SERVICE),
+        ("/healthz", "Exact", MCP_SERVICE),
+    ]
+    # Nothing comes off on the way in: no middleware of the route's is rendered
+    # or named. (The bot's own strip-prefix stands, for the bot's path.)
+    assert (
+        "traefik.ingress.kubernetes.io/router.middlewares"
+        not in ingress["metadata"]["annotations"]
+    )
+    assert "mcp-strip-prefix" not in [
+        m["metadata"]["name"] for m in of(objects, "Middleware")
+    ]
+    assert (
+        named(objects, "ConfigMap", "itgraph-config")["data"]["MCP_PUBLIC_URL"]
+        == f"https://{BOT_HOST}/mcp"
+    )
+
+
 @pytest.mark.parametrize(
     ("inputs_name", "extra", "says"),
     [
@@ -315,6 +351,11 @@ def test_mcp_route_shared_host_reuses_bot_tls_certificate(
         (
             "a",
             {"itgraph_mcp_public_path": "/itgraph/mcp"},
+            "itgraph_mcp_public_path must be",
+        ),
+        (
+            "a",
+            {"itgraph_mcp_public_path": "/"},
             "itgraph_mcp_public_path must be",
         ),
         (
@@ -361,7 +402,14 @@ def test_bad_mcp_inputs_fail_before_any_cluster_call(
 
 
 @pytest.mark.parametrize(
-    ("extra", "has", "stands", "expect_deleted", "expect_api_resources"),
+    (
+        "extra",
+        "has",
+        "stands",
+        "expect_asked",
+        "expect_deleted",
+        "expect_api_resources",
+    ),
     [
         # Neither route configured: MCP route objects (and acme-solver) are removed.
         (
@@ -370,23 +418,31 @@ def test_bad_mcp_inputs_fail_before_any_cluster_call(
             MCP_ROUTE_BUILT_IN
             + MCP_ROUTE_CRDS
             + ("networkpolicy.networking.k8s.io/itgraph-acme-solver",),
+            MCP_ROUTE_CRDS,
             MCP_ROUTE_BUILT_IN
             + MCP_ROUTE_CRDS
             + ("networkpolicy.networking.k8s.io/itgraph-acme-solver",),
             True,
         ),
-        # Shared host: stale separate MCP cert and secret are deleted, middleware/ingress kept.
+        # Shared host: the separate MCP cert and secret are asked for and deleted
+        # where they stand; the middleware of its path and the Ingress stay.
         (
             SHARED_ROUTE,
             (TRAEFIK, CERT_MANAGER),
-            (
-                "certificate.cert-manager.io/itgraph-mcp-tls",
-                "secret/itgraph-mcp-tls",
-            ),
-            (
-                "certificate.cert-manager.io/itgraph-mcp-tls",
-                "secret/itgraph-mcp-tls",
-            ),
+            STALE_MCP_CERT,
+            STALE_MCP_CERT,
+            STALE_MCP_CERT,
+            True,
+        ),
+        # Shared host, the route moved to the host's root: the middleware its path
+        # needed has left the templates too, and is asked for and deleted where
+        # it stands.
+        (
+            SHARED_ROOT_ROUTE,
+            (TRAEFIK, CERT_MANAGER),
+            (MCP_MIDDLEWARE,),
+            MCP_ROUTE_CRDS,
+            (MCP_MIDDLEWARE,),
             True,
         ),
         # Separate hosts for both bot and MCP: nothing retired of routes, no api-resources call.
@@ -395,19 +451,30 @@ def test_bad_mcp_inputs_fail_before_any_cluster_call(
             (TRAEFIK, CERT_MANAGER),
             (),
             (),
+            (),
             False,
         ),
     ],
-    ids=["mcp-removed", "shared-host-cleans-old-cert", "both-separate"],
+    ids=[
+        "mcp-removed",
+        "shared-host-cleans-old-cert",
+        "root-path-retires-its-middleware",
+        "both-separate",
+    ],
 )
 def test_mcp_route_cleanup_matches_declared_state(
     tmp_path: Path,
     extra: dict[str, Any],
     has: tuple[str, ...],
     stands: tuple[str, ...],
+    expect_asked: tuple[str, ...],
     expect_deleted: tuple[str, ...],
     expect_api_resources: bool,
 ) -> None:
+    """Of the kinds not every cluster has, the run asks by name for what the
+    inputs no longer give — and no other — where the cluster has the kind, and
+    deletes what the read then names as standing."""
+
     with (
         _fake_telegram_api()
         if "itgraph_public_host" in extra
@@ -429,5 +496,10 @@ def test_mcp_route_cleanup_matches_declared_state(
 
     assert not run.failed, run.output
     assert bool(run.called("api-resources")) is expect_api_resources
+    [read] = run.called("get", "deployment/itgraph-console")
+    asked = " ".join(read["args"])
+    assert [name for name in MCP_ROUTE_CRDS if name in asked] == list(
+        expect_asked
+    )
     actual_deleted = [name for name in deleted(run) if name in set(stands)]
     assert actual_deleted == list(expect_deleted)

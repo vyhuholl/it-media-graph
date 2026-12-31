@@ -331,12 +331,13 @@
     quiet: true
   no_log: false
 
-- name: Assert the MCP public path is one segment under a leading slash
+- name: Assert the MCP public path is empty or one segment under a leading slash
   ansible.builtin.assert:
-    that: itgraph_mcp_public_path is match('^/[A-Za-z0-9._~-]+$')
+    that: itgraph_mcp_public_path is match('^$|^/[A-Za-z0-9._~-]+$')
     fail_msg: >-
-      itgraph_mcp_public_path must be a leading slash and one segment, as /itgraph-mcp: the
-      route exposes that path's /mcp and /healthz alone.
+      itgraph_mcp_public_path must be empty, for /mcp and /healthz at the host's root, or
+      a leading slash and one segment, as /itgraph-mcp: the route exposes /mcp and /healthz
+      under it alone.
     quiet: true
 
 - name: Assert the MCP public route is given where Telegram is collected

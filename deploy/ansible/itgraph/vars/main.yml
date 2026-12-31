@@ -357,8 +357,10 @@ __itgraph_has_summaries: "{{ itgraph_yt_summaries_api_key | length > 0 }}"
 __itgraph_has_offsite: "{{ itgraph_backup_offsite == 'b2' }}"
 # Whether the bot has a public route, and with it a webhook to be posted to.
 __itgraph_has_webhook: "{{ itgraph_public_host | length > 0 }}"
-# Whether the MCP server has a public route, and whether it reuses the bot's TLS certificate.
+# Whether the MCP server has a public route, whether it reuses the bot's TLS certificate,
+# and whether that route sits under a path, which comes off on the way in.
 __itgraph_has_mcp_route: "{{ itgraph_mcp_public_host | length > 0 }}"
+__itgraph_mcp_has_path: "{{ itgraph_mcp_public_path | length > 0 }}"
 __itgraph_mcp_shares_bot_host: >-
   {{ (__itgraph_has_webhook | bool) and (__itgraph_has_mcp_route | bool)
      and (itgraph_mcp_public_host == itgraph_public_host) }}
@@ -1008,11 +1010,13 @@ __itgraph_retired_yt: >-
         if not (__itgraph_has_summaries | bool) else []) }}
 # The bot's route, where the inputs no longer give one: its Ingress and the
 # policies that admitted what brings it in, of kinds every cluster has; and what
-# it rendered of other kinds, each named as the API gives its resource. A call
-# naming a kind the server lacks fails whole — a read with `--ignore-not-found`
-# as much as a delete — so those are asked for only where the cluster says it has
-# the kind. With the certificate goes the Secret it made, which cert-manager
-# leaves behind unless it runs with `--enable-certificate-owner-ref`.
+# it rendered of other kinds, each named as the API gives its resource — with
+# the MCP route's prefix middleware, gone as well when the route stays and only
+# its path does. A call naming a kind the server lacks fails whole — a read
+# with `--ignore-not-found` as much as a delete — so those are asked for only
+# where the cluster says it has the kind. With the certificate goes the Secret
+# it made, which cert-manager leaves behind unless it runs with
+# `--enable-certificate-owner-ref`.
 __itgraph_retired_webhook: >-
   {{ (['ingress/itgraph-bot', 'networkpolicy/itgraph-bot-ingress']
       if not (__itgraph_has_webhook | bool) else [])
@@ -1023,7 +1027,8 @@ __itgraph_retired_webhook: >-
 __itgraph_route_crd: >-
   {%- set out = [] -%}
   {%- set middlewares = (['middlewares.traefik.io/strip-prefix'] if not (__itgraph_has_webhook | bool) else [])
-                        + (['middlewares.traefik.io/mcp-strip-prefix'] if not (__itgraph_has_mcp_route | bool) else []) -%}
+                        + (['middlewares.traefik.io/mcp-strip-prefix']
+                           if not ((__itgraph_has_mcp_route | bool) and (__itgraph_mcp_has_path | bool)) else []) -%}
   {%- if middlewares -%}
   {%-   set _ = out.append({'resource': 'middlewares.traefik.io', 'of': middlewares}) -%}
   {%- endif -%}
