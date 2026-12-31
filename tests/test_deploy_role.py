@@ -518,8 +518,8 @@ def test_the_bot_pod_threads_and_resources_are_sized_for_search(
     assert env["OPENBLAS_NUM_THREADS"] == "1"
     assert env["OMP_NUM_THREADS"] == "1"
     assert container["resources"] == {
-        "requests": {"cpu": "100m", "memory": "1Gi"},
-        "limits": {"cpu": 2, "memory": "1.5Gi"},
+        "requests": {"cpu": "100m", "memory": "1.5Gi"},
+        "limits": {"cpu": 2, "memory": "3Gi"},
     }
 
 
