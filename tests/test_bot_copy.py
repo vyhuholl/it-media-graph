@@ -26,6 +26,10 @@ _JARGON = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_PUNCT = (".", ",", "!", "?", ";", ":")
+# The tags the copy module uses; everything else in angle brackets Telegram
+# refuses as an unsupported tag, and the user gets no message at all.
+_MARKUP = re.compile(r"</?(?:b|i|code|pre|a)>|<a href=\"[^\"<>]*\">")
+_BARE_AMPERSAND = re.compile(r"&(?!(?:lt|gt|amp|quot|#\d+|#x[0-9a-fA-F]+);)")
 
 
 def _button_words(label: str) -> list[str]:
@@ -65,6 +69,15 @@ def test_no_informal_address_in_admin_prose() -> None:
         assert _INFORMAL_YOU.search(text) is None, (
             f"informal address in {text!r}"
         )
+
+
+def test_every_prose_string_is_html_telegram_accepts() -> None:
+    """The bot sends these with `parse_mode="HTML"`: a `<` that opens no tag
+    Telegram knows, or a bare `&`, makes it refuse the whole message."""
+    for text in (*all_prose(), *all_admin_prose()):
+        bare = _MARKUP.sub("", text)
+        assert "<" not in bare and ">" not in bare, text
+        assert _BARE_AMPERSAND.search(bare) is None, text
 
 
 def test_profile_texts_fit_botfather_limits_and_links() -> None:

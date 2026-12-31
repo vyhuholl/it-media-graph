@@ -11,6 +11,8 @@ caller's setting (`settings.bot_search_trial_queries`) so the number
 lives in one place.
 """
 
+import html
+
 __all__ = [
     "ABOUT_PROFILE",
     "ACCESS_ALREADY_ACTIVE",
@@ -390,21 +392,27 @@ def subscriber_deleted(target: str) -> str:
 
 
 def mcp_snippets(endpoint_url: str, token_placeholder: str) -> str:
-    """Short connection snippets for Cursor, Claude Code, Kilo Code, curl."""
+    """Short connection snippets for Cursor, Claude Code, Kilo Code, curl.
+
+    The snippets go inside an HTML message, so a placeholder's angle
+    brackets are sent as entities: as a raw tag Telegram refuses the
+    whole message.
+    """
     url = endpoint_url or "https://example.com/itgraph-mcp/mcp"
+    placeholder = html.escape(token_placeholder, quote=False)
     return (
         "<b>Cursor</b> (<code>.cursor/mcp.json</code>):\n"
         f"<pre>{{\n"
         f'  "mcpServers": {{\n'
         f'    "itgraph": {{\n'
         f'      "url": "{url}",\n'
-        f'      "headers": {{"Authorization": "Bearer {token_placeholder}"}}\n'
+        f'      "headers": {{"Authorization": "Bearer {placeholder}"}}\n'
         f"    }}\n"
         f"  }}\n"
         f"}}</pre>\n\n"
         "<b>Claude Code</b>:\n"
         f"<pre>claude mcp add --transport http itgraph {url} "
-        f'--header "Authorization: Bearer {token_placeholder}"</pre>\n\n'
+        f'--header "Authorization: Bearer {placeholder}"</pre>\n\n'
         "<b>Kilo Code</b> (<code>kilo.jsonc</code>):\n"
         f"<pre>{{\n"
         f'  "mcp": {{\n'
@@ -417,7 +425,7 @@ def mcp_snippets(endpoint_url: str, token_placeholder: str) -> str:
         f"  }}\n"
         f"}}</pre>\n\n"
         "<b>curl</b>:\n"
-        f'<pre>curl -H "Authorization: Bearer {token_placeholder}" '
+        f'<pre>curl -H "Authorization: Bearer {placeholder}" '
         f'-H "Content-Type: application/json" '
         f'-d \'{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}\' {url}</pre>'
     )

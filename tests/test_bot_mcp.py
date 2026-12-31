@@ -174,7 +174,7 @@ async def test_mcp_menu_issue_hide_rotate_and_stranger_rejection(
     await dp.feed_update(bot, _msg_update(SUB_CHAT, BTN_MCP, 12))  # type: ignore[arg-type]
     reopened = [m for m in bot.sent if m["method"] == "SendMessage"][-1]
     assert first_token not in reopened["text"]
-    assert "<ТВОЙ_ТОКЕН>" in reopened["text"]
+    assert "&lt;ТВОЙ_ТОКЕН&gt;" in reopened["text"]
     assert _button_labels(reopened["reply_markup"]) == [BTN_MCP_ROTATE]
 
     # Cancel rotate keeps first token valid.
