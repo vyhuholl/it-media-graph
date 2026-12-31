@@ -448,8 +448,8 @@ def mcp_menu_text(
         )
         status = (
             f"Токен: активен (выдан {created_label}, {used_part}).\n"
-            "Сам токен повторно не показывается — если потерял его, нажми "
-            "<code>🔄 Сменить токен</code>."
+            "Сам токен повторно не показывается — нажми "
+            "<code>🔄 Сменить токен</code>, если потерял его."
         )
     prompts = "\n\n".join(
         f"<pre>{prompt}</pre>" for prompt in MCP_EXAMPLE_PROMPTS
