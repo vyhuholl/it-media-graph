@@ -391,43 +391,43 @@ def subscriber_deleted(target: str) -> str:
     return f"Подписка отключена для <code>{target}</code>."
 
 
-def mcp_snippets(endpoint_url: str, token_placeholder: str) -> str:
-    """Short connection snippets for Cursor, Claude Code, Kilo Code, curl.
+MCP_EXAMPLE_PROMPTS = (
+    (
+        "Используя ITGraph MCP, собери подборку публикаций по мультиагентным "
+        "системам за последние 30 дней отдельно по Telegram и YouTube: сгруппируй "
+        "по подтемам, сделай короткое саммари и дай ссылки на самые заметные "
+        "посты и видео."
+    ),
+    (
+        "Расскажи всё, что знаешь из ITGraph MCP о канале @tg_1red2black: его тип "
+        "и язык, семью каналов в Telegram и YouTube, обычные показатели, последние "
+        "выстрелившие публикации и — если это Telegram — кто его цитирует и кого "
+        "цитирует он."
+    ),
+    (
+        "Найди в базе ITGraph MCP каналы про Golang, выбери один с семьёй в "
+        "Telegram и YouTube и разверни его окружение: какие ещё каналы входят в "
+        "ту же сетку, рядом с какими площадками он живёт по цитированиям (для "
+        "Telegram) и какие свежие материалы у него выстрелили сильнее обычного."
+    ),
+)
 
-    The snippets go inside an HTML message, so a placeholder's angle
+
+def mcp_connection_instructions(
+    endpoint_url: str, token_placeholder: str
+) -> str:
+    """Universal connection instruction for any MCP client.
+
+    The output goes inside an HTML message, so a placeholder's angle
     brackets are sent as entities: as a raw tag Telegram refuses the
     whole message.
     """
     url = endpoint_url or "https://example.com/itgraph-mcp/mcp"
     placeholder = html.escape(token_placeholder, quote=False)
     return (
-        "<b>Cursor</b> (<code>.cursor/mcp.json</code>):\n"
-        f"<pre>{{\n"
-        f'  "mcpServers": {{\n'
-        f'    "itgraph": {{\n'
-        f'      "url": "{url}",\n'
-        f'      "headers": {{"Authorization": "Bearer {placeholder}"}}\n'
-        f"    }}\n"
-        f"  }}\n"
-        f"}}</pre>\n\n"
-        "<b>Claude Code</b>:\n"
-        f"<pre>claude mcp add --transport http itgraph {url} "
-        f'--header "Authorization: Bearer {placeholder}"</pre>\n\n'
-        "<b>Kilo Code</b> (<code>kilo.jsonc</code>):\n"
-        f"<pre>{{\n"
-        f'  "mcp": {{\n'
-        f'    "itgraph": {{\n'
-        f'      "type": "remote",\n'
-        f'      "url": "{url}",\n'
-        f'      "headers": {{"Authorization": "Bearer {{env:ITGRAPH_MCP_TOKEN}}"}},\n'
-        f'      "enabled": true\n'
-        f"    }}\n"
-        f"  }}\n"
-        f"}}</pre>\n\n"
-        "<b>curl</b>:\n"
-        f'<pre>curl -H "Authorization: Bearer {placeholder}" '
-        f'-H "Content-Type: application/json" '
-        f'-d \'{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}\' {url}</pre>'
+        "Для подключения в своём MCP-клиенте используй ссылку\n\n"
+        f"<pre>{url}</pre>\n\n"
+        f"с заголовком <code>Authorization: Bearer {placeholder}</code>"
     )
 
 
@@ -436,14 +436,8 @@ def mcp_menu_text(
     endpoint_url: str,
     created_label: str | None,
     last_used_label: str | None,
-    meaning_used: int,
-    meaning_limit: int,
-    transcript_used: int,
-    transcript_limit: int,
-    read_used: int,
-    read_limit: int,
 ) -> str:
-    """Status and setup screen for active subscribers pressing `🤖 MCP`."""
+    """Status, setup instruction, and copyable prompts for `🤖 MCP`."""
     if created_label is None:
         status = "Токен: ещё не выдан. Нажми <code>🔑 Выдать токен</code>."
     else:
@@ -457,17 +451,15 @@ def mcp_menu_text(
             "Сам токен повторно не показывается — если потерял его, нажми "
             "<code>🔄 Сменить токен</code>."
         )
-    usage = (
-        "Сегодня (по Москве):\n"
-        f"• Поиск по смыслу и похожие: {meaning_used} из {meaning_limit}\n"
-        f"• Фрагменты субтитров: {transcript_used} из {transcript_limit}\n"
-        f"• Остальные запросы: {read_used} из {read_limit}"
+    prompts = "\n\n".join(
+        f"• <code>{prompt}</code>" for prompt in MCP_EXAMPLE_PROMPTS
     )
     return (
-        "<b>🤖 MCP для редакторов и агентов</b>\n\n"
+        "<b>🤖 ITGraph MCP — поиск по базе каналов в твоём ИИ-агенте</b>\n\n"
         f"{status}\n\n"
-        f"{usage}\n\n"
-        f"{mcp_snippets(endpoint_url, '<ТВОЙ_ТОКЕН>')}"
+        f"{mcp_connection_instructions(endpoint_url, '<ТВОЙ_ТОКЕН>')}\n\n"
+        "Примеры промптов:\n\n"
+        f"{prompts}"
     )
 
 
@@ -486,7 +478,7 @@ def mcp_token_issued_text(
         "⚠️ Сохрани его сейчас: второй раз бот этот токен не покажет. "
         "Лучше положить его в переменную окружения "
         "<code>ITGRAPH_MCP_TOKEN</code>.\n\n"
-        f"{mcp_snippets(endpoint_url, '<ITGRAPH_MCP_TOKEN>')}"
+        f"{mcp_connection_instructions(endpoint_url, '<ITGRAPH_MCP_TOKEN>')}"
     )
 
 
@@ -571,23 +563,11 @@ def all_prose(limit: int = 10) -> tuple[str, ...]:
             endpoint_url="https://example.com/itgraph-mcp/mcp",
             created_label=None,
             last_used_label=None,
-            meaning_used=1,
-            meaning_limit=50,
-            transcript_used=2,
-            transcript_limit=60,
-            read_used=3,
-            read_limit=300,
         ),
         mcp_menu_text(
             endpoint_url="https://example.com/itgraph-mcp/mcp",
             created_label="22 дек, 12:00",
             last_used_label="22 дек, 12:30",
-            meaning_used=1,
-            meaning_limit=50,
-            transcript_used=2,
-            transcript_limit=60,
-            read_used=3,
-            read_limit=300,
         ),
         mcp_token_issued_text(
             raw_token="itg_fake-test-token",

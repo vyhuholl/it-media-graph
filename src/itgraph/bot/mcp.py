@@ -32,11 +32,7 @@ from itgraph.bot.copy import (
 )
 from itgraph.config import settings
 from itgraph.db.bot_subscriptions import is_active_subscriber, subscriber_key
-from itgraph.db.mcp import (
-    active_token_status,
-    issue_or_rotate_token,
-    today_usage,
-)
+from itgraph.db.mcp import active_token_status, issue_or_rotate_token
 from itgraph.db.session import Database
 
 __all__ = [
@@ -126,11 +122,9 @@ def build_mcp_router(
         )
 
     async def _send_menu(message: Message, chat_id: int) -> None:
-        moment = clock()
         sub = subscriber_key(chat_id)
         async with database.session() as session:
             status = await active_token_status(session, subscriber=sub)
-            usage = await today_usage(session, subscriber=sub, now=moment)
         await message.answer(
             mcp_menu_text(
                 endpoint_url=_endpoint(),
@@ -142,12 +136,6 @@ def build_mcp_router(
                     if status is not None
                     else None
                 ),
-                meaning_used=usage.vector_calls,
-                meaning_limit=settings.mcp_daily_vector_limit,
-                transcript_used=usage.transcript_calls,
-                transcript_limit=settings.mcp_daily_transcript_limit,
-                read_used=usage.read_calls,
-                read_limit=settings.mcp_daily_read_limit,
             ),
             parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),

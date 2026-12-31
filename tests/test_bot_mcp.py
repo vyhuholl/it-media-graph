@@ -157,15 +157,42 @@ async def test_mcp_menu_issue_hide_rotate_and_stranger_rejection(
     # Active unstarted subscriber opens menu (no token yet).
     await dp.feed_update(bot, _msg_update(SUB_CHAT, BTN_MCP, 10))  # type: ignore[arg-type]
     menu = [m for m in bot.sent if m["method"] == "SendMessage"][-1]
+    assert (
+        "<b>🤖 ITGraph MCP — поиск по базе каналов в твоём ИИ-агенте</b>"
+        in menu["text"]
+    )
     assert "ещё не выдан" in menu["text"]
+    assert "Сегодня (по Москве)" not in menu["text"]
+    assert (
+        "<pre>https://mcp.example.test/itgraph-mcp/mcp</pre>" in menu["text"]
+    )
+    assert (
+        "с заголовком <code>Authorization: Bearer &lt;ТВОЙ_ТОКЕН&gt;</code>"
+        in menu["text"]
+    )
+    assert (
+        "• <code>Используя ITGraph MCP, собери подборку публикаций по "
+        "мультиагентным системам" in menu["text"]
+    )
+    assert "о канале @tg_1red2black" in menu["text"]
+    assert "каналы про Golang" in menu["text"]
+    assert "Cursor" not in menu["text"]
+    assert "Kilo Code" not in menu["text"]
     assert _button_labels(menu["reply_markup"]) == [BTN_MCP_ISSUE]
 
-    # Issue first token (shown once with snippets).
+    # Issue first token (shown once with universal connection instruction).
     await dp.feed_update(bot, _cb_update(SUB_CHAT, MCP_ISSUE_DATA, 11))  # type: ignore[arg-type]
     issued_msg = [m for m in bot.sent if m["method"] == "SendMessage"][-1]
     assert "itg_" in issued_msg["text"]
-    assert "Kilo Code" in issued_msg["text"]
-    assert "{env:ITGRAPH_MCP_TOKEN}" in issued_msg["text"]
+    assert (
+        "<pre>https://mcp.example.test/itgraph-mcp/mcp</pre>"
+        in issued_msg["text"]
+    )
+    assert (
+        "с заголовком <code>Authorization: Bearer "
+        "&lt;ITGRAPH_MCP_TOKEN&gt;</code>" in issued_msg["text"]
+    )
+    assert "Kilo Code" not in issued_msg["text"]
     assert "второй раз" in issued_msg["text"]
     first_token = issued_msg["text"].split("<code>")[1].split("</code>")[0]
     assert first_token.startswith("itg_")

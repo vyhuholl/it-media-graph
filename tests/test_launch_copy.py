@@ -2,8 +2,7 @@
 Updates). The About screen tells a subscriber the access is theirs and how to start, and a stranger
 that it comes with the subscription. The Terms and the Privacy Policy, in each of their two languages,
 say that the access is a subscriber's, that the database holds a hash of the token and never the token,
-and daily counters and never query text; the two languages of a page are updated on one day; and the
-Terms call the three daily categories what the bot's MCP screen calls them.
+and daily counters and never query text; and the two languages of a page are updated on one day.
 """
 
 import re
@@ -14,7 +13,6 @@ import pytest
 from itgraph.bot.copy import (
     STATUS_SUBSCRIBER,
     about_text,
-    mcp_menu_text,
     status_non_subscriber,
 )
 
@@ -130,25 +128,3 @@ def test_both_languages_of_a_page_are_updated_on_one_day(name: str) -> None:
         r"обновлено: (\d+) (\w+) (\d{4})", said(versions["ru"])
     ).groups()
     assert updated == (day, MONTHS[month], year)
-
-
-def test_the_terms_call_the_daily_categories_what_the_bot_calls_them() -> None:
-    terms = said(mains("terms.html")["ru"])
-    screen = mcp_menu_text(
-        endpoint_url="https://example.com/itgraph-mcp/mcp",
-        created_label=None,
-        last_used_label=None,
-        meaning_used=1,
-        meaning_limit=50,
-        transcript_used=2,
-        transcript_limit=60,
-        read_used=3,
-        read_limit=300,
-    ).lower()
-    for category in [
-        "поиск по смыслу",
-        "фрагменты субтитров",
-        "остальные запросы",
-    ]:
-        assert category in screen, category
-        assert category in terms, category

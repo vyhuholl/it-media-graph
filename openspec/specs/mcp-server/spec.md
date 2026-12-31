@@ -186,7 +186,7 @@ Neither `mcp_tokens`, `mcp_usage_days`, nor server logs SHALL store raw Bearer t
 
 ### Requirement: Bot MCP Menu And Setup Instructions
 
-Active subscribers in private chats SHALL open MCP management via `🤖 MCP`. The screen SHALL show token status (none vs active with creation/last-used timestamps), setup snippets for Cursor, Claude Code, Kilo Code (using `{env:...}`), and `curl`, plus `🔑 Выдать токен` or `🔄 Сменить токен`. Copy SHALL follow `AGENTS.md` `### Bot texts` rules.
+Active subscribers in private chats SHALL open MCP management via `🤖 MCP`. The screen SHALL show token status (none vs active with creation/last-used timestamps), a short universal connection instruction (endpoint URL and `Authorization: Bearer` header placeholder, without per-client config snippets or a daily usage block), copyable example prompts, and `🔑 Выдать токен` or `🔄 Сменить токен`. Copy SHALL follow `AGENTS.md` `### Bot texts` rules.
 
 #### Scenario: Non-subscriber cannot access MCP callbacks
 
@@ -202,7 +202,7 @@ Issuing or rotating a token in `🤖 MCP` SHALL immediately revoke any previous 
 
 - **GIVEN** an active subscriber with no MCP token
 - **WHEN** they press `🤖 MCP` and then `🔑 Выдать токен`
-- **THEN** a single active token hash is stored in `mcp_tokens`, the raw token is shown once in the chat alongside ready-to-paste setup snippets for Cursor, Claude Code, Kilo Code, and `curl`, and a notice warns that it will not be shown again
+- **THEN** a single active token hash is stored in `mcp_tokens`, the raw token is shown once in the chat alongside the universal connection instruction (endpoint URL and `Authorization: Bearer` header placeholder), and a notice warns that it will not be shown again
 
 #### Scenario: Rotating revokes the old token immediately
 
