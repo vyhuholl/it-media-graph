@@ -1,17 +1,5 @@
 # Spec Delta
 
-## ADDED Requirements
-
-### Requirement: Admin Backfills Missing Subscriber Usernames Lazily
-
-When opening a subscriber list page or card, for any started subscriber shown without a `username`, the bot SHALL call Telegram Bot API `getChat` by numeric `chat_id`. It SHALL store any returned lowercased username in `bot_subscribers.username` without modifying `bot_known_chats`, and tolerate refusals or missing usernames without failing.
-
-#### Scenario: Missing username is saved without modifying known chats
-
-- **GIVEN** an active started subscriber with null `username` who is absent from `bot_known_chats`
-- **WHEN** the admin opens `📋 Управление подписками` or that subscriber's card
-- **THEN** the bot calls `getChat`, saves any returned lowercased username to `bot_subscribers.username` only, and keeps `ID <chat_id>` displayed if the lookup fails or returns no username
-
 ## MODIFIED Requirements
 
 ### Requirement: Admin Reply Keyboard And Menu Navigation

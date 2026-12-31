@@ -19,8 +19,9 @@ Hot-topic alerts (internally called "radar") used to be the bot's main subscribe
   - Turning hot topics off closes any undelivered queued hot-topic copies for that subscriber (for example, copies waiting for quiet hours to end) so nothing arrives after opt-out.
   - Turning hot topics back on only delivers new videos that pass after re-enabling; copies closed earlier stay closed.
   - Sending `/start` again while opted out preserves the opt-out choice instead of silently re-enabling hot topics.
-  - Note — **not covered by the requirements**: exact behavior if an unstarted active subscriber (`started_at IS NULL`) somehow triggers the toggle before `/start` (the reply keyboard is normally shown after `/start`, though it is also sent after cancelling/running `🔍 Поиск`), and the exact `/start` reply text when an already opted-out subscriber sends `/start` again (it should not falsely claim alerts will be sent).
-  - Note — **not covered by the requirements**: whether renewing a revoked/expired subscription preserves a prior opt-out choice (consistent with existing `started_at`/`stopped_at` preservation in `grant_subscription`, preserving it is the suggested default).
+  - An unstarted active subscriber (`started_at IS NULL`) sees the toggle too (the keyboard is also sent after cancelling or running `🔍 Поиск`) and it works the same: pressing it opts out, and a later `/start` keeps the opt-out (operator's decision of 2027-01-01).
+  - An opted-out subscriber who sends `/start` is answered with `START_SUBSCRIBER_TOPICS_OFF`, which says the alerts are off and how to turn them on (operator's decision and text of 2027-01-01).
+  - Renewing a revoked/expired subscription preserves a prior opt-out, consistent with `started_at`/`stopped_at` preservation in `grant_subscription` (operator's decision of 2027-01-01).
 - **External-facing Russian copy updates (`Target Bot Copy` below):**
   - Replace "Радар" with "горячие темы" / "сообщения о горячих темах" across external-facing bot copy (`START_SUBSCRIBER`, `start_non_subscriber`, `about_text`, `STATUS_LISTED_UNSTARTED`, `ACCESS_OPENED`, `SUBSCRIPTION_LAST_DAY`, `SUBSCRIPTION_EXPIRED`, `SUBSCRIPTION_REVOKED`, `ABOUT_PROFILE`).
   - Rename `BTN_REQUEST_ACCESS` from `🙋 Хочу ранний доступ` to `🙋 Хочу подписку` and update references in `APPLICATIONS_FULL` and `quota_exhausted`.
@@ -56,6 +57,14 @@ All strings use Telegram `parse_mode="HTML"` (not Markdown), informal `ты`, no
 Готово. Бот будет присылать горячие темы с англоязычного IT-YouTube, о которых ещё молчит русский IT-Telegram. Если они тебе не нужны — отключить можно кнопкой внизу.
 
 Безлимитный <code>🔍 Поиск</code> и <code>🤖 MCP</code> уже работают — кнопки внизу.
+```
+
+### `START_SUBSCRIBER_TOPICS_OFF` (an opted-out subscriber sends `/start`)
+
+```html
+Готово. По кнопкам внизу доступны безлимитный <code>🔍 Поиск</code> и <code>🤖 MCP</code>.
+
+Также бот может присылать горячие темы с англоязычного IT-YouTube, о которых ещё молчит русский IT-Telegram. Включить их можно кнопкой внизу.
 ```
 
 ### Toggle Replies

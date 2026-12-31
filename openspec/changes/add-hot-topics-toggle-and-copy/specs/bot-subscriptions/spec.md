@@ -4,7 +4,7 @@
 
 ### Requirement: Subscribers Can Toggle Hot-Topic Alerts
 
-Hot-topic alerts SHALL default to on for subscribers once started. An active subscriber SHALL be able to toggle them from the reply keyboard: `🔥 Темы: вкл` turns them off and sends the off confirmation with `🔕 Темы: выкл`; `🔕 Темы: выкл` turns them on and sends the on confirmation with `🔥 Темы: вкл`. Exact copy lives in `proposal.md` (`Target Bot Copy`). Non-subscribers SHALL NOT be able to trigger the toggle.
+Hot-topic alerts SHALL default to on for every active subscriber, started or not. Any active subscriber SHALL be able to toggle them from the reply keyboard: `🔥 Темы: вкл` turns them off and sends the off confirmation with `🔕 Темы: выкл`; `🔕 Темы: выкл` turns them on and sends the on confirmation with `🔥 Темы: вкл`. Exact copy lives in `proposal.md` (`Target Bot Copy`). Non-subscribers SHALL NOT be able to trigger the toggle.
 
 #### Scenario: Active subscriber turns hot topics off
 
@@ -19,6 +19,13 @@ Hot-topic alerts SHALL default to on for subscribers once started. An active sub
 - **WHEN** they press `🔕 Темы: выкл`
 - **THEN** hot-topic alerts are turned on for that subscriber
 - **AND** the bot replies confirming that hot-topic messages will be delivered again, with the reply keyboard updated to `🔥 Темы: вкл`
+
+#### Scenario: Unstarted subscriber turns hot topics off
+
+- **GIVEN** an active subscriber whose `started_at` is null and who has not opted out
+- **WHEN** they press `🔥 Темы: вкл`
+- **THEN** hot-topic alerts are turned off for that subscriber and the bot replies with the off confirmation and `🔕 Темы: выкл`
+- **AND** a later `/start` leaves them off
 
 #### Scenario: Non-subscriber sends a toggle label
 
@@ -54,6 +61,17 @@ Opting out of hot-topic alerts MUST be stored separately from the Telegram bot-b
 - **GIVEN** a started active subscriber who turned hot-topic alerts off
 - **WHEN** they send `/start` again
 - **THEN** hot-topic alerts remain off and the reply keyboard continues to show `🔕 Темы: выкл`
+- **AND** the bot replies with the start text for a subscriber who opted out, which says the alerts are off and how to turn them on (`proposal.md`, `Target Bot Copy`)
+
+### Requirement: A Hot-Topics Opt-Out Outlives The Subscription
+
+A hot-topics opt-out SHALL be kept when a subscription is granted again after revocation or expiry, as `started_at` and `stopped_at` are kept: the renewed subscription starts with hot-topic alerts off until the subscriber turns them on with the toggle.
+
+#### Scenario: A renewed subscription keeps the opt-out
+
+- **GIVEN** a revoked subscriber who had turned hot-topic alerts off
+- **WHEN** the admin grants them a subscription again and they send `/start`
+- **THEN** hot-topic alerts remain off and the reply keyboard shows `🔕 Темы: выкл`
 
 ## MODIFIED Requirements
 
@@ -140,11 +158,11 @@ Pressing `ℹ️ О боте` in any private chat SHALL reply with the HTML summ
 
 ### Requirement: An Active Subscriber Is Stored In PostgreSQL
 
-An active subscriber SHALL be a non-revoked, non-expired row in `bot_subscribers` (unkeyed `blake2b` hash, `chat_id`, optional `@username`, `added_at`, nullable `started_at`, `stopped_at`, optional `expires_at`, `revoked_at`). `/start` sets `started_at`, clears `stopped_at` without clearing an explicit hot-topics opt-out, and replies in Russian (`ты`) confirming hot-topic alerts, unlimited `🔍 Поиск`, and `🤖 MCP`. An unstarted subscriber gets unlimited search without alerts.
+An active subscriber SHALL be a non-revoked, non-expired row in `bot_subscribers` (unkeyed `blake2b` hash, `chat_id`, optional `@username`, `added_at`, nullable `started_at`, `stopped_at`, optional `expires_at`, `revoked_at`). `/start` sets `started_at`, clears `stopped_at`, keeps a hot-topics opt-out, and replies in Russian (`ты`) confirming unlimited `🔍 Поиск` and `🤖 MCP` and, unless opted out, hot-topic alerts. An unstarted subscriber gets unlimited search, no alerts.
 
 #### Scenario: An active unstarted subscriber starts
 
-- **GIVEN** a private chat with an active, non-expired row in `bot_subscribers` whose `started_at` is null
+- **GIVEN** a private chat with an active, non-expired row in `bot_subscribers` whose `started_at` is null and whose hot-topic alerts are not opted out
 - **WHEN** the bot receives `/start` in that chat
 - **THEN** `started_at` is set, hot-topic alerts become enabled for that chat, and the bot replies confirming hot-topic alerts (with a hint to turn them off via the bottom button), unlimited `🔍 Поиск`, and `🤖 MCP`
 
