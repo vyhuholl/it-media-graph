@@ -8,7 +8,7 @@ Search for the readers of the Telegram bot: how a query is asked for in a privat
 
 ### Requirement: Search Entry Uses Reply Keyboard And Explicit Mode
 
-Private chats SHALL show a persistent compact reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (plus `🛠️ Админка` solely for `BOT_ADMIN_ID`). Pressing `🔍 Поиск` enters single-shot search mode (swapping the keyboard to `↩️ Отмена`) and sends cross-lingual usage examples plus remaining trial count for non-subscribers. `↩️ Отмена` exits search mode without spending a query. Plain text outside search mode MUST NOT run search or spend a query; the bot SHALL ask the user to press `🔍 Поиск`.
+Private chats SHALL show a persistent reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (plus `🤖 MCP` right after `🔍 Поиск` for active subscribers, and `🛠️ Админка` for `BOT_ADMIN_ID`). `🔍 Поиск` enters single-shot search mode (swapping to `↩️ Отмена`), showing cross-lingual examples and remaining trial count for non-subscribers. `↩️ Отмена` exits without spending a query. Plain text outside search mode MUST NOT search or spend a query; the bot SHALL prompt `🔍 Поиск`.
 
 #### Scenario: User presses search button
 
@@ -16,11 +16,23 @@ Private chats SHALL show a persistent compact reply keyboard with `🔍 Поис
 - **WHEN** the user presses `🔍 Поиск`
 - **THEN** the bot explains that it searches by meaning — a Russian query finds English videos too — with short cross-lingual examples, shows remaining queries for a non-subscriber, and offers `↩️ Отмена`
 
+#### Scenario: Active subscriber sees MCP button
+
+- **GIVEN** an active, non-expired subscriber (started or unstarted) in a private chat
+- **WHEN** the default reply keyboard is shown
+- **THEN** it shows `🔍 Поиск`, `🤖 MCP`, and `ℹ️ О боте` (plus `🛠️ Админка` if the user is also `BOT_ADMIN_ID`)
+
+#### Scenario: Non-subscriber does not see MCP button
+
+- **GIVEN** a private chat without an active subscription (including a revoked or expired subscriber)
+- **WHEN** the default reply keyboard is shown
+- **THEN** it shows `🔍 Поиск` and `ℹ️ О боте` without `🤖 MCP`
+
 #### Scenario: User cancels search
 
 - **GIVEN** a private chat waiting for a search query
 - **WHEN** the user presses `↩️ Отмена`
-- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored (including `🛠️ Админка` for `BOT_ADMIN_ID`)
+- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored (including `🤖 MCP` for active subscribers and `🛠️ Админка` for `BOT_ADMIN_ID`)
 
 #### Scenario: Non-subscriber sends greeting outside search mode
 

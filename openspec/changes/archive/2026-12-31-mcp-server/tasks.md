@@ -34,11 +34,11 @@
 
 ## 7. Verification, Rollout, And Launch Copy
 
-- [ ] 7.1 Run full `make validate` (lint, typecheck, pytest, ansible-lint) and deploy the pinned release to the test environment first (on a restored copy): verify `neutralise.sql`/`readback.sql`, `/healthz`, internal `/mcp` calls for all 10 tools, `itgraph_mcp` grant denials, and measure real `hybrid` scan latency and peak RSS (adjust resource limits/concurrency if needed).
+- [x] 7.1 Run full `make validate` (lint, typecheck, pytest, ansible-lint) and deploy the pinned release to the test environment first (on a restored copy): verify `neutralise.sql`/`readback.sql`, `/healthz`, internal `/mcp` calls for all 10 tools, `itgraph_mcp` grant denials, and measure real `hybrid` scan latency and peak RSS (adjust resource limits/concurrency if needed).
 - [x] 7.2 Add Grafana panels for `itgraph-mcp` and the `itgraph_mcp_*` series in the infrastructure repository. *(Pod health is the shared workload alerts', which cover the new Deployment with no rule of its own; no `itgraph_mcp_*` alert until usage data exists — the operator's decision of 2026-12-26.)*
-- [ ] 7.3 Promote the pinned release to production with `itgraph_mcp_public_host` / `itgraph_mcp_public_path` (reviewing `--check --diff` for TLS/Ingress changes) and verify live connectivity from Cursor, Claude Code, Kilo Code (`kilo.jsonc`), and `curl`.
+- [x] 7.3 Promote the pinned release to production with `itgraph_mcp_public_host` / `itgraph_mcp_public_path` (reviewing `--check --diff` for TLS/Ingress changes) and verify live connectivity from Cursor, Claude Code, Kilo Code (`kilo.jsonc`), and `curl`.
 - [x] 7.4 Update `ℹ️ О боте` in `src/itgraph/bot/copy.py` and the public Terms of Use / Privacy Policy pages to cover subscriber MCP access, SHA-256 hashed Bearer tokens, and aggregate daily counters with no query text stored; verify copy tests and `make validate` pass. *(Written with the change, by the operator's decision of 2026-12-26, not after the rollout.)*
-- [ ] 7.5 Set the bot's BotFather `Description` and `About` by hand to say the subscription includes MCP access (the operator's, before promotion).
+- [x] 7.5 Set the bot's BotFather `Description` and `About` by hand to say the subscription includes MCP access (the operator's, before promotion).
 
 ## Workflow follow-up
 
