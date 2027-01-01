@@ -629,7 +629,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get a public Telegram post (with spread) or YouTube video "
-            "(with summary). `baseline_medians` are the channel's reference "
+            "(with summary). `metrics` is the latest reading of the item "
+            "with the moment it was taken, `observed_at`: readings are taken "
+            "on a fixed schedule of ages after publication and stop at the "
+            "last, so an old `observed_at` means no newer reading exists and "
+            "the counts are final — and it does not say how many the item "
+            "had when an alert was raised. `baseline_medians` are the "
+            "channel's reference "
             "medians from the latest baseline run, and `{}` for a channel "
             "with too few settled posts to measure one — then there is no "
             "norm to divide by, and an item is judged by an alert's or a "
