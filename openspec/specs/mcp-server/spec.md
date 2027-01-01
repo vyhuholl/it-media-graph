@@ -82,6 +82,15 @@ Each tool's input schema SHALL declare the values of its enumerated arguments (`
 - **WHEN** a client calls `get_outliers` with `source="youtube"` or `search_content` with `kind="tg"`
 - **THEN** the tool returns a validation error naming the valid values and spends no quota
 
+### Requirement: Kind And Signal Name What They Filter
+
+`kind` SHALL be a channel's kind (the kinds of both platforms, vacancy feeds excluded) and `signal` an alert's signal, as the tool descriptions say. A value that is neither SHALL be refused as a validation error, never answered with an empty list.
+
+#### Scenario: A platform passed as kind is refused
+
+- **WHEN** a client calls `search_content` or `get_outliers` with `kind="tg"` or `kind="post"`
+- **THEN** the tool refuses the call, says that `kind` is the channel's type, and names the platform argument as `source`
+
 ### Requirement: Content Search Tool
 
 `search_content` SHALL search public posts and videos (titles/descriptions, summaries, Russian summary texts, and subtitle chunks with timestamps) via `mode` (`hybrid` default or `keyword` full-text only), `source`, `lang`, mutually exclusive `days` or `since`/`until`, `kind`, `channel`, and `limit` (default 10, max 25). Single-word queries of `>= 2` alphanumeric characters SHALL be accepted; impossible ranges SHALL fail before work.

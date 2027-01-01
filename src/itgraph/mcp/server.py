@@ -73,6 +73,26 @@ Source = Annotated[
 Lang = Annotated[
     mcp_tools.LangArg, Field(description="Channel language: ru, en, or all.")
 ]
+Kind = Annotated[
+    mcp_tools.KindArg | None,
+    Field(
+        description=(
+            "The channel's kind, not its platform: Telegram has personal, "
+            "media, company, community, aggregator, event; YouTube has "
+            "personal, media, company, event, education. The platform is source."
+        )
+    ),
+]
+Signal = Annotated[
+    mcp_tools.SignalArg | None,
+    Field(
+        description=(
+            "Alert signal: a spike in views, reactions, forwards or comments "
+            "(Telegram), in views, likes or comments (YouTube), or a "
+            "repost_cascade (Telegram)."
+        )
+    ),
+]
 Days = Annotated[
     int | None,
     Field(
@@ -430,7 +450,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         days: Days = None,
         since: str | None = None,
         until: str | None = None,
-        kind: mcp_tools.KindArg | None = None,
+        kind: Kind = None,
         channel: str | None = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
@@ -679,8 +699,8 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         source: Source = "all",
         lang: Lang = "all",
         days: Days = 30,
-        kind: mcp_tools.KindArg | None = None,
-        signal: mcp_tools.SignalArg | None = None,
+        kind: Kind = None,
+        signal: Signal = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
         """Get recent viral alert heads measured against each channel's baseline."""
@@ -817,7 +837,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         query: str | None = None,
         source: Source = "all",
         lang: Lang = "all",
-        kind: mcp_tools.KindArg | None = None,
+        kind: Kind = None,
         has_family: bool | None = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:

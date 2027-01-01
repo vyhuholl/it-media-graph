@@ -359,6 +359,53 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
     asyncio.run(exercise())
 
 
+def test_a_filter_naming_no_kind_or_signal_is_refused_not_answered_empty(
+    migrated: URL,
+) -> None:
+    """The tools' own boundary: a wrong `kind` or `signal` is an error, never an empty list."""
+    url_str = migrated.render_as_string(hide_password=False)
+
+    async def exercise() -> None:
+        db = Database(url_str)
+        try:
+            async with db.session() as session:
+                with pytest.raises(
+                    mcp_tools.ValidationError, match="channel's type"
+                ):
+                    await mcp_tools.get_outliers(session, kind="tg", now=NOW)
+                with pytest.raises(
+                    mcp_tools.ValidationError, match="channel's type"
+                ):
+                    mcp_tools.build_search_spec(kind="post", now=NOW)
+                with pytest.raises(
+                    mcp_tools.ValidationError, match="Invalid signal 'viral'"
+                ):
+                    await mcp_tools.get_outliers(
+                        session, signal="viral", now=NOW
+                    )
+                with pytest.raises(
+                    mcp_tools.ValidationError, match="Vacancy feeds"
+                ):
+                    await mcp_tools.search_channels(session, kind="vacancies")
+                # A kind that is one filters by the channel's type, on both platforms.
+                kept, _ = await mcp_tools.get_outliers(
+                    session, kind="personal", now=NOW
+                )
+                assert {item["ref"] for item in kept["items"]} == {
+                    "tg:201:10",
+                    f"yt:{VID_GOOD}",
+                    f"yt:{VID_COVERED}",
+                }
+                media, _ = await mcp_tools.get_outliers(
+                    session, kind="media", now=NOW
+                )
+                assert media["items"] == []
+        finally:
+            await db.dispose()
+
+    asyncio.run(exercise())
+
+
 def test_http_auth_tools_list_quota_busy_and_no_query_leak(
     migrated: URL, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -575,23 +622,37 @@ def test_http_auth_tools_list_quota_busy_and_no_query_leak(
                     in bad.json()["result"]["content"][0]["text"]
                 )
 
-                # A value outside an enumeration is refused the same way.
-                wrong_source = await client2.post(
-                    "/mcp",
-                    headers=headers,
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 7,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "get_outliers",
-                            "arguments": {"source": "youtube"},
+                # A value outside an enumeration is refused the same way:
+                # a kind is a channel's type, so "tg" is not one.
+                for tool, arguments, valid in (
+                    (
+                        "get_outliers",
+                        {"source": "youtube"},
+                        "'tg', 'yt' or 'all'",
+                    ),
+                    (
+                        "search_content",
+                        {
+                            "query": "leidenalg",
+                            "kind": "tg",
+                            "mode": "keyword",
                         },
-                    },
-                )
-                refused = wrong_source.json()["result"]
-                assert refused["isError"] is True
-                assert "'tg', 'yt' or 'all'" in refused["content"][0]["text"]
+                        "'personal', 'aggregator', 'company'",
+                    ),
+                ):
+                    wrong = await client2.post(
+                        "/mcp",
+                        headers=headers,
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": 7,
+                            "method": "tools/call",
+                            "params": {"name": tool, "arguments": arguments},
+                        },
+                    )
+                    refused = wrong.json()["result"]
+                    assert refused["isError"] is True
+                    assert valid in refused["content"][0]["text"]
 
                 # Keyword still works even with vector quota exhausted!
                 kw = await client2.post(

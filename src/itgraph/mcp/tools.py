@@ -7,7 +7,7 @@ and personal data), and returns ``(data, recommended_chain)``.
 """
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,8 +61,7 @@ MAX_LIST_LIMIT = 25
 MAX_COMMENTS_LIMIT = 50
 
 # What the tool schemas declare, so a client reads the valid values instead
-# of guessing them. Kept equal to the database's enums by a test: the
-# arguments are checked against the enums themselves in ``_parse_*``.
+# of guessing them: the database's own enums, held to them by a test.
 SourceArg = Literal["tg", "yt", "all"]
 LangArg = Literal["ru", "en", "all"]
 ModeArg = Literal["hybrid", "keyword"]
@@ -86,6 +85,8 @@ SignalArg = Literal[
     "comment_spike",
     "like_spike",
 ]
+_PUBLIC_KINDS = frozenset(get_args(KindArg))
+_PUBLIC_SIGNALS = frozenset(get_args(SignalArg))
 
 
 def _tg_public(alias: str = "") -> str:
@@ -136,11 +137,36 @@ def _parse_lang(raw: str) -> Lang:
 
 
 def _parse_kind(kind: str | None) -> str | None:
+    """A channel's kind, or a refusal naming what a kind is.
+
+    An unknown value used to filter every channel out and answer with an
+    empty list, which a reader cannot tell from nothing matching: the
+    parameter reads as the platform, and ``"tg"`` is what that reading
+    sends.
+    """
     if kind is None or not kind.strip():
         return None
     cleaned = kind.strip().lower()
     if cleaned == ChannelKind.VACANCIES.value:
         raise ValidationError("Vacancy feeds are excluded from public MCP")
+    if cleaned not in _PUBLIC_KINDS:
+        raise ValidationError(
+            f"Invalid kind {kind!r}: kind is the channel's type, not its "
+            f"platform — one of {', '.join(sorted(_PUBLIC_KINDS))}. "
+            "The platform is source: 'tg', 'yt' or 'all'."
+        )
+    return cleaned
+
+
+def _parse_signal(signal: str | None) -> str | None:
+    if signal is None or not signal.strip():
+        return None
+    cleaned = signal.strip().lower()
+    if cleaned not in _PUBLIC_SIGNALS:
+        raise ValidationError(
+            f"Invalid signal {signal!r}: expected one of "
+            f"{', '.join(sorted(_PUBLIC_SIGNALS))}"
+        )
     return cleaned
 
 
@@ -901,6 +927,7 @@ async def get_outliers(
     src = _parse_source(source)
     ln = _parse_lang(lang)
     k = _parse_kind(kind)
+    sig = _parse_signal(signal)
     lim = _check_limit(limit)
     try:
         window = parse_date_window(days=days, since=None, until=None, now=now)
@@ -924,9 +951,9 @@ async def get_outliers(
         if k is not None:
             filters.append("c.kind::text = :kind")
             params["kind"] = k
-        if signal is not None:
+        if sig is not None:
             filters.append("a.kind::text = :signal")
-            params["signal"] = signal
+            params["signal"] = sig
         rows = await session.execute(
             text(
                 f"""
@@ -980,9 +1007,9 @@ async def get_outliers(
         if k is not None:
             filters.append("c.kind::text = :kind")
             params["kind"] = k
-        if signal is not None:
+        if sig is not None:
             filters.append("a.kind::text = :signal")
-            params["signal"] = signal
+            params["signal"] = sig
         rows = await session.execute(
             text(
                 f"""
