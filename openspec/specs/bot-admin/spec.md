@@ -114,7 +114,7 @@ Inside `📋 Управление подписками`, the bot SHALL display e
 
 ### Requirement: Admin Adds A Subscriber By Username Or Chat ID
 
-From `📋 Управление подписками`, pressing `➕ Добавить` SHALL let the admin enter `@username` or a positive numeric `chat_id`, optionally followed by a positive integer duration in days (defaulting to unlimited). `@username` SHALL be resolved case-insensitively from previously seen private chats; an unseen `@username` SHALL be refused with guidance to ask the user for `/start` or enter a numeric ID. When adding by numeric `chat_id` and no username is known yet, the bot SHALL try Bot API `getChat` by `chat_id` and save any returned username in `bot_subscribers.username` without modifying `bot_known_chats`.
+From `📋 Управление подписками`, pressing `➕ Добавить` SHALL let the admin enter `@username` or a positive numeric `chat_id`, optionally followed by a positive integer duration in days (defaulting to unlimited). `@username` SHALL be resolved case-insensitively from previously seen private chats; an unseen `@username` SHALL be refused with guidance to ask the user for `/start` or enter a numeric ID.
 
 #### Scenario: Add by known username with duration
 
@@ -149,6 +149,23 @@ From `📋 Управление подписками`, pressing `➕ Добав�
 - **GIVEN** the admin is in the add-subscriber prompt
 - **WHEN** they send invalid text such as a negative ID or zero days
 - **THEN** no subscription is created and the bot asks for a valid `@username` or positive ID with optional positive days
+
+### Requirement: Adding By Chat ID Backfills Unknown Username
+
+When adding a subscriber by numeric `chat_id` and no username is known yet, the bot SHALL try Bot API `getChat` by `chat_id` and save any returned username in `bot_subscribers.username` without modifying `bot_known_chats`.
+
+#### Scenario: Username returned by getChat is saved without modifying bot_known_chats
+
+- **GIVEN** a positive numeric `chat_id` with no known username
+- **WHEN** the admin adds that `chat_id` and `getChat` returns a username
+- **THEN** the returned lowercased username is saved in `bot_subscribers.username` and shown in the confirmation
+- **AND** `bot_known_chats` is not modified
+
+#### Scenario: Missing or refused getChat still grants by ID
+
+- **GIVEN** a positive numeric `chat_id` with no known username
+- **WHEN** the admin adds that `chat_id` and `getChat` fails or returns no username
+- **THEN** the subscription is still created with `username` left null and `ID <chat_id>` shown
 
 ### Requirement: Admin Adjusts Subscription Duration
 
