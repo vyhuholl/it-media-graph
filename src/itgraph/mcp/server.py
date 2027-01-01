@@ -501,7 +501,11 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             "Search public Telegram posts and YouTube videos (mode: hybrid "
             "or keyword). Each item carries its latest stored metrics with "
             "the moment they were read (`observed_at`), under get_item's "
-            f"keys. {search_note}"
+            "keys. A YouTube hit found through its subtitles (`at_sec` set) "
+            "is one matching fragment at `at_sec` of a video `duration` "
+            "long: a long video can match on one aside, so read around "
+            "`at_sec` with get_video_transcript before judging it. "
+            f"{search_note}"
         ),
     )
     async def search_content(

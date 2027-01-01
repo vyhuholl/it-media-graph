@@ -108,13 +108,18 @@ Each tool's input schema SHALL declare the values of its enumerated arguments (`
 
 ### Requirement: Search Hits Carry Their Metrics
 
-Every `search_content` and `find_similar` hit SHALL carry its latest stored reading under the keys `get_item` gives it, and `null` where none was read.
+Every `search_content` and `find_similar` hit SHALL carry its latest stored reading under the keys `get_item` gives it, and `null` where none was read. A YouTube hit SHALL also carry the video's `duration`, so a match on one fragment of a long video is read as one.
 
 #### Scenario: A hit shows its engagement without a second call
 
 - **GIVEN** a post with a stored reading and one never read
 - **WHEN** `search_content` lists both
 - **THEN** the first carries its latest counts with `observed_at` and the second `metrics: null`
+
+#### Scenario: A video hit says how long the video is
+
+- **WHEN** `search_content` returns a YouTube video
+- **THEN** the hit carries the video's `duration` beside its `at_sec`, where the match is a fragment of its subtitles
 
 ### Requirement: Item Lookup And Telegram Spread Tool
 

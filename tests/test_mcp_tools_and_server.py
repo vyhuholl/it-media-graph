@@ -277,6 +277,11 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                 }
                 assert hits["tg:202:20"]["metrics"] is None
 
+                # A video hit says how long the video is, so a fragment match
+                # of a long one is read as that; a post has no length to give.
+                assert hits[f"yt:{VID_GOOD}"]["duration"] == "PT20M"
+                assert "duration" not in hits["tg:201:10"]
+
                 # 2. get_item (TG spread excludes own family & rejected, collapses 203+204)
                 item_tg, _ = await mcp_tools.get_item(session, ref="tg:201:10")
                 assert item_tg["spread"]["distinct_families"] == 1

@@ -95,6 +95,10 @@ class SearchItem:
     ``metrics`` is the latest stored reading of the item, under the keys
     ``get_item`` gives it, so a client judging a hit by its engagement
     reads it where the hit is listed; ``None`` where none was read.
+    ``duration`` is a video's ISO 8601 length: a hit found through one
+    fragment of a long video's subtitles says less about the video than
+    its score says about the fragment, and the length is what tells a
+    client to read around ``at_sec`` before judging.
     """
 
     ref: str
@@ -109,6 +113,7 @@ class SearchItem:
     match_source: str = "meaning"
     score: float | None = None
     metrics: dict[str, Any] | None = None
+    duration: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -128,6 +133,8 @@ class SearchItem:
             payload["at_sec"] = self.at_sec
         if self.score is not None:
             payload["score"] = round(self.score, 4)
+        if self.duration is not None:
+            payload["duration"] = self.duration
         return payload
 
 
@@ -576,16 +583,20 @@ async def _hydrate_items(
     post_metrics, video_metrics = await _latest_metrics(
         session, post_keys, vid_ids
     )
-    yt_channel_map: dict[str, str] = {}
+    yt_channels_of: dict[str, tuple[str, str | None]] = {}
     if vid_ids:
         rows = await session.execute(
             text(
-                "SELECT video_id, channel_id FROM yt_raw_videos "
+                "SELECT video_id, channel_id, "
+                "payload #>> '{contentDetails,duration}' AS duration "
+                "FROM yt_raw_videos "
                 "WHERE video_id = ANY(:vids)"
             ),
             {"vids": vid_ids},
         )
-        yt_channel_map = {str(r.video_id): str(r.channel_id) for r in rows}
+        yt_channels_of = {
+            str(r.video_id): (str(r.channel_id), r.duration) for r in rows
+        }
 
     items: list[SearchItem] = []
     for cand, match_source in ranked:
@@ -617,7 +628,7 @@ async def _hydrate_items(
             )
         else:
             vid = str(cand.key[0])
-            yt_cid = yt_channel_map.get(vid, "")
+            yt_cid, duration = yt_channels_of.get(vid, ("", None))
             items.append(
                 SearchItem(
                     ref=f"yt:{vid}",
@@ -636,6 +647,7 @@ async def _hydrate_items(
                     match_source=match_source,
                     score=cand.score,
                     metrics=video_metrics.get(vid),
+                    duration=duration,
                 )
             )
     return items
