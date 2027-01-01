@@ -147,6 +147,16 @@ Wherever a tool shows an alert — `get_item`'s `alerts`, `get_outliers`' items,
 - **WHEN** the alerts are shown
 - **THEN** the first carries `observed` from that reading and its stored `expected`, and the second `null` for both — never an absent key
 
+### Requirement: An Item Carries Its Weekly Entry
+
+Where an item is on a stored weekly list, `get_item` SHALL carry that entry as `weekly` — the week, its rank, the metric, the score and the count and expectation it was scored against, with the reading's moment — apart from the alerts, and `null` where it is on none.
+
+#### Scenario: A post's weekly entry stands beside its alert
+
+- **GIVEN** a post alerted in a week and ranked on that week's list, and a post on no list
+- **WHEN** the client calls `get_item` for each
+- **THEN** the first carries the entry with its `observed` and `expected` beside the alert, and the second `weekly: null`
+
 ### Requirement: Transcript Slicing And Top Comments Tools
 
 `get_video_transcript` SHALL return stored subtitle segments for a public YT video ordered by time, filtered by optional `start_sec`/`end_sec` and capped at `max_chars` (default 12,000, max 16,000), with `has_more` and `next_start_sec` when truncated. `get_top_comments` SHALL return top comments for a public item under `top-comments` rules (max 50), omitting author names, avatars, URLs, and IDs.

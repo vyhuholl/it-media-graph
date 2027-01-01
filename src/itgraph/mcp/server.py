@@ -593,7 +593,12 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             "expectation the alert was scored against where these were "
             "recorded — a comment spike's, and a YouTube alert's count read "
             "from the reading it was scored on — and null otherwise, the "
-            f"same keys wherever an alert appears. {read_note}"
+            "same keys wherever an alert appears. `weekly` is the item's "
+            "entry on a stored weekly list where it has one, another "
+            "measurement kept apart from the alerts: the item's best score "
+            "over every reading of its week with the count and expectation "
+            "it was scored against, so its `z_score` and `observed` differ "
+            f"from an alert's by design. {read_note}"
         ),
     )
     async def get_item(

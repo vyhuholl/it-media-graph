@@ -325,6 +325,34 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                     },
                 ]
 
+                # The count and expectation an alert did not keep are the
+                # weekly entry's, where the item is on a list: read here
+                # rather than searched for in get_weekly_top, and kept
+                # apart from the alerts as the other measurement it is.
+                assert item_tg["weekly"] == {
+                    "week_start": "2026-12-14",
+                    "rank": 1,
+                    "metric": "views",
+                    "z_score": 4.8,
+                    "observed": 1200.0,
+                    "expected": 400.0,
+                    "scored_at": "2026-12-22T10:00:00+00:00",
+                }
+                assert item_yt["weekly"] == {
+                    "week_start": "2026-12-14",
+                    "rank": 1,
+                    "metric": "views",
+                    "z_score": 3.9,
+                    "observed": 5000.0,
+                    "expected": 1000.0,
+                    "scored_at": "2026-12-22T10:00:00+00:00",
+                }
+                unlisted, _ = await mcp_tools.get_item(
+                    session, ref="tg:202:20"
+                )
+                assert unlisted["weekly"] is None
+                assert unlisted["alerts"] == []
+
                 # 3. get_video_transcript (sliced)
                 tr, _ = await mcp_tools.get_video_transcript(
                     session, video_id=VID_GOOD, max_chars=250

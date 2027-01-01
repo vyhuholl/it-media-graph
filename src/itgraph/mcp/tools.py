@@ -448,6 +448,79 @@ async def _post_spread(
     }
 
 
+async def _weekly_entry(
+    session: AsyncSession,
+    *,
+    channel_id: int | None,
+    msg_id: int | None,
+    video_id: str | None,
+) -> dict[str, Any] | None:
+    """The item's entry on a stored weekly list, where it has one.
+
+    The alert of a Telegram post that is not a comment spike keeps
+    neither the count it crossed with nor the expectation it was scored
+    against; the weekly entry keeps both. It is another measurement and
+    is kept apart from the alerts: a post's best score over every
+    reading of its week, each against the baseline run in force when it
+    was taken, where an alert is the score of the reading that first
+    crossed. A post is on one list at most — a week's is the week it
+    was published in — so the newest entry is the only one.
+    """
+    if video_id is not None:
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT l.week_start, e.rank, e.metric::text, e.value,
+                           e.expected, e.scored_at,
+                           CASE e.metric::text
+                             WHEN 'views' THEN s.views
+                             WHEN 'likes' THEN s.likes
+                             WHEN 'comments' THEN s.comments
+                           END AS observed
+                      FROM yt_weekly_entries e
+                      JOIN yt_weekly_lists l ON l.id = e.list_id
+                      LEFT JOIN yt_raw_video_stats s
+                        ON s.video_id = e.video_id AND s.observed_at = e.scored_at
+                     WHERE e.video_id = :vid
+                     ORDER BY l.week_start DESC LIMIT 1
+                    """
+                ),
+                {"vid": video_id},
+            )
+        ).one_or_none()
+    else:
+        assert channel_id is not None and msg_id is not None
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT l.week_start, e.rank, e.metric::text, e.value,
+                           e.observed, e.expected, e.scored_at
+                      FROM tg_weekly_entries e
+                      JOIN tg_weekly_lists l ON l.id = e.list_id
+                     WHERE e.channel_id = :cid AND e.msg_id = :mid
+                     ORDER BY l.week_start DESC LIMIT 1
+                    """
+                ),
+                {"cid": channel_id, "mid": msg_id},
+            )
+        ).one_or_none()
+    if row is None:
+        return None
+    return {
+        "week_start": _iso(row.week_start),
+        "rank": row.rank,
+        "metric": row.metric,
+        "z_score": round(float(row.value), 2),
+        "observed": (
+            round(float(row.observed), 2) if row.observed is not None else None
+        ),
+        "expected": round(float(row.expected), 2),
+        "scored_at": _iso(row.scored_at),
+    }
+
+
 async def get_item(
     session: AsyncSession, *, ref: str
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -539,6 +612,9 @@ async def get_item(
                 r.metric: round(float(r.median), 2) for r in baselines
             },
             "alerts": [_alert_of(r) for r in alerts],
+            "weekly": await _weekly_entry(
+                session, channel_id=cid, msg_id=mid, video_id=None
+            ),
             "spread": spread,
         }
         return data, _item_chain(canonical, platform="tg", channel_ref=ch_ref)
@@ -636,6 +712,9 @@ async def get_item(
             for r in baselines
         },
         "alerts": [_alert_of(r) for r in alerts],
+        "weekly": await _weekly_entry(
+            session, channel_id=None, msg_id=None, video_id=vid
+        ),
     }
     return data, _item_chain(canonical, platform="yt", channel_ref=ch_ref)
 
