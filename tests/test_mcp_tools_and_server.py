@@ -108,8 +108,9 @@ VALUES (1, '2026-12-20 00:00+00', '2026-12-20 01:00+00', 7, 5, 5, 10, 5);
 INSERT INTO tg_channel_baselines (run_id, channel_id, metric, median, samples, reference)
 VALUES (1, 201, 'views', 400.0, 10, 'recent');
 
+-- A Telegram views spike keeps no count and no expectation, as the pass writes it.
 INSERT INTO tg_alerts (id, kind, channel_id, msg_id, band, value, observed, expected, raised_at, delivery)
-VALUES (1, 'views_spike', 201, 10, 1, 4.8, 1200, 400.0, '2026-12-21 15:00+00', 'direct');
+VALUES (1, 'views_spike', 201, 10, 1, 4.8, NULL, NULL, '2026-12-21 15:00+00', 'direct');
 
 INSERT INTO tg_weekly_lists (id, week_start, computed_at, threshold, size, comments_min, posts_scored, channels_above)
 VALUES (1, '2026-12-14', '2026-12-21 09:00+00', 3.5, 10, 5, 10, 2);
@@ -161,7 +162,8 @@ VALUES ('{VID_GOOD}', 't1', 0, '2026-12-22 10:00+00', '{{"id": "t1", "snippet": 
 INSERT INTO yt_alerts (id, video_id, scored_at, kind, band, value, expected, raised_at, delivery, route)
 VALUES
   (1, '{VID_GOOD}', '2026-12-22 10:00+00', 'views_spike', 1, 3.9, 1000.0, '2026-12-21 12:00+00', 'direct', 'en'),
-  (2, '{VID_COVERED}', '2026-12-22 10:00+00', 'views_spike', 1, 3.1, 1000.0, '2026-12-21 12:00+00', 'direct', 'en');
+  (2, '{VID_COVERED}', '2026-12-22 10:00+00', 'views_spike', 1, 3.1, 1000.0, '2026-12-21 12:00+00', 'direct', 'en'),
+  (3, '{VID_GOOD}', '2026-12-22 10:00+00', 'comment_spike', 1, 5.2, 0.32, '2026-12-21 13:00+00', NULL, 'en');
 
 INSERT INTO yt_radar_candidates (video_id, alert_id, checked_at, basis, similarity, families, verdict)
 VALUES
@@ -286,12 +288,42 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                 item_tg, _ = await mcp_tools.get_item(session, ref="tg:201:10")
                 assert item_tg["spread"]["distinct_families"] == 1
                 assert len(item_tg["spread"]["carriers"]) == 1
-                assert item_tg["alert"]["signal"] == "views_spike"
+                assert item_tg["alerts"] == [
+                    {
+                        "signal": "views_spike",
+                        "band": 1,
+                        "z_score": 4.8,
+                        "observed": None,
+                        "expected": None,
+                        "raised_at": "2026-12-21T15:00:00+00:00",
+                    }
+                ]
 
                 item_yt, _ = await mcp_tools.get_item(
                     session, ref=f"yt:{VID_GOOD}"
                 )
                 assert item_yt["summary"]["text_ru"] == "Русское саммари."
+                # Every alert of the item, newest first, under one set of
+                # keys: a YouTube alert's count is read from the reading it
+                # was scored on, where Telegram's other spikes keep none.
+                assert item_yt["alerts"] == [
+                    {
+                        "signal": "comment_spike",
+                        "band": 1,
+                        "z_score": 5.2,
+                        "observed": 1.0,
+                        "expected": 0.32,
+                        "raised_at": "2026-12-21T13:00:00+00:00",
+                    },
+                    {
+                        "signal": "views_spike",
+                        "band": 1,
+                        "z_score": 3.9,
+                        "observed": 5000.0,
+                        "expected": 1000.0,
+                        "raised_at": "2026-12-21T12:00:00+00:00",
+                    },
+                ]
 
                 # 3. get_video_transcript (sliced)
                 tr, _ = await mcp_tools.get_video_transcript(
@@ -340,6 +372,30 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                     "tg:201:10",
                     f"yt:{VID_GOOD}",
                 }
+                # An alert in the list is the alert get_item gives, keys and
+                # all: highest z first, one entry per alert.
+                assert [i["signal"] for i in out["items"]] == [
+                    "comment_spike",
+                    "views_spike",
+                    "views_spike",
+                    "views_spike",
+                ]
+                assert [i["observed"] for i in out["items"]] == [
+                    1.0,
+                    None,
+                    5000.0,
+                    2500.0,
+                ]
+                assert "value" not in out["items"][1]
+                for item in out["items"]:
+                    assert {
+                        "signal",
+                        "band",
+                        "z_score",
+                        "observed",
+                        "expected",
+                        "raised_at",
+                    } <= set(item)
 
                 # 7. get_radar_gaps (passed only)
                 gaps, _ = await mcp_tools.get_radar_gaps(session, now=NOW)
@@ -368,6 +424,27 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                     "hidden note",
                 ):
                     assert hidden not in serialized
+                assert ch["recent_outliers"] == [
+                    {
+                        "ref": "tg:201:10",
+                        **item_tg["alerts"][0],
+                    }
+                ]
+                ch_yt, _ = await mcp_tools.get_channel(
+                    session, ref=f"yt:{YT_SEED}"
+                )
+                assert [
+                    entry["ref"] for entry in ch_yt["recent_outliers"]
+                ] == [
+                    f"yt:{VID_GOOD}",
+                    f"yt:{VID_GOOD}",
+                    f"yt:{VID_COVERED}",
+                ]
+                assert ch_yt["recent_outliers"][0] == {
+                    "ref": f"yt:{VID_GOOD}",
+                    "title": "Multi-agent systems with leidenalg",
+                    **item_yt["alerts"][0],
+                }
 
                 # 10. search_channels
                 found_ch, _ = await mcp_tools.search_channels(

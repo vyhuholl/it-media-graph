@@ -585,7 +585,15 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get a public Telegram post (with spread) or YouTube video "
-            f"(with summary). {read_note}"
+            "(with summary). `alerts` lists every alert raised for the item "
+            "and not folded into another post's, newest first, each with "
+            "`signal`, `band` (1 for a spike; the number of families for a "
+            "repost_cascade), `z_score`, `observed`, `expected` and "
+            "`raised_at`: `observed` and `expected` are the count and the "
+            "expectation the alert was scored against where these were "
+            "recorded — a comment spike's, and a YouTube alert's count read "
+            "from the reading it was scored on — and null otherwise, the "
+            f"same keys wherever an alert appears. {read_note}"
         ),
     )
     async def get_item(
@@ -784,7 +792,8 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get recent viral alert heads measured against each channel's "
-            f"baseline. {read_note}"
+            "baseline. Each item is one alert under the keys get_item gives "
+            f"an alert. {read_note}"
         ),
     )
     async def get_outliers(

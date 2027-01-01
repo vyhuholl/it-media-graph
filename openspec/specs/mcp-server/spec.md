@@ -123,13 +123,29 @@ Every `search_content` and `find_similar` hit SHALL carry its latest stored read
 
 ### Requirement: Item Lookup And Telegram Spread Tool
 
-`get_item` SHALL return a public post or video by `ref` (URL or platform + id): full text (TG) or description plus stored `yt_video_summaries` (`text`, `text_ru`) (YT), latest metric summary, channel baseline reference where available, and outlier alert details if alerted. For TG posts it SHALL embed a compact `spread` of distinct unaffiliated public families carrying the post.
+`get_item` SHALL return a public post or video by `ref` (URL or platform + id): full text (TG) or description plus stored `yt_video_summaries` (`text`, `text_ru`) (YT), latest metric summary, channel baseline reference where available, and its alerts. For TG posts it SHALL embed a compact `spread` of distinct unaffiliated public families carrying the post.
 
 #### Scenario: Get item embeds spread for Telegram posts
 
 - **GIVEN** a public `seed` Telegram post forwarded/mentioned by two channels of the same external family, one unrelated channel, and one channel of the post's own family
 - **WHEN** the client calls `get_item` for that post
 - **THEN** the response includes the post's text, metrics, and a compact `spread` listing two unaffiliated families (excluding the post's own family)
+
+### Requirement: An Alert Looks The Same Wherever It Appears
+
+Wherever a tool shows an alert — `get_item`'s `alerts`, `get_outliers`' items, `get_channel`'s `recent_outliers` — it SHALL carry the same keys (`signal`, `band`, `z_score`, `observed`, `expected`, `raised_at`), each filled or `null`, never absent. `get_item` SHALL list every alert raised for the item that is not folded into another's, newest first.
+
+#### Scenario: An item with two alerts lists both
+
+- **GIVEN** a video that raised a comment spike and then a views spike
+- **WHEN** the client calls `get_item` for it
+- **THEN** `alerts` holds both, newest first, and the channel's `recent_outliers` shows the same alerts under the same keys
+
+#### Scenario: An alert's count is read from where it was recorded
+
+- **GIVEN** a YouTube views spike with its scored reading stored, and a Telegram views spike
+- **WHEN** the alerts are shown
+- **THEN** the first carries `observed` from that reading and its stored `expected`, and the second `null` for both — never an absent key
 
 ### Requirement: Transcript Slicing And Top Comments Tools
 
@@ -143,7 +159,7 @@ Every `search_content` and `find_similar` hit SHALL carry its latest stored read
 
 ### Requirement: Similarity, Outliers, Radar, And Weekly Tools
 
-`find_similar` SHALL rank public items by a stored item's vector (no model run, self excluded, `source`/`lang`/`days`, max 25). `get_outliers` SHALL return alert heads (`folded_into IS NULL`) with `observed`, `expected`, `value`, and `band` (`source`/`lang`/`days`/`kind`/`signal`, max 25). `get_radar_gaps` SHALL return `passed` `yt_radar_candidates` with summaries (`days`, max 25). `get_weekly_top` SHALL return ended-week entries (default latest, max 25).
+`find_similar` SHALL rank public items by a stored item's vector (no model run, self excluded, `source`/`lang`/`days`, max 25). `get_outliers` SHALL return alert heads (`folded_into IS NULL`) with `observed`, `expected`, `z_score`, and `band` (`source`/`lang`/`days`/`kind`/`signal`, max 25). `get_radar_gaps` SHALL return `passed` `yt_radar_candidates` with summaries (`days`, max 25). `get_weekly_top` SHALL return ended-week entries (default latest, max 25).
 
 #### Scenario: Radar gaps returns only passed verdicts
 

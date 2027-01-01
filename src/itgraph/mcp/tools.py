@@ -179,6 +179,60 @@ def _iso(value: Any) -> str | None:
     return str(value)
 
 
+# What a YouTube alert was scored on, read from the reading it points at:
+# the alert keeps the expectation and the moment, and copies no count.
+_YT_ALERT_OBSERVED = (
+    "CASE a.kind::text WHEN 'views_spike' THEN s.views "
+    "WHEN 'like_spike' THEN s.likes WHEN 'comment_spike' THEN s.comments END"
+)
+
+
+def _alert_entry(
+    *,
+    signal: str,
+    band: int,
+    value: Any,
+    observed: Any,
+    expected: Any,
+    raised_at: Any,
+) -> dict[str, Any]:
+    """One alert, as every tool that shows an alert gives it.
+
+    The same keys wherever an alert appears, each filled or null: an
+    entry's composition used to follow its signal and its platform — a
+    YouTube alert had no ``observed`` key at all — so a client checked
+    for a value, for null and for absence alike. ``observed`` and
+    ``expected`` are the count and expectation the alert was scored
+    against where these were recorded: a comment spike's own, and a
+    YouTube alert's count through the reading it was scored on. The
+    other Telegram spikes keep neither, and say so with null.
+    """
+    return {
+        "signal": signal,
+        "band": band,
+        "z_score": round(float(value), 2),
+        "observed": round(float(observed), 2)
+        if observed is not None
+        else None,
+        "expected": round(float(expected), 2)
+        if expected is not None
+        else None,
+        "raised_at": _iso(raised_at),
+    }
+
+
+def _alert_of(row: Any) -> dict[str, Any]:
+    """The alert in a row that carries one beside other columns."""
+    return _alert_entry(
+        signal=row.signal,
+        band=row.band,
+        value=row.value,
+        observed=row.observed,
+        expected=row.expected,
+        raised_at=row.raised_at,
+    )
+
+
 def _item_chain(
     ref: str, *, platform: str, channel_ref: str
 ) -> list[dict[str, Any]]:
@@ -447,17 +501,18 @@ async def get_item(
                 {"cid": cid},
             )
         ).all()
-        alert = (
+        alerts = (
             await session.execute(
                 text(
-                    "SELECT kind::text, band, value, observed, expected, raised_at "
-                    "FROM tg_alerts "
+                    "SELECT kind::text AS signal, band, value, observed, "
+                    "expected, raised_at FROM tg_alerts "
                     "WHERE channel_id = :cid AND msg_id = :mid "
-                    "ORDER BY value DESC LIMIT 1"
+                    "AND folded_into IS NULL "
+                    "ORDER BY raised_at DESC, value DESC"
                 ),
                 {"cid": cid, "mid": mid},
             )
-        ).one_or_none()
+        ).all()
         spread = await _post_spread(session, cid, mid)
         canonical = f"tg:{cid}:{mid}"
         ch_ref = f"@{username}" if username else f"tg:{cid}"
@@ -483,22 +538,7 @@ async def get_item(
             "baseline_medians": {
                 r.metric: round(float(r.median), 2) for r in baselines
             },
-            "alert": (
-                {
-                    "signal": alert.kind,
-                    "band": alert.band,
-                    "z_score": round(float(alert.value), 2),
-                    "observed": alert.observed,
-                    "expected": (
-                        round(float(alert.expected), 2)
-                        if alert.expected is not None
-                        else None
-                    ),
-                    "raised_at": _iso(alert.raised_at),
-                }
-                if alert is not None
-                else None
-            ),
+            "alerts": [_alert_of(r) for r in alerts],
             "spread": spread,
         }
         return data, _item_chain(canonical, platform="tg", channel_ref=ch_ref)
@@ -541,16 +581,22 @@ async def get_item(
             {"cid": video["channel_id"]},
         )
     ).all()
-    alert = (
+    alerts = (
         await session.execute(
             text(
-                "SELECT kind::text, band, value, expected, raised_at "
-                "FROM yt_alerts WHERE video_id = :vid "
-                "ORDER BY value DESC LIMIT 1"
+                f"""
+                SELECT a.kind::text AS signal, a.band, a.value, a.expected,
+                       a.raised_at, {_YT_ALERT_OBSERVED} AS observed
+                  FROM yt_alerts a
+                  LEFT JOIN yt_raw_video_stats s
+                    ON s.video_id = a.video_id AND s.observed_at = a.scored_at
+                 WHERE a.video_id = :vid AND a.folded_into IS NULL
+                 ORDER BY a.raised_at DESC, a.value DESC
+                """
             ),
             {"vid": vid},
         )
-    ).one_or_none()
+    ).all()
     canonical = f"yt:{vid}"
     ch_ref = f"yt:{video['channel_id']}"
     data = {
@@ -589,21 +635,7 @@ async def get_item(
             f"{r.format}:{r.metric}": round(float(r.median), 2)
             for r in baselines
         },
-        "alert": (
-            {
-                "signal": alert.kind,
-                "band": alert.band,
-                "z_score": round(float(alert.value), 2),
-                "expected": (
-                    round(float(alert.expected), 2)
-                    if alert.expected is not None
-                    else None
-                ),
-                "raised_at": _iso(alert.raised_at),
-            }
-            if alert is not None
-            else None
-        ),
+        "alerts": [_alert_of(r) for r in alerts],
     }
     return data, _item_chain(canonical, platform="yt", channel_ref=ch_ref)
 
@@ -974,19 +1006,10 @@ async def get_outliers(
                     "channel_ref": f"@{r.username}",
                     "lang": r.lang,
                     "kind": r.ch_kind,
-                    "signal": r.signal,
-                    "band": r.band,
-                    "value": round(float(r.value), 2),
-                    "observed": r.observed,
-                    "expected": (
-                        round(float(r.expected), 2)
-                        if r.expected is not None
-                        else None
-                    ),
                     "published_at": _iso(r.published_at),
-                    "raised_at": _iso(r.raised_at),
                     "link": post_link(r.channel_id, r.msg_id, r.username),
                     "excerpt": " ".join((r.excerpt or "").split()),
+                    **_alert_of(r),
                 }
             )
 
@@ -1006,6 +1029,7 @@ async def get_outliers(
                 f"""
                 SELECT a.video_id, a.kind::text AS signal, a.band,
                        a.value, a.expected, a.raised_at,
+                       {_YT_ALERT_OBSERVED} AS observed,
                        v.channel_id,
                        COALESCE(rc.payload #>> '{{snippet,title}}', v.channel_id) AS channel,
                        c.lang::text AS lang, c.kind::text AS ch_kind,
@@ -1015,6 +1039,8 @@ async def get_outliers(
                   JOIN yt_raw_videos v ON v.video_id = a.video_id
                   JOIN yt_channels c ON c.channel_id = v.channel_id
                   LEFT JOIN yt_raw_channels rc ON rc.channel_id = v.channel_id
+                  LEFT JOIN yt_raw_video_stats s
+                    ON s.video_id = a.video_id AND s.observed_at = a.scored_at
                  WHERE {" AND ".join(filters)} {since_clause_yt}
                  ORDER BY a.value DESC, a.raised_at DESC
                  LIMIT :limit
@@ -1031,22 +1057,14 @@ async def get_outliers(
                     "channel_ref": f"yt:{r.channel_id}",
                     "lang": r.lang,
                     "kind": r.ch_kind,
-                    "signal": r.signal,
-                    "band": r.band,
-                    "value": round(float(r.value), 2),
-                    "expected": (
-                        round(float(r.expected), 2)
-                        if r.expected is not None
-                        else None
-                    ),
                     "published_at": r.published_at,
-                    "raised_at": _iso(r.raised_at),
                     "link": video_link(r.video_id),
                     "title": r.title,
+                    **_alert_of(r),
                 }
             )
 
-    rows_out.sort(key=lambda item: float(item["value"]), reverse=True)
+    rows_out.sort(key=lambda item: float(item["z_score"]), reverse=True)
     selected = rows_out[:lim]
     chain: list[dict[str, Any]] = []
     if selected:
@@ -1393,7 +1411,8 @@ async def get_channel(
             await session.execute(
                 text(
                     """
-                    SELECT msg_id, kind::text AS signal, value, raised_at
+                    SELECT msg_id, kind::text AS signal, band, value, observed,
+                           expected, raised_at
                       FROM tg_alerts
                      WHERE channel_id = :cid AND folded_into IS NULL
                      ORDER BY raised_at DESC LIMIT 5
@@ -1450,12 +1469,7 @@ async def get_channel(
             },
             "family_members": family,
             "recent_outliers": [
-                {
-                    "ref": f"tg:{cid}:{a.msg_id}",
-                    "signal": a.signal,
-                    "value": round(float(a.value), 2),
-                    "raised_at": _iso(a.raised_at),
-                }
+                {"ref": f"tg:{cid}:{a.msg_id}", **_alert_of(a)}
                 for a in recent_alerts
             ],
             "top_outgoing_citations": [
@@ -1546,11 +1560,15 @@ async def get_channel(
     recent_alerts = (
         await session.execute(
             text(
-                """
-                SELECT a.video_id, a.kind::text AS signal, a.value, a.raised_at,
-                       v.payload #>> '{snippet,title}' AS title
+                f"""
+                SELECT a.video_id, a.kind::text AS signal, a.band, a.value,
+                       a.expected, a.raised_at,
+                       {_YT_ALERT_OBSERVED} AS observed,
+                       v.payload #>> '{{snippet,title}}' AS title
                   FROM yt_alerts a
                   JOIN yt_raw_videos v ON v.video_id = a.video_id
+                  LEFT JOIN yt_raw_video_stats s
+                    ON s.video_id = a.video_id AND s.observed_at = a.scored_at
                  WHERE v.channel_id = :cid AND a.folded_into IS NULL
                  ORDER BY a.raised_at DESC LIMIT 5
                 """
@@ -1576,13 +1594,7 @@ async def get_channel(
         },
         "family_members": family,
         "recent_outliers": [
-            {
-                "ref": f"yt:{a.video_id}",
-                "title": a.title,
-                "signal": a.signal,
-                "value": round(float(a.value), 2),
-                "raised_at": _iso(a.raised_at),
-            }
+            {"ref": f"yt:{a.video_id}", "title": a.title, **_alert_of(a)}
             for a in recent_alerts
         ],
     }
