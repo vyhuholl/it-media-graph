@@ -130,6 +130,43 @@ Channel = Annotated[
         )
     ),
 ]
+ItemRef = Annotated[
+    str,
+    Field(
+        description=(
+            "Item reference: tg:<channel_id>:<msg_id>, yt:<video_id>, "
+            "or a t.me/YouTube post URL, as other tools return it."
+        )
+    ),
+]
+Mode = Annotated[
+    mcp_tools.ModeArg,
+    Field(
+        description=(
+            "hybrid ranks by meaning fused with keyword matches and spends "
+            "vector quota; keyword matches the query's words only and spends "
+            "read quota."
+        )
+    ),
+]
+Query = Annotated[
+    str,
+    Field(
+        description=(
+            "What to search for, in Russian or English: a topic, a question "
+            "or a few words."
+        )
+    ),
+]
+HasFamily = Annotated[
+    bool | None,
+    Field(
+        description=(
+            "Keep only channels with a confirmed family (true) or without "
+            "one (false); omit for both."
+        )
+    ),
+]
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True,
     destructiveHint=False,
@@ -553,8 +590,8 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         ),
     )
     async def search_content(
-        query: str,
-        mode: mcp_tools.ModeArg = "hybrid",
+        query: Query,
+        mode: Mode = "hybrid",
         source: Source = "all",
         lang: Lang = "all",
         days: Days = None,
@@ -667,17 +704,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             f"{read_note}"
         ),
     )
-    async def get_item(
-        ref: Annotated[
-            str,
-            Field(
-                description=(
-                    "Item reference: tg:<channel_id>:<msg_id>, yt:<video_id>, "
-                    "or a t.me/YouTube post URL, as other tools return it."
-                )
-            ),
-        ],
-    ) -> dict[str, Any]:
+    async def get_item(ref: ItemRef) -> dict[str, Any]:
         cached: dict[str, Any] = {}
 
         async def fetch_once() -> None:
@@ -765,7 +792,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         ),
     )
     async def get_top_comments(
-        ref: str,
+        ref: ItemRef,
         limit: Annotated[
             int,
             Field(
@@ -806,7 +833,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         ),
     )
     async def find_similar(
-        ref: str,
+        ref: ItemRef,
         source: Source = "all",
         lang: Lang = "all",
         days: Days = None,
@@ -911,7 +938,8 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get EN YouTube outlier videos with no RU Telegram counterpart "
-            f"yet. {read_note}"
+            "yet. Not filtered by topic — search_content finds a topic's "
+            f"videos. {read_note}"
         ),
     )
     async def get_radar_gaps(
@@ -954,7 +982,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             f"{settings.weekly_list_size} entries on Telegram and "
             f"{settings.youtube_weekly_list_size} on YouTube, so a larger "
             "`limit` returns at most that many; `week`, a Monday, names "
-            f"another week. {read_note}"
+            f"another week. Not filtered by topic. {read_note}"
         ),
     )
     async def get_weekly_top(
@@ -1066,7 +1094,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         source: Source = "all",
         lang: Lang = "all",
         kind: Kind = None,
-        has_family: bool | None = None,
+        has_family: HasFamily = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
         cached: dict[str, Any] = {}
