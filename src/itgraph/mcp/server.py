@@ -652,7 +652,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             "measurement kept apart from the alerts: the item's best score "
             "over every reading of its week with the count and expectation "
             "it was scored against, so its `z_score` and `observed` differ "
-            f"from an alert's by design. {read_note}"
+            f"from an alert's by design. `spread` (Telegram) counts the "
+            "public channels of the index that forwarded or mentioned the "
+            "post, as distinct families outside the post's own — "
+            "`metrics.forwards` is Telegram's total, and neither holds "
+            "copies pasted without a forward mark nor own-family reposts: "
+            "find_similar finds those, copies and reposts ranking closest. "
+            f"{read_note}"
         ),
     )
     async def get_item(
