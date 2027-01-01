@@ -949,7 +949,12 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             "the week was scored. It is another measurement from an alert's "
             "z_score, the one at the reading that first crossed, and usually "
             "the larger: the two are not mixed. An entry's `observed` divided "
-            f"by its `expected` says how many times the norm it went. {read_note}"
+            f"by its `expected` says how many times the norm it went. A week's "
+            "list holds at most "
+            f"{settings.weekly_list_size} entries on Telegram and "
+            f"{settings.youtube_weekly_list_size} on YouTube, so a larger "
+            "`limit` returns at most that many; `week`, a Monday, names "
+            f"another week. {read_note}"
         ),
     )
     async def get_weekly_top(
