@@ -13,13 +13,14 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
+from pydantic import Field
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
@@ -54,6 +55,31 @@ logger = logging.getLogger(__name__)
 _CURRENT_SUBSCRIBER: ContextVar[str | None] = ContextVar(
     "itgraph_mcp_subscriber", default=None
 )
+
+# What a tool's schema says of an argument a client would otherwise guess:
+# the values an enumerated one takes and the bounds of a counted one, so the
+# valid call is read from ``tools/list`` and the invalid one is refused by
+# the schema itself, before any quota is touched.
+Limit = Annotated[
+    int,
+    Field(
+        ge=1, le=mcp_tools.MAX_LIST_LIMIT, description="Items to return, 1–25."
+    ),
+]
+Source = Annotated[
+    mcp_tools.SourceArg,
+    Field(description="Platform: tg (Telegram), yt (YouTube), or all."),
+]
+Lang = Annotated[
+    mcp_tools.LangArg, Field(description="Channel language: ru, en, or all.")
+]
+Days = Annotated[
+    int | None,
+    Field(
+        ge=0,
+        description="How many days back from now to look; omit for no lower bound.",
+    ),
+]
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True,
     destructiveHint=False,
@@ -398,15 +424,15 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
     @mcp.tool(annotations=_READ_ONLY)
     async def search_content(
         query: str,
-        mode: str = "hybrid",
-        source: str = "all",
-        lang: str = "all",
-        days: int | None = None,
+        mode: mcp_tools.ModeArg = "hybrid",
+        source: Source = "all",
+        lang: Lang = "all",
+        days: Days = None,
         since: str | None = None,
         until: str | None = None,
-        kind: str | None = None,
+        kind: mcp_tools.KindArg | None = None,
         channel: str | None = None,
-        limit: int = 10,
+        limit: Limit = 10,
     ) -> dict[str, Any]:
         """Search public Telegram posts and YouTube videos (mode: hybrid or keyword)."""
         mode_norm = mode.strip().lower()
@@ -471,7 +497,17 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=_READ_ONLY)
-    async def get_item(ref: str) -> dict[str, Any]:
+    async def get_item(
+        ref: Annotated[
+            str,
+            Field(
+                description=(
+                    "Item reference: tg:<channel_id>:<msg_id>, yt:<video_id>, "
+                    "or a t.me/YouTube post URL, as other tools return it."
+                )
+            ),
+        ],
+    ) -> dict[str, Any]:
         """Get a public Telegram post (with spread) or YouTube video (with summary)."""
         cached: dict[str, Any] = {}
 
@@ -495,10 +531,30 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_video_transcript(
-        video_id: str,
-        start_sec: int = 0,
-        end_sec: int | None = None,
-        max_chars: int | None = None,
+        video_id: Annotated[
+            str,
+            Field(
+                description="YouTube video id, yt:<video_id>, or a video URL."
+            ),
+        ],
+        start_sec: Annotated[
+            int, Field(ge=0, description="First second to read.")
+        ] = 0,
+        end_sec: Annotated[
+            int | None,
+            Field(description="Last second to read; omit for the end."),
+        ] = None,
+        max_chars: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                le=settings.mcp_transcript_max_chars,
+                description=(
+                    "Characters to return at most "
+                    f"(default {settings.mcp_transcript_default_chars})."
+                ),
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Read a time-bounded slice of a public YouTube video's stored transcript."""
         cached: dict[str, Any] = {}
@@ -528,7 +584,17 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=_READ_ONLY)
-    async def get_top_comments(ref: str, limit: int = 20) -> dict[str, Any]:
+    async def get_top_comments(
+        ref: str,
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=mcp_tools.MAX_COMMENTS_LIMIT,
+                description="How many, 1–50.",
+            ),
+        ] = 20,
+    ) -> dict[str, Any]:
         """Get top comments for a public post or video (no personal data)."""
         cached: dict[str, Any] = {}
 
@@ -555,10 +621,10 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
     @mcp.tool(annotations=_READ_ONLY)
     async def find_similar(
         ref: str,
-        source: str = "all",
-        lang: str = "all",
-        days: int | None = None,
-        limit: int = 10,
+        source: Source = "all",
+        lang: Lang = "all",
+        days: Days = None,
+        limit: Limit = 10,
     ) -> dict[str, Any]:
         """Find public posts and videos similar to an existing stored item."""
         try:
@@ -610,12 +676,12 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_outliers(
-        source: str = "all",
-        lang: str = "all",
-        days: int | None = 30,
-        kind: str | None = None,
-        signal: str | None = None,
-        limit: int = 10,
+        source: Source = "all",
+        lang: Lang = "all",
+        days: Days = 30,
+        kind: mcp_tools.KindArg | None = None,
+        signal: mcp_tools.SignalArg | None = None,
+        limit: Limit = 10,
     ) -> dict[str, Any]:
         """Get recent viral alert heads measured against each channel's baseline."""
 
@@ -650,7 +716,7 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_radar_gaps(
-        days: int | None = None, limit: int = 10
+        days: Days = None, limit: Limit = 10
     ) -> dict[str, Any]:
         """Get EN YouTube outlier videos with no RU Telegram counterpart yet."""
 
@@ -678,10 +744,15 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_weekly_top(
-        source: str = "all",
-        lang: str = "all",
-        week: str | None = None,
-        limit: int = 10,
+        source: Source = "all",
+        lang: Lang = "all",
+        week: Annotated[
+            str | None,
+            Field(
+                description="A week by its Monday, YYYY-MM-DD; omit for the latest."
+            ),
+        ] = None,
+        limit: Limit = 10,
     ) -> dict[str, Any]:
         """Get stored weekly top posts and videos (default: latest ended week)."""
         cached: dict[str, Any] = {}
@@ -707,7 +778,17 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=_READ_ONLY)
-    async def get_channel(ref: str) -> dict[str, Any]:
+    async def get_channel(
+        ref: Annotated[
+            str,
+            Field(
+                description=(
+                    "Channel reference: @username, tg:<channel_id>, yt:UC…, "
+                    "yt:@handle, or a channel URL, as other tools return it."
+                )
+            ),
+        ],
+    ) -> dict[str, Any]:
         """Get a public seed channel profile, baselines, confirmed family, and citations."""
         cached: dict[str, Any] = {}
 
@@ -734,11 +815,11 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
     @mcp.tool(annotations=_READ_ONLY)
     async def search_channels(
         query: str | None = None,
-        source: str = "all",
-        lang: str = "all",
-        kind: str | None = None,
+        source: Source = "all",
+        lang: Lang = "all",
+        kind: mcp_tools.KindArg | None = None,
         has_family: bool | None = None,
-        limit: int = 10,
+        limit: Limit = 10,
     ) -> dict[str, Any]:
         """Discover public seed Telegram and YouTube channels by name, kind, or family."""
         cached: dict[str, Any] = {}

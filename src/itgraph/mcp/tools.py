@@ -7,7 +7,7 @@ and personal data), and returns ``(data, recommended_chain)``.
 """
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +39,11 @@ from itgraph.yt.radar import SUMMARY_WEIGHT
 
 __all__ = [
     "ItemNotFound",
+    "KindArg",
+    "LangArg",
+    "ModeArg",
+    "SignalArg",
+    "SourceArg",
     "ValidationError",
     "find_similar",
     "get_channel",
@@ -54,9 +59,33 @@ __all__ = [
 
 MAX_LIST_LIMIT = 25
 MAX_COMMENTS_LIMIT = 50
-_VALID_TG_KINDS = frozenset(
-    {k.value for k in ChannelKind if k is not ChannelKind.VACANCIES}
-)
+
+# What the tool schemas declare, so a client reads the valid values instead
+# of guessing them. Kept equal to the database's enums by a test: the
+# arguments are checked against the enums themselves in ``_parse_*``.
+SourceArg = Literal["tg", "yt", "all"]
+LangArg = Literal["ru", "en", "all"]
+ModeArg = Literal["hybrid", "keyword"]
+# A channel's kind, and not its platform (``source`` is the platform): the
+# two platforms' kinds together, without Telegram's vacancy feeds.
+KindArg = Literal[
+    "personal",
+    "aggregator",
+    "company",
+    "media",
+    "community",
+    "event",
+    "education",
+]
+# An alert's signal: Telegram's and YouTube's kinds together.
+SignalArg = Literal[
+    "repost_cascade",
+    "views_spike",
+    "reaction_spike",
+    "forward_spike",
+    "comment_spike",
+    "like_spike",
+]
 
 
 def _tg_public(alias: str = "") -> str:

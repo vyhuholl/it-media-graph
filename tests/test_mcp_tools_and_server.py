@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from typing import get_args
 
 import httpx
 import pytest
@@ -15,8 +16,15 @@ from sqlalchemy.engine import URL
 
 from itgraph.config import Settings
 from itgraph.db.mcp import issue_or_rotate_token
+from itgraph.db.models import (
+    AlertKind,
+    ChannelKind,
+    YtAlertKind,
+    YtChannelKind,
+)
 from itgraph.db.session import Database
 from itgraph.embed.model import MODEL_KEY
+from itgraph.embed.search import Lang, Source
 from itgraph.mcp import tools as mcp_tools
 from itgraph.mcp.refs import (
     parse_channel_ref,
@@ -181,6 +189,17 @@ def test_config_and_ref_validation() -> None:
         )
     with pytest.raises(PydanticValidationError):
         Settings(mcp_rate_per_minute=5, mcp_vector_rate_per_minute=6)
+
+    # The schemas' enumerations are the database's own: a value an enum
+    # gains reaches the schema, or the test names the alias to extend.
+    assert set(get_args(mcp_tools.SourceArg)) == {s.value for s in Source}
+    assert set(get_args(mcp_tools.LangArg)) == {lang.value for lang in Lang}
+    assert set(get_args(mcp_tools.KindArg)) == (
+        {k.value for k in ChannelKind} | {k.value for k in YtChannelKind}
+    ) - {ChannelKind.VACANCIES.value}
+    assert set(get_args(mcp_tools.SignalArg)) == (
+        {k.value for k in AlertKind} | {k.value for k in YtAlertKind}
+    )
 
     assert (
         parse_item_ref("https://t.me/mcp_seed_a/10").username == "mcp_seed_a"
@@ -445,6 +464,28 @@ def test_http_auth_tools_list_quota_busy_and_no_query_leak(
                 "search_channels",
             }
 
+            # A client reads from the schema what it may pass: the values of
+            # an enumerated argument and the bounds of a counted one.
+            schema = {
+                tool["name"]: tool["inputSchema"]["properties"]
+                for tool in listed.json()["result"]["tools"]
+            }
+            search = schema["search_content"]
+            assert search["source"]["enum"] == ["tg", "yt", "all"]
+            assert search["lang"]["enum"] == ["ru", "en", "all"]
+            assert search["mode"]["enum"] == ["hybrid", "keyword"]
+            assert search["limit"]["minimum"] == 1
+            assert search["limit"]["maximum"] == 25
+            assert search["days"]["anyOf"][0]["minimum"] == 0
+            kinds = search["kind"]["anyOf"][0]["enum"]
+            assert {"personal", "community", "education"} <= set(kinds)
+            assert "vacancies" not in kinds
+            signals = schema["get_outliers"]["signal"]["anyOf"][0]["enum"]
+            assert {"views_spike", "reaction_spike", "like_spike"} <= set(
+                signals
+            )
+            assert schema["get_top_comments"]["limit"]["maximum"] == 50
+
             # First hybrid call succeeds (1/1 vector).
             call_ok = await client.post(
                 "/mcp",
@@ -529,6 +570,28 @@ def test_http_auth_tools_list_quota_busy_and_no_query_leak(
                     },
                 )
                 assert bad.json()["result"]["isError"] is True
+                assert (
+                    "less than or equal to 25"
+                    in bad.json()["result"]["content"][0]["text"]
+                )
+
+                # A value outside an enumeration is refused the same way.
+                wrong_source = await client2.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "get_outliers",
+                            "arguments": {"source": "youtube"},
+                        },
+                    },
+                )
+                refused = wrong_source.json()["result"]
+                assert refused["isError"] is True
+                assert "'tg', 'yt' or 'all'" in refused["content"][0]["text"]
 
                 # Keyword still works even with vector quota exhausted!
                 kw = await client2.post(

@@ -73,6 +73,15 @@ The server SHALL expose exactly ten read-only MCP tools with strict per-call bou
 - **WHEN** a client calls `search_content` with `limit=100` or `get_video_transcript` with `max_chars=50000`
 - **THEN** the tool returns a validation error without executing the query or spending quota
 
+### Requirement: Tool Schemas Declare What They Accept
+
+Each tool's input schema SHALL declare the values of its enumerated arguments (`source`, `lang`, `mode`, `kind`, `signal`) and the bounds of its counted ones, so a client reads the valid call from `tools/list` and the schema refuses an invalid one before any quota is spent.
+
+#### Scenario: Value outside an enumeration is refused
+
+- **WHEN** a client calls `get_outliers` with `source="youtube"` or `search_content` with `kind="tg"`
+- **THEN** the tool returns a validation error naming the valid values and spends no quota
+
 ### Requirement: Content Search Tool
 
 `search_content` SHALL search public posts and videos (titles/descriptions, summaries, Russian summary texts, and subtitle chunks with timestamps) via `mode` (`hybrid` default or `keyword` full-text only), `source`, `lang`, mutually exclusive `days` or `since`/`until`, `kind`, `channel`, and `limit` (default 10, max 25). Single-word queries of `>= 2` alphanumeric characters SHALL be accepted; impossible ranges SHALL fail before work.
