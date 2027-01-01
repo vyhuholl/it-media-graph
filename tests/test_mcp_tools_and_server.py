@@ -436,10 +436,19 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
 
                 # 8. get_weekly_top
                 wk, _ = await mcp_tools.get_weekly_top(session, limit=10)
-                assert {i["ref"] for i in wk["items"]} == {
+                listed = {i["ref"]: i for i in wk["items"]}
+                assert set(listed) == {
                     "tg:201:10",
                     f"yt:{VID_GOOD}",
                 }
+                # One weekly measurement, named the same here as in get_item.
+                for ref, item in (
+                    ("tg:201:10", item_tg),
+                    (f"yt:{VID_GOOD}", item_yt),
+                ):
+                    assert {
+                        key: listed[ref][key] for key in item["weekly"]
+                    } == (item["weekly"])
 
                 # 9. get_channel (confirmed family only; no curation notes)
                 ch, ch_chain = await mcp_tools.get_channel(

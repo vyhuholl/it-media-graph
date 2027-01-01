@@ -857,8 +857,11 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get recent viral alert heads measured against each channel's "
-            "baseline. Each item is one alert under the keys get_item gives "
-            f"an alert. {read_note}"
+            "baseline: each item's z_score is the one at the reading that "
+            "first crossed, when the alert was raised, and is not comparable "
+            "with get_weekly_top's, a later measurement. Not filtered by "
+            "topic — search_content finds a topic's posts. Each item is one "
+            f"alert under the keys get_item gives an alert. {read_note}"
         ),
     )
     async def get_outliers(
@@ -933,8 +936,14 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
     @mcp.tool(
         annotations=_READ_ONLY,
         description=(
-            "Get stored weekly top posts and videos (default: latest ended "
-            f"week). {read_note}"
+            "Get a stored weekly top (default: the latest ended week): each "
+            "platform's channels whose best post of the week scored at least "
+            "the alert threshold, one entry a channel, ranked by `z_score` — "
+            "the item's best score over every reading of its week, taken when "
+            "the week was scored. It is another measurement from an alert's "
+            "z_score, the one at the reading that first crossed, and usually "
+            "the larger: the two are not mixed. An entry's `observed` divided "
+            f"by its `expected` says how many times the norm it went. {read_note}"
         ),
     )
     async def get_weekly_top(

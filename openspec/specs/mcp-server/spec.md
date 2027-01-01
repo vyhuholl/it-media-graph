@@ -188,6 +188,11 @@ Where an item is on a stored weekly list, `get_item` SHALL carry that entry as `
 - **WHEN** the client calls `get_radar_gaps`
 - **THEN** only `passed` candidates are returned
 
+#### Scenario: A weekly entry is the measurement get_item gives it
+
+- **WHEN** `get_weekly_top` lists an item
+- **THEN** its entry carries the same weekly measurement `get_item` gives the item — `z_score`, `observed`, `expected`, `scored_at` — and the description says it is not an alert's z-score, which was measured at another reading
+
 ### Requirement: Channel Profile And Discovery Tools
 
 `get_channel` SHALL return a public `seed` channel profile (`@username`, numeric id, YT channel id, or URL): `kind`, `lang`, latest baseline medians, confirmed `channel_families` members, recent outlier heads, and for TG the top 5 incoming and outgoing public `seed` citation partners. `search_channels` SHALL search public `seed` channels by `query`, `source`, `lang`, `kind`, and `has_family` (max 25).

@@ -186,6 +186,11 @@ _YT_ALERT_OBSERVED = (
     "CASE a.kind::text WHEN 'views_spike' THEN s.views "
     "WHEN 'like_spike' THEN s.likes WHEN 'comment_spike' THEN s.comments END"
 )
+# The same read for a weekly entry, whose metric is named without the spike.
+_YT_WEEKLY_OBSERVED = (
+    "CASE e.metric::text WHEN 'views' THEN s.views "
+    "WHEN 'likes' THEN s.likes WHEN 'comments' THEN s.comments END"
+)
 
 
 def _alert_entry(
@@ -471,14 +476,10 @@ async def _weekly_entry(
         row = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT l.week_start, e.rank, e.metric::text, e.value,
                            e.expected, e.scored_at,
-                           CASE e.metric::text
-                             WHEN 'views' THEN s.views
-                             WHEN 'likes' THEN s.likes
-                             WHEN 'comments' THEN s.comments
-                           END AS observed
+                           {_YT_WEEKLY_OBSERVED} AS observed
                       FROM yt_weekly_entries e
                       JOIN yt_weekly_lists l ON l.id = e.list_id
                       LEFT JOIN yt_raw_video_stats s
@@ -1276,6 +1277,7 @@ async def get_weekly_top(
                     f"""
                     SELECT l.week_start, e.rank, e.channel_id, e.msg_id,
                            e.metric::text, e.value, e.observed, e.expected,
+                           e.scored_at,
                            c.username, COALESCE(c.title, c.username) AS channel,
                            c.lang::text AS lang,
                            left(m.payload ->> 'message', 240) AS excerpt
@@ -1302,9 +1304,10 @@ async def get_weekly_top(
                         "channel_ref": f"@{r.username}",
                         "lang": r.lang,
                         "metric": r.metric,
-                        "value": round(float(r.value), 2),
-                        "observed": r.observed,
+                        "z_score": round(float(r.value), 2),
+                        "observed": round(float(r.observed), 2),
                         "expected": round(float(r.expected), 2),
+                        "scored_at": _iso(r.scored_at),
                         "link": post_link(r.channel_id, r.msg_id, r.username),
                         "excerpt": " ".join((r.excerpt or "").split()),
                     }
@@ -1325,7 +1328,8 @@ async def get_weekly_top(
                     f"""
                     SELECT l.week_start, l.route::text AS lang, e.rank,
                            e.channel_id, e.video_id, e.metric::text,
-                           e.value, e.expected,
+                           e.value, e.expected, e.scored_at,
+                           {_YT_WEEKLY_OBSERVED} AS observed,
                            COALESCE(rc.payload #>> '{{snippet,title}}', e.channel_id) AS channel,
                            v.payload #>> '{{snippet,title}}' AS title
                       FROM yt_weekly_entries e
@@ -1333,6 +1337,8 @@ async def get_weekly_top(
                       JOIN yt_channels c ON c.channel_id = e.channel_id
                       LEFT JOIN yt_raw_channels rc ON rc.channel_id = e.channel_id
                       LEFT JOIN yt_raw_videos v ON v.video_id = e.video_id
+                      LEFT JOIN yt_raw_video_stats s
+                        ON s.video_id = e.video_id AND s.observed_at = e.scored_at
                      WHERE {" AND ".join(filters)}
                      ORDER BY l.route::text, e.rank ASC
                      LIMIT :limit
@@ -1351,8 +1357,14 @@ async def get_weekly_top(
                         "channel_ref": f"yt:{r.channel_id}",
                         "lang": r.lang,
                         "metric": r.metric,
-                        "value": round(float(r.value), 2),
+                        "z_score": round(float(r.value), 2),
+                        "observed": (
+                            round(float(r.observed), 2)
+                            if r.observed is not None
+                            else None
+                        ),
                         "expected": round(float(r.expected), 2),
+                        "scored_at": _iso(r.scored_at),
                         "link": video_link(r.video_id),
                         "title": r.title,
                     }
