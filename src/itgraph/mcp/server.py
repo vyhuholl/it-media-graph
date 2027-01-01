@@ -629,7 +629,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get a public Telegram post (with spread) or YouTube video "
-            "(with summary). `alerts` lists every alert raised for the item "
+            "(with summary). `baseline_medians` are the channel's reference "
+            "medians from the latest baseline run; an alert's `expected` is "
+            "that reference grown to the item's age when the alert was "
+            "scored — a post an hour old is expected at a fraction of its "
+            "settled count — so the two differ by design, and `expected` is "
+            "the one the z_score was measured against. `alerts` lists every "
+            "alert raised for the item "
             "and not folded into another post's, newest first, each with "
             "`signal`, `band` (1 for a spike; the number of families for a "
             "repost_cascade), `z_score`, `observed`, `expected` and "
