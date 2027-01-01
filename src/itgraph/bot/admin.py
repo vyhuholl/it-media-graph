@@ -78,7 +78,6 @@ from itgraph.db.bot_subscriptions import (
     active_subscriber_chat_ids,
     get_subscriber,
     grant_subscription,
-    is_active_subscriber,
     last_active_date,
     list_active_subscribers,
     lookup_username,
@@ -246,8 +245,15 @@ def format_subscriber_target(chat_id: int, username: str | None = None) -> str:
 
 
 def radar_status_label(sub: SubscriberView) -> str:
+    """What the admin reads of a subscriber's hot-topic alerts.
+
+    A block comes first, as the stronger state; then the subscriber's own
+    choice; then a start still awaited.
+    """
     if sub.stopped_at is not None:
         return "бот заблокирован"
+    if sub.hot_topics_off_at is not None:
+        return "темы выключены"
     if sub.started_at is None:
         return "ждёт /start"
     return "радар включён"
@@ -537,13 +543,14 @@ def build_admin_router(
         clear_search(message.chat.id)
         state.clear()
         async with database.session() as session:
-            is_sub = await is_active_subscriber(
-                session, message.chat.id, now=clock()
-            )
+            row = await get_subscriber(session, message.chat.id)
         await message.answer(
             "Ок — вернулись в основное меню.",
             reply_markup=default_reply_markup(
-                message.chat.id, is_subscriber=is_sub
+                message.chat.id,
+                subscriber=(
+                    row if row is not None and row.is_active(clock()) else None
+                ),
             ),
         )
 

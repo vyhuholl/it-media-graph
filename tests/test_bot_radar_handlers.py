@@ -104,8 +104,8 @@ async def test_a_stranger_s_start_onboards_without_subscribing(
 
     assert outcome is not UNHANDLED
     assert len(session.sent) == 1
-    assert "10 запросов" in session.sent[0]
-    assert "Хочу ранний доступ" not in session.sent[0]
+    assert "10 поисковых запросов" in session.sent[0]
+    assert "Хочу подписку" not in session.sent[0]
     assert await subscribers(database_url) == []
 
 

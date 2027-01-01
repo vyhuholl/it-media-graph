@@ -398,7 +398,7 @@ While the run is on, a role run that must stop writers — a migration, a change
 
 ## Topic radar
 
-A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each active, started, non-expired subscriber in `bot_subscribers`, and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. Subscriptions are managed through `🛠️ Админка` in the bot admin's DM (`itgraph_bot_admin`).
+A long English video that alerts becomes a radar candidate; `yt radar` judges it against the Russian Telegram of the last days and queues a copy for each active, started, non-expired subscriber in `bot_subscribers` who has not turned the hot topics off (`🔥 Темы: вкл` in the bot; `hot_topics_off_at`), and the bot sends it to their private chat ([CLI docs](../src/itgraph/README.md#topic-radar)) — the video's summary quoted in Russian where one is stored beside it ([Summaries](#summaries)), and in English otherwise. Subscriptions are managed through `🛠️ Админка` in the bot admin's DM (`itgraph_bot_admin`).
 
 | Input | Purpose & default | Where |
 |---|---|---|
@@ -419,8 +419,8 @@ A long English video that alerts becomes a radar candidate; `yt radar` judges it
 **Rollout:**
 1. Set `itgraph_bot_admin` and `itgraph_bot_search_hash_key` in the test environment's vault, then in production's vault (its own key).
 2. Deploy (test → prod). On startup, `BOT_SUBSCRIBER_IDS` bootstraps any existing subscribers into `bot_subscribers` with unlimited terms (`expires_at = NULL`).
-3. Before promoting, set the bot's About and Description in BotFather by hand from `openspec/changes/archive/2026-12-21-add-bot-search-and-onboarding/proposal.md` (*Target Bot Copy*). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
-4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn radar alerts on).
+3. Before promoting, set the bot's texts in BotFather by hand: its Description from `openspec/changes/archive/2026-12-21-add-bot-search-and-onboarding/proposal.md` and its About from `openspec/changes/add-hot-topics-toggle-and-copy/proposal.md` (*Target Bot Copy* in each; the second path takes the change's archive prefix once it is archived). Do not set extra commands (the reply keyboard is persistent and `/start` restores it).
+4. Manage subscribers (list, add by `@username` or ID, adjust duration in days, remove) and reset non-subscribers' trial counts from `🛠️ Админка` in the admin's private chat, or tap `✅ Выдать доступ` directly under an early-access application (they still send `/start` to turn the hot-topic alerts on; a subscriber turns them off again with `🔥 Темы: вкл`, which the admin list reads as `темы выключены`).
 
 
 ## MCP server

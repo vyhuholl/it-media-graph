@@ -24,7 +24,11 @@ from itgraph.db.models import (
     YtVideoSummary,
 )
 from itgraph.db.session import Database
-from itgraph.db.yt_radar import start_subscriber
+from itgraph.db.yt_radar import (
+    start_subscriber,
+    turn_hot_topics_off,
+    turn_hot_topics_on,
+)
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 CHAT_A = 1_000_000_001
@@ -365,6 +369,54 @@ async def test_a_block_stops_the_subscriber_and_a_start_restarts(
     assert [row[1] for row in await copies(database)].count("closed") == 1
 
 
+async def test_turning_the_topics_off_closes_the_queued_copy(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "youtube_radar_quiet_from_hour", 0)
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 23)
+    alert = await seed_video(database)
+    await start(database, CHAT_A)
+    await copy(database, alert_id=alert, subscribers=[CHAT_A])
+    key = subscriber_key(CHAT_A)
+
+    # The copy waits for the quiet hours; they turn the topics off meanwhile.
+    async with database.session() as session:
+        assert await turn_hot_topics_off(session, subscriber=key, at=NOW) == 1
+    async with database.session() as session:
+        stopped = await session.scalar(
+            text("SELECT stopped_at FROM bot_subscribers")
+        )
+    assert stopped is None
+
+    # The quiet hours end. A pass on an older image has made one more copy
+    # for them meanwhile: nothing reaches them, and the first is closed.
+    monkeypatch.setattr(settings, "youtube_radar_quiet_to_hour", 0)
+    later = await seed_video(database, 102)
+    await copy(database, alert_id=later, subscribers=[CHAT_A])
+    sender = Recorder()
+    await deliver_radar(database, sender, BotStats(), now=NOW)
+    assert sender.messages == []
+    assert (await copies(database)) == [
+        (key, "closed", 0, None),
+        (key, None, 0, None),
+    ]
+
+    # Turned on again: the copy that slipped in is closed, not sent, and
+    # what passes from now on reaches them.
+    async with database.session() as session:
+        assert await turn_hot_topics_on(session, subscriber=key, at=NOW) == 1
+    newest = await seed_video(database, 103)
+    await copy(database, alert_id=newest, subscribers=[CHAT_A])
+    resumed = Recorder()
+    await deliver_radar(database, resumed, BotStats(), now=NOW)
+    assert len(resumed.messages) == 1
+    assert (await copies(database)) == [
+        (key, "closed", 0, None),
+        (key, "closed", 0, None),
+        (key, "direct", 0, "1"),
+    ]
+
+
 async def read_comments(database: Database, alert_id: int) -> None:
     """A stored reading with one thread, as the comments job leaves it."""
     async with database.session() as session:
@@ -475,8 +527,11 @@ async def test_nothing_stored_means_no_button(database: Database) -> None:
     assert sender.edits == []
 
 
+@pytest.mark.parametrize("topics_off", [False, True])
 async def test_lifecycle_closes_expired_copies_and_sends_notices_once(
-    database: Database, monkeypatch: pytest.MonkeyPatch
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    topics_off: bool,
 ) -> None:
     from itgraph.bot.copy import SUBSCRIPTION_EXPIRED, SUBSCRIPTION_LAST_DAY
     from itgraph.bot.radar import process_subscription_lifecycle
@@ -495,6 +550,9 @@ async def test_lifecycle_closes_expired_copies_and_sends_notices_once(
                 subscriber=subscriber_key(CHAT_A),
                 chat_id=CHAT_A,
                 started_at=granted_at,
+                # A subscriber who turned the topics off is told of their
+                # subscription's end as anyone else is.
+                hot_topics_off_at=granted_at if topics_off else None,
                 expires_at=expires_at,
             )
         )

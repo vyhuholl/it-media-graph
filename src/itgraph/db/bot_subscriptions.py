@@ -89,11 +89,18 @@ def active_filter(now: datetime) -> Any:
 
 
 def radar_eligible_filter(now: datetime) -> Any:
-    """SQL predicate for subscribers eligible to receive radar copies."""
+    """SQL predicate for subscribers eligible to receive radar copies.
+
+    An active subscriber who has started, whom Telegram has not said
+    blocked the bot, and who has not turned the hot topics off. The
+    notices of a subscription's last day and expiry do not read it: they
+    reach a subscriber who turned the alerts off as well.
+    """
     return and_(
         active_filter(now),
         BotSubscriber.started_at.is_not(None),
         BotSubscriber.stopped_at.is_(None),
+        BotSubscriber.hot_topics_off_at.is_(None),
     )
 
 
@@ -143,6 +150,7 @@ class SubscriberView:
     added_at: datetime
     started_at: datetime | None
     stopped_at: datetime | None
+    hot_topics_off_at: datetime | None
     expires_at: datetime | None
     revoked_at: datetime | None
     last_day_notified_at: datetime | None
@@ -172,6 +180,7 @@ def _to_view(row: BotSubscriber) -> SubscriberView:
         added_at=row.added_at,
         started_at=row.started_at,
         stopped_at=row.stopped_at,
+        hot_topics_off_at=row.hot_topics_off_at,
         expires_at=row.expires_at,
         revoked_at=row.revoked_at,
         last_day_notified_at=row.last_day_notified_at,
@@ -313,7 +322,7 @@ async def list_active_subscribers(
 async def radar_subscribers(
     session: AsyncSession, *, now: datetime
 ) -> list[SubscriberView]:
-    """Every active, started, unblocked subscriber eligible for radar DMs."""
+    """Every active, started, unblocked subscriber who takes radar DMs."""
     rows = await session.scalars(
         select(BotSubscriber).where(radar_eligible_filter(now))
     )

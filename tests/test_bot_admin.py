@@ -41,13 +41,17 @@ from itgraph.bot.copy import (
     ACCESS_BLOCKED,
     ACCESS_GRANTED_QUIET_HOURS,
     ACCESS_OPENED,
+    BTN_ABOUT,
     BTN_ADD_SUB,
     BTN_ADMIN,
     BTN_BACK,
     BTN_CANCEL,
     BTN_MANAGE_SUBS,
+    BTN_MCP,
     BTN_RESET_QUERIES,
     BTN_SEARCH,
+    BTN_TOPICS_OFF,
+    BTN_TOPICS_ON,
     RESET_MISMATCH,
     RESET_PHRASE,
     SUBSCRIBER_ADD_INVALID,
@@ -62,6 +66,7 @@ from itgraph.db.bot_subscriptions import (
     grant_subscription,
     is_active_subscriber,
     lookup_username,
+    revoke_subscription,
     subscriber_key,
     upsert_known_chat,
 )
@@ -83,6 +88,7 @@ from itgraph.db.models import (
     YtRawVideoStat,
 )
 from itgraph.db.session import Database
+from itgraph.db.yt_radar import start_subscriber
 
 MSK = ZoneInfo("Europe/Moscow")
 DAY = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)  # 13:00 MSK
@@ -513,6 +519,144 @@ async def test_add_edit_and_revoke_subscriber_flows(
         bot, _msg_update(14, chat_id=ADMIN, user_id=ADMIN, text=BTN_SEARCH)
     )
     assert "Напиши тему" in _sent(session)[-1].text
+
+
+def _rows(markup: ReplyKeyboardMarkup) -> list[list[str]]:
+    return [[btn.text for btn in row] for row in markup.keyboard]
+
+
+async def test_the_admin_reads_who_turned_the_topics_off_apart_from_a_block(
+    database: Database, admin_env: None
+) -> None:
+    turned_off, blocked, plain, awaiting = 700020, 700021, 700022, 700023
+    async with database.session() as db_sess:
+        db_sess.add_all(
+            [
+                BotSubscriber(
+                    subscriber=subscriber_key(turned_off),
+                    chat_id=turned_off,
+                    username="turnedoff",
+                    started_at=DAY,
+                    hot_topics_off_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(blocked),
+                    chat_id=blocked,
+                    username="blocked",
+                    started_at=DAY,
+                    stopped_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(plain),
+                    chat_id=plain,
+                    username="plain",
+                    started_at=DAY,
+                ),
+                BotSubscriber(
+                    subscriber=subscriber_key(awaiting),
+                    chat_id=awaiting,
+                    username="awaiting",
+                    started_at=None,
+                ),
+            ]
+        )
+
+    session = OfflineSession()
+    bot = bot_on(session)
+    dp = build_dispatcher(database, _dests(), admin_id=ADMIN, now=lambda: DAY)
+
+    # The list names each state, and a subscriber's own choice is not a block.
+    await dp.feed_update(
+        bot, _msg_update(1, chat_id=ADMIN, user_id=ADMIN, text=BTN_MANAGE_SUBS)
+    )
+    listed = _sent(session)[-1].text
+    for chat_id, username, label in (
+        (turned_off, "turnedoff", "темы выключены"),
+        (blocked, "blocked", "бот заблокирован"),
+        (plain, "plain", "радар включён"),
+        (awaiting, "awaiting", "ждёт /start"),
+    ):
+        assert (
+            f"<code>@{username} · ID {chat_id}</code> · {label} · бессрочно"
+            in listed
+        )
+
+    # So does the card.
+    await dp.feed_update(
+        bot,
+        _cb_update(
+            2, chat_id=ADMIN, user_id=ADMIN, data=f"adm:sub:{turned_off}"
+        ),
+    )
+    card = _edits(session)[-1].text
+    assert "темы выключены" in card
+    assert "бот заблокирован" not in card
+
+    # Revoked, then granted again by numeric ID: the choice survives the grant,
+    # and the line the admin reads says so.
+    async with database.session() as db_sess:
+        await revoke_subscription(db_sess, chat_id=turned_off, at=DAY)
+    await dp.feed_update(
+        bot, _cb_update(3, chat_id=ADMIN, user_id=ADMIN, data="adm:add")
+    )
+    await dp.feed_update(
+        bot, _msg_update(4, chat_id=ADMIN, user_id=ADMIN, text=str(turned_off))
+    )
+    assert (
+        f"Подписка выдана: <code>@turnedoff · ID {turned_off}</code> · бессрочно · темы выключены."
+        in _sent(session)[-1].text
+    )
+    async with database.session() as db_sess:
+        view = await get_subscriber(db_sess, turned_off)
+    assert view is not None and view.revoked_at is None
+    assert view.hot_topics_off_at == DAY
+
+
+async def test_an_admin_who_subscribes_returns_to_their_own_keyboard(
+    database: Database, admin_env: None
+) -> None:
+    async with database.session() as db_sess:
+        await grant_subscription(db_sess, chat_id=ADMIN, at=DAY)
+        await start_subscriber(
+            db_sess, subscriber=subscriber_key(ADMIN), at=DAY
+        )
+
+    session = OfflineSession()
+    bot = bot_on(session)
+    dp = build_dispatcher(database, _dests(), admin_id=ADMIN, now=lambda: DAY)
+    search_row = [BTN_SEARCH, BTN_MCP]
+
+    async def leave_menu(update_id: int) -> None:
+        await dp.feed_update(
+            bot,
+            _msg_update(
+                update_id, chat_id=ADMIN, user_id=ADMIN, text=BTN_ADMIN
+            ),
+        )
+        await dp.feed_update(
+            bot,
+            _msg_update(
+                update_id + 1, chat_id=ADMIN, user_id=ADMIN, text=BTN_BACK
+            ),
+        )
+
+    await leave_menu(1)
+    assert _rows(_sent(session)[-1].reply_markup) == [
+        search_row,
+        [BTN_TOPICS_ON, BTN_ABOUT],
+        [BTN_ADMIN],
+    ]
+
+    # They turn the topics off in between: the keyboard they return to says so.
+    await dp.feed_update(
+        bot, _msg_update(3, chat_id=ADMIN, user_id=ADMIN, text=BTN_TOPICS_ON)
+    )
+    await leave_menu(4)
+    assert _rows(_sent(session)[-1].reply_markup) == [
+        search_row,
+        [BTN_TOPICS_OFF, BTN_ABOUT],
+        [BTN_ADMIN],
+    ]
 
 
 async def test_reset_queries_requires_exact_phrase_and_preserves_markers(

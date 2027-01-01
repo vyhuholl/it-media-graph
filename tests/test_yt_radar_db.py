@@ -719,7 +719,7 @@ async def test_a_verdict_is_recorded_once(database: Database) -> None:
     assert row[4] == NOW
 
 
-async def test_copies_go_to_started_subscribers_alone(
+async def test_copies_go_to_started_subscribers_who_take_them(
     database: Database,
 ) -> None:
     await one_yt_channel(database)
@@ -750,6 +750,12 @@ async def test_copies_go_to_started_subscribers_alone(
                     chat_id=700005,
                     started_at=NOW,
                     expires_at=NOW,
+                ),
+                BotSubscriber(
+                    subscriber="topics off",
+                    chat_id=700006,
+                    started_at=NOW,
+                    hot_topics_off_at=NOW,
                 ),
             ]
         )

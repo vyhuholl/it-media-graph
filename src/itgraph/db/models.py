@@ -4451,9 +4451,12 @@ class BotSubscriber(Base):
     backfills legacy hash-only rows. ``username`` is lowercased without a
     leading ``@`` and refreshed from private-chat updates. ``started_at``
     is null until the chat sends ``/start``; ``stopped_at`` records that
-    Telegram said the user blocked the bot. ``expires_at`` is null for an
-    unlimited subscription or the UTC instant of ``00:00 Europe/Moscow``
-    after its last active day; ``revoked_at`` records manual removal.
+    Telegram said the user blocked the bot; ``hot_topics_off_at`` records
+    that the subscriber turned the hot-topic alerts off from the keyboard,
+    a choice of their own that ``/start`` and a renewed subscription keep.
+    ``expires_at`` is null for an unlimited subscription or the UTC instant
+    of ``00:00 Europe/Moscow`` after its last active day; ``revoked_at``
+    records manual removal.
     """
 
     __tablename__ = "bot_subscribers"
@@ -4468,6 +4471,9 @@ class BotSubscriber(Base):
         DateTime(timezone=True)
     )
     stopped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    hot_topics_off_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
     expires_at: Mapped[datetime | None] = mapped_column(

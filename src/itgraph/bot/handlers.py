@@ -17,7 +17,8 @@ because this is where an outsider can first be seen:
   ``public``, is filtered to private chats (groups — the alert chat
   included — never enter it) and answers only ``/start``, ``🔍 Поиск``,
   ``↩️ Отмена``, ``ℹ️ О боте``, search queries and their filter/page
-  callbacks, and ``🙋 Хочу ранний доступ``. Unknown slash commands fall
+  callbacks, ``🙋 Хочу подписку`` and, for an active subscriber alone, the
+  hot-topics toggle. Unknown slash commands fall
   through unanswered, and a stranger's press on any operator, review,
   radar, or access-approval button never leaves ``configured``.
 * **A chat the bot cannot reach stops it at start,** not at the first
@@ -97,7 +98,7 @@ from itgraph.bot.destinations import (
     subscriber_destination,
 )
 from itgraph.bot.mcp import build_mcp_router
-from itgraph.bot.public import build_public_router, reply_default
+from itgraph.bot.public import build_public_router, subscriber_keyboard
 from itgraph.bot.queues import Queue, TelegramQueue, YoutubeQueue
 from itgraph.bot.search_render import render_similar_page
 from itgraph.bot.searching import Busy
@@ -938,11 +939,9 @@ def build_dispatcher(
             database,
             admin_id=effective_admin,
             state=admin_state,
-            default_reply_markup=lambda cid, is_subscriber=False: (
-                reply_default(
-                    cid,
-                    admin_id=effective_admin,
-                    is_subscriber=is_subscriber,
+            default_reply_markup=lambda cid, subscriber=None: (
+                subscriber_keyboard(
+                    cid, admin_id=effective_admin, subscriber=subscriber
                 )
             ),
             clear_search=search_mode.discard,

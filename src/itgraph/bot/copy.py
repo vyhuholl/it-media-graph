@@ -47,6 +47,8 @@ __all__ = [
     "BTN_SIMILAR",
     "BTN_TERM",
     "BTN_TERMS",
+    "BTN_TOPICS_OFF",
+    "BTN_TOPICS_ON",
     "BTN_UNLIMITED",
     "BTN_YES",
     "DESCRIPTION_PROFILE",
@@ -65,8 +67,10 @@ __all__ = [
     "SIMILAR_EMPTY",
     "SIMILAR_HEADING",
     "START_SUBSCRIBER",
+    "START_SUBSCRIBER_TOPICS_OFF",
     "STATUS_LISTED_UNSTARTED",
     "STATUS_SUBSCRIBER",
+    "STATUS_SUBSCRIBER_TOPICS_OFF",
     "SUBSCRIBER_ADD_INVALID",
     "SUBSCRIBER_ADD_PROMPT",
     "SUBSCRIBER_LIST_EMPTY",
@@ -74,6 +78,8 @@ __all__ = [
     "SUBSCRIPTION_LAST_DAY",
     "SUBSCRIPTION_REVOKED",
     "TERMS_URL",
+    "TOPICS_TURNED_OFF",
+    "TOPICS_TURNED_ON",
     "about_text",
     "all_admin_prose",
     "all_buttons",
@@ -100,8 +106,8 @@ PRIVACY_URL = "https://vyhuholl.github.io/it-media-graph/privacy.html?lang=ru"
 
 # BotFather profile texts (set by hand; kept here for testing and review).
 ABOUT_PROFILE = (
-    "Радар тем для IT-блогеров: хиты YouTube, которые ещё не освещали в "
-    "Telegram и поиск по постам и видео."
+    "Бот-обозреватель IT-блогосферы: хиты YouTube, поиск по постам и видео — "
+    "здесь и в твоём AI-агенте."
 )
 DESCRIPTION_PROFILE = (
     "Темы и фактура из Telegram и YouTube (RU и EN) для IT-блогеров.\n\n"
@@ -119,6 +125,10 @@ DESCRIPTION_PROFILE = (
 # Reply keyboard labels.
 BTN_SEARCH = "🔍 Поиск"
 BTN_MCP = "🤖 MCP"
+# The hot-topics toggle. Each label names the state the subscriber is in, and
+# pressing it changes that state.
+BTN_TOPICS_ON = "🔥 Темы: вкл"
+BTN_TOPICS_OFF = "🔕 Темы: выкл"
 BTN_ABOUT = "ℹ️ О боте"
 BTN_CANCEL = "↩️ Отмена"
 BTN_ADMIN = "🛠️ Админка"
@@ -130,7 +140,7 @@ BTN_BACK = "↩️ Назад"
 BTN_NEW_SEARCH = "🔍 Новый поиск"
 BTN_MCP_ISSUE = "🔑 Выдать токен"
 BTN_MCP_ROTATE = "🔄 Сменить токен"
-BTN_REQUEST_ACCESS = "🙋 Хочу ранний доступ"
+BTN_REQUEST_ACCESS = "🙋 Хочу подписку"
 BTN_GRANT_ACCESS = "✅ Выдать доступ"
 BTN_SIMILAR = "🔎 Похожее"
 BTN_TERMS = "📄 Условия"
@@ -150,17 +160,40 @@ SEARCH_PLACEHOLDER = "Тема или вопрос"
 RESET_PHRASE = "Сбросить поисковые запросы"
 
 START_SUBSCRIBER = (
-    "Готово. Сюда будут приходить свежие горячие темы с EN YouTube, "
-    "о которых ещё молчит RU IT-Telegram <i>(ночью уведомлений нет)</i>.\n\n"
-    "Чтобы собрать контекст по своей теме или углубиться в алерт, нажми "
-    "<code>🔍 Поиск</code> внизу — или <code>🔎 Похожее</code> прямо под "
-    "алертом. Поиск для тебя без лимита: ищет по смыслу по постам и видео "
-    "(RU и EN), со ссылками на нужный момент в субтитрах."
+    "Готово. Бот будет присылать горячие темы с англоязычного IT-YouTube, "
+    "о которых ещё молчит русский IT-Telegram. Если они тебе не нужны — "
+    "отключить можно кнопкой внизу.\n\n"
+    "Безлимитный <code>🔍 Поиск</code> и <code>🤖 MCP</code> уже работают — "
+    "кнопки внизу."
+)
+# The same start, to a subscriber who turned the hot topics off: it does not
+# say they will come.
+START_SUBSCRIBER_TOPICS_OFF = (
+    "Готово. По кнопкам внизу доступны безлимитный <code>🔍 Поиск</code> и "
+    "<code>🤖 MCP</code>.\n\n"
+    "Также бот может присылать горячие темы с англоязычного IT-YouTube, "
+    "о которых ещё молчит русский IT-Telegram. Включить их можно кнопкой внизу."
 )
 
-STATUS_SUBSCRIBER = "Статус: подписка активна · поиск без лимита"
+# What the toggle answers, by the state it left the subscriber in.
+TOPICS_TURNED_OFF = (
+    "Сообщения о горячих темах выключены. Поиск и MCP работают как раньше — "
+    "вернуть уведомления можно в любой момент."
+)
+TOPICS_TURNED_ON = (
+    "Готово. Теперь бот будет сообщать о горячих темах на Западе, которые "
+    "ещё не освещали в русском IT-Telegram."
+)
+
+STATUS_SUBSCRIBER = (
+    "<b>Статус:</b> ✅ подписка активна · поиск без лимита · горячие темы вкл"
+)
+STATUS_SUBSCRIBER_TOPICS_OFF = (
+    "<b>Статус:</b> ✅ подписка активна · поиск без лимита · горячие темы выкл"
+)
 STATUS_LISTED_UNSTARTED = (
-    "Статус: поиск без лимита · радар начнётся после /start"
+    "<b>Статус:</b> ✅ подписка активна · поиск без лимита · сообщения о "
+    "горячих темах начнутся после /start"
 )
 
 PLAIN_TEXT_OUTSIDE_MODE = (
@@ -176,7 +209,7 @@ SEARCH_BUSY = (
 )
 APPLICATIONS_FULL = (
     "Заявок слишком много прямо сейчас — нажми "
-    "<code>🙋 Хочу ранний доступ</code> позже."
+    f"<code>{BTN_REQUEST_ACCESS}</code> позже."
 )
 SEARCH_EMPTY = (
     "За выбранный период по этому запросу ничего не нашлось. Попробуй "
@@ -192,23 +225,26 @@ APPLICATION_SENT = "Заявка отправлена! Когда открою �
 APPLICATION_ALREADY_SENT = (
     "Твоя заявка уже отправлена — повторно слать не нужно."
 )
-ACCESS_OPENED = "Доступ открыт: поиск уже без лимита. Отправь /start, чтобы получать и радар."
+ACCESS_OPENED = (
+    "Доступ открыт: поиск уже без лимита. Отправь /start, чтобы получать и "
+    "сообщения о горячих темах."
+)
 
 # External-user subscription lifecycle notices (informal `ты`, gender-neutral).
 SUBSCRIPTION_LAST_DAY = (
-    "❗️ Сегодня последний день твоей подписки на ITGraph. "
-    "С завтрашнего дня радар остановится, а поиск вернётся к бесплатному "
+    "❗️ Сегодня последний день твоей подписки на ITGraph. С завтрашнего дня "
+    "сообщения о горячих темах остановятся, а поиск вернётся к бесплатному "
     "остатку запросов."
 )
 SUBSCRIPTION_EXPIRED = (
-    "Подписка закончилась. 🙁 Спасибо, что с ITGraph! "
-    "Радар остановился, а поиск вернулся к остатку пробных запросов — "
+    "Подписка закончилась. 🙁 Спасибо, что с ITGraph! Сообщения о горячих "
+    "темах остановились, а поиск вернулся к остатку пробных запросов — "
     "проверить его можно в <code>ℹ️ О боте</code>."
 )
 SUBSCRIPTION_REVOKED = (
-    "Твоя подписка на ITGraph отключена. 🙁 "
-    "Радар остановился, а поиск вернулся к остатку пробных запросов — "
-    "проверить его можно в <code>ℹ️ О боте</code>."
+    "Твоя подписка на ITGraph отключена. 🙁 Сообщения о горячих темах "
+    "остановились, а поиск вернулся к остатку пробных запросов — проверить "
+    "его можно в <code>ℹ️ О боте</code>."
 )
 
 RESULTS_STALE = "Эти результаты устарели. Нажми <code>🔍 Поиск</code>, чтобы найти их заново."
@@ -249,21 +285,23 @@ ACCESS_BLOCKED = (
 
 def start_non_subscriber(limit: int) -> str:
     return (
-        "Привет! Это ITGraph — радар тем и поиск фактуры для IT-блогеров.\n\n"
-        "Нажми <code>🔍 Поиск</code> внизу и опиши тему своими словами — на "
-        "русском или английском. Бот поищет по смыслу среди постов IT Telegram "
-        "и видео YouTube, а если совпадение внутри ролика, даст ссылку прямо "
-        "на нужный момент.\n\n"
-        f"Без подписки доступно <b>{limit} запросов</b> на аккаунт. Фильтры, "
-        "листание страниц, пустые результаты и запросы короче двух слов их не "
-        "тратят.\n\n"
-        "По подписке радар отдельно присылает свежие взлетевшие видео с EN "
-        "YouTube, о которых ещё молчит RU IT-Telegram, и снимает лимит на поиск."
+        "Привет! Это ITGraph — бот-обозреватель IT-блогосферы.\n\n"
+        "В базе бота есть 1500+ IT-каналов в Telegram и YouTube. По их постам "
+        "и видео можно искать кнопкой <code>🔍 Поиск</code>. Если нашлось "
+        "совпадение внутри ролика, бот даст ссылку прямо на нужный момент.\n\n"
+        f"Без подписки доступно <b>{limit} поисковых запросов</b>, с подпиской "
+        "поисковые запросы безлимитные. Также по подписке бот может сообщать "
+        "о горячих темах англоязычного IT-YouTube, которые ещё не освещали в "
+        "русском IT-Telegram.\n\n"
+        "Но главное: по подписке доступен <b>ITGraph MCP</b>. Через MCP можно "
+        "встроить <i>всю</i> базу IT-каналов в свой любимый ИИ-инструмент — не "
+        "только тексты, но и метрики постов и видео, информацию о каналах и их "
+        "семьях."
     )
 
 
 def status_non_subscriber(left: int, limit: int) -> str:
-    return f"Статус: осталось {left} из {limit} запросов"
+    return f"<b>Статус:</b> ⏳ осталось <b>{left} из {limit}</b> запросов"
 
 
 def remaining_counter(left: int, limit: int) -> str:
@@ -271,31 +309,28 @@ def remaining_counter(left: int, limit: int) -> str:
 
 
 def about_text(*, status_line: str, is_subscriber: bool) -> str:
-    radar_note = (
-        "• Радар — свежие хиты EN YouTube, о которых ещё молчит RU IT-Telegram."
+    topics_note = (
+        "• 🔥 <b>Горячие темы</b> — свежие хиты англоязычного IT-YouTube, "
+        "о которых ещё молчит русский IT-Telegram."
         if is_subscriber
-        else "• Радар — свежие хиты EN YouTube, о которых ещё молчит "
-        "RU IT-Telegram (по подписке)."
+        else "• 🔥 <b>Горячие темы</b> — свежие хиты англоязычного IT-YouTube, "
+        "о которых ещё молчит русский IT-Telegram (по подписке)."
     )
     mcp_note = (
-        "• <code>🤖 MCP</code> — та же база прямо в редакторе кода или агенте "
-        "(Cursor, Claude Code, Kilo Code): нажми кнопку внизу, бот выдаст "
-        "личный токен и инструкцию."
+        "• 🤖 <b>MCP</b> — та же база прямо в редакторе кода или агенте: "
+        "нажми кнопку внизу, бот выдаст личный токен и инструкцию."
         if is_subscriber
-        else "• <code>🤖 MCP</code> — та же база прямо в редакторе кода или "
-        "агенте (Cursor, Claude Code, Kilo Code), по личному токену "
+        else "• 🤖 <b>MCP</b> — та же база прямо в редакторе кода или агенте "
         "(по подписке)."
     )
     return (
         "ITGraph помогает IT-блогерам находить темы и быстро собирать "
         "фактуру.\n\n"
-        "• <code>🔍 Поиск</code> — поиск по смыслу по постам IT Telegram и "
-        "видео YouTube (RU и EN), вплоть до момента в субтитрах.\n"
-        f"{radar_note}\n"
+        "• 🔍 <b>Поиск</b> по постам и видео из базы IT-каналов в Telegram и "
+        "YouTube (1500+ каналов, регулярно пополняется).\n"
+        f"{topics_note}\n"
         f"{mcp_note}\n\n"
         f"{status_line}\n\n"
-        "Сам токен в базе не хранится — только его хэш; о запросах остаются "
-        "только счётчики за день, без текстов запросов.\n\n"
         f'<a href="{TERMS_URL}">Условия использования</a> · '
         f'<a href="{PRIVACY_URL}">Политика конфиденциальности</a>'
     )
@@ -327,10 +362,10 @@ def query_too_short(*, is_subscriber: bool) -> str:
 
 def quota_exhausted(limit: int) -> str:
     return (
-        f"Бесплатные {limit} запросов закончились. Безлимитный поиск идёт "
-        "вместе с подпиской на радар EN YouTube. Если хочешь попробовать "
-        "дальше, нажми <code>🙋 Хочу ранний доступ</code> — передам твой "
-        "@username, чтобы открыть доступ вручную."
+        f"Бесплатные {limit} запросов закончились. Безлимитный поиск доступен "
+        "по подписке. Если хочешь попробовать дальше, нажми "
+        f"<code>{BTN_REQUEST_ACCESS}</code> — передам твой @username, чтобы "
+        "выдать подписку вручную — пока бот в раннем доступе."
     )
 
 
@@ -498,6 +533,8 @@ def all_buttons() -> tuple[str, ...]:
     return (
         BTN_SEARCH,
         BTN_MCP,
+        BTN_TOPICS_ON,
+        BTN_TOPICS_OFF,
         BTN_ABOUT,
         BTN_CANCEL,
         BTN_ADMIN,
@@ -532,11 +569,17 @@ def all_prose(limit: int = 10) -> tuple[str, ...]:
         DESCRIPTION_PROFILE,
         start_non_subscriber(limit),
         START_SUBSCRIBER,
+        START_SUBSCRIBER_TOPICS_OFF,
         about_text(
             status_line=status_non_subscriber(6, limit), is_subscriber=False
         ),
         about_text(status_line=STATUS_SUBSCRIBER, is_subscriber=True),
+        about_text(
+            status_line=STATUS_SUBSCRIBER_TOPICS_OFF, is_subscriber=True
+        ),
         about_text(status_line=STATUS_LISTED_UNSTARTED, is_subscriber=True),
+        TOPICS_TURNED_OFF,
+        TOPICS_TURNED_ON,
         search_prompt(6, limit),
         search_prompt(None, limit),
         PLAIN_TEXT_OUTSIDE_MODE,

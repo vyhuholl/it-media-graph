@@ -1,4 +1,4 @@
-"""The launch copy says what MCP access is and keeps (`bot-subscriptions`: Launch Copy And Legal
+"""The launch copy says what MCP access is (`bot-subscriptions`: Launch Copy And Legal
 Updates). The About screen tells a subscriber the access is theirs and how to start, and a stranger
 that it comes with the subscription. The Terms and the Privacy Policy, in each of their two languages,
 say that the access is a subscriber's, that the database holds a hash of the token and never the token,
@@ -69,7 +69,7 @@ def said(text: str) -> str:
 
 def mcp_bullet(text: str) -> str:
     """The About screen's line about MCP."""
-    return text.split("• <code>🤖 MCP</code>")[1].split("\n")[0]
+    return text.split("• 🤖 <b>MCP</b>")[1].split("\n")[0]
 
 
 def test_about_tells_a_subscriber_the_access_is_theirs_and_how_to_start() -> (
@@ -93,19 +93,6 @@ def test_about_tells_a_stranger_the_access_comes_with_the_subscription() -> (
     )
     assert "по подписке)" in bullet
     assert "нажми" not in bullet
-
-
-@pytest.mark.parametrize(
-    "is_subscriber", [True, False], ids=["subscriber", "stranger"]
-)
-def test_about_says_what_is_kept_of_the_token_and_the_requests(
-    is_subscriber: bool,
-) -> None:
-    text = about_text(
-        status_line=STATUS_SUBSCRIBER, is_subscriber=is_subscriber
-    )
-    assert "только его хэш" in text
-    assert "счётчики за день, без текстов запросов" in text
 
 
 @pytest.mark.parametrize("name", PAGES)

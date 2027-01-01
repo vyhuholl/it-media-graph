@@ -2125,7 +2125,7 @@ kubectl -n "$namespace" rollout status deployment/itgraph-bot --timeout=180s >/d
 
 # --- the topic radar ----------------------------------------------------------------
 
-say 'a listed subscriber starts, the radar passes one video and covers its twin, and one message reaches the subscriber with its button'
+say 'a listed subscriber starts, the radar passes one video and covers its twin, one message reaches the subscriber with its button, and once they turn the topics off the next passed video makes no copy'
 # The subscriber list lives in the bot's Secret alone; the database keeps a hash.
 # The role is run again with it, as a deploy would, and the bot restarts holding it.
 # The radar's quiet hours are taken off for this block, as the topics' were above,
@@ -2256,6 +2256,48 @@ until_true 120 'the top-comments button was not put under the radar message' but
 	fail 'the copy whose message got the button is not marked'
 ok "one direct message reaches the subscriber, opening with the heading, quoting the summary in Russian and with no thread, the covered twin reaches nobody, and both buttons go under it once its reading is stored"
 
+# The subscriber turns the topics off from the keyboard: answered once, with
+# the button flipped on the keyboard sent, and the choice on its own column
+# alone. A third video passed afterwards then makes no copy for them — read
+# by the radar pass under the bot's grant, as the Job reads it.
+telegram_control reset
+telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message_id: 10, date: $at,
+	chat: {id: 100000001, type: "private", first_name: "fake"},
+	from: {id: 100000001, is_bot: false, first_name: "fake"},
+	text: "🔥 Темы: вкл"}}')"
+topics_off() {
+	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001"
+		and (.fields.text | startswith("Сообщения о горячих темах выключены"))
+		and ((.fields.reply_markup | fromjson | .keyboard[1][0].text) == "🔕 Темы: выкл"))] | length == 1' >/dev/null
+}
+until_true 60 'turning the topics off was not answered with the flipped keyboard' topics_off
+[ "$(read_rows 'SELECT count(*) FROM bot_subscribers WHERE hot_topics_off_at IS NOT NULL AND stopped_at IS NULL')" = 1 ] ||
+	fail 'turning the topics off wrote other than its own column'
+psql_in "$namespace" "
+	INSERT INTO yt_raw_videos (video_id, payload, fetched_at, discovered_at, discovered_via)
+	VALUES ('e2eRadarP02', jsonb_build_object('snippet', jsonb_build_object('channelId', 'UCfakeSeedRadar000000000',
+	         'title', 'Baking baguettes in a wood-fired oven', 'description', '',
+	         'publishedAt', to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')),
+	         'contentDetails', jsonb_build_object('duration', 'PT12M30S')), now(), now(), 'count');
+	INSERT INTO yt_raw_video_stats (video_id, observed_at, views)
+	VALUES ('e2eRadarP02', date_trunc('second', now() - interval '2 hours'), 1000);
+	INSERT INTO yt_alerts (kind, video_id, scored_at, band, value, raised_at)
+	SELECT 'views_spike', video_id, observed_at, 1, 5.0, observed_at
+	FROM yt_raw_video_stats WHERE video_id = 'e2eRadarP02';
+	INSERT INTO yt_radar_candidates (video_id, alert_id)
+	SELECT 'e2eRadarP02', min(id) FROM yt_alerts WHERE video_id = 'e2eRadarP02'" >/dev/null
+probe "$namespace" e2e-radar '{"itgraph/database": "true"}' \
+	'["itgraph", "yt", "radar"]' '{"activeDeadlineSeconds": 300}' \
+	'{"envFrom": [{"configMapRef": {"name": "itgraph-config"}}, {"secretRef": {"name": "itgraph-database"}}]}' ||
+	fail 'the second radar pass failed'
+[ "$(read_rows "SELECT verdict::text FROM yt_radar_candidates WHERE video_id = 'e2eRadarP02'")" = passed ] ||
+	fail 'the video passed after the opt-out did not pass'
+[ "$(read_rows 'SELECT count(*) FROM yt_radar_deliveries')" = 1 ] ||
+	fail 'a copy was made for a subscriber who turned the topics off'
+[ "$(telegram_calls | jq -s '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000001")] | length')" = 1 ] ||
+	fail 'the subscriber was sent more than the answer to the toggle'
+ok "the subscriber turns the topics off from the keyboard and is answered with the flipped button, and a video passed afterwards makes no copy for them"
+
 # --- public bot search, onboarding, early access, and similar search ----------------
 
 say 'an unlisted chat onboards, searches in Russian with the query translated by the model and in English with the real model, switches a filter, asks for early access, subscriber gets similar items, and operator opens access'
@@ -2302,7 +2344,7 @@ telegram_control enqueue "$(jq -n --argjson at "$(date +%s)" '{message: {message
 	text: "/start", entities: [{type: "bot_command", offset: 0, length: 6}]}}')"
 unlisted_started() {
 	telegram_calls | jq -s -e '[.[] | select(.method == "sendMessage" and .fields.chat_id == "100000002"
-		and (.fields.text | contains("10 запросов")))] | length == 1' >/dev/null
+		and (.fields.text | contains("10 поисковых запросов")))] | length == 1' >/dev/null
 }
 until_true 90 'the unlisted chat was not onboarded' unlisted_started
 

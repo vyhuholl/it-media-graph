@@ -13,6 +13,8 @@ from itgraph.bot.copy import (
     BTN_MCP_ISSUE,
     BTN_MCP_ROTATE,
     BTN_SEARCH,
+    BTN_TOPICS_OFF,
+    BTN_TOPICS_ON,
 )
 from itgraph.bot.mcp import (
     MCP_ISSUE_DATA,
@@ -93,27 +95,35 @@ def _button_labels(markup: Any) -> list[str]:
     return [btn.text for row in markup.inline_keyboard for btn in row]
 
 
-def test_reply_default_shows_mcp_button_only_for_active_subscribers() -> None:
-    sub_kb = reply_default(SUB_CHAT, admin_id=None, is_subscriber=True)
-    assert [b.text for b in sub_kb.keyboard[0]] == [
-        BTN_SEARCH,
-        BTN_MCP,
-        BTN_ABOUT,
+def _rows(markup: Any) -> list[list[str]]:
+    return [[btn.text for btn in row] for row in markup.keyboard]
+
+
+def test_reply_default_shows_mcp_and_the_toggle_for_active_subscribers() -> (
+    None
+):
+    search_row = [BTN_SEARCH, BTN_MCP]
+    assert _rows(
+        reply_default(SUB_CHAT, admin_id=None, is_subscriber=True)
+    ) == [
+        search_row,
+        [BTN_TOPICS_ON, BTN_ABOUT],
     ]
+    # The toggle names the state the subscriber is in, and the admin's row
+    # comes last.
     admin_sub_kb = reply_default(
-        SUB_CHAT, admin_id=SUB_CHAT, is_subscriber=True
+        SUB_CHAT, admin_id=SUB_CHAT, is_subscriber=True, topics_off=True
     )
-    assert [b.text for b in admin_sub_kb.keyboard[0]] == [
-        BTN_SEARCH,
-        BTN_MCP,
-        BTN_ABOUT,
+    assert _rows(admin_sub_kb) == [
+        search_row,
+        [BTN_TOPICS_OFF, BTN_ABOUT],
+        [BTN_ADMIN],
     ]
-    assert [b.text for b in admin_sub_kb.keyboard[1]] == [BTN_ADMIN]
 
     stranger_kb = reply_default(
         STRANGER_CHAT, admin_id=None, is_subscriber=False
     )
-    assert [b.text for b in stranger_kb.keyboard[0]] == [BTN_SEARCH, BTN_ABOUT]
+    assert _rows(stranger_kb) == [[BTN_SEARCH, BTN_ABOUT]]
 
 
 async def test_mcp_menu_issue_hide_rotate_and_stranger_rejection(

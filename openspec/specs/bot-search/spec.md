@@ -8,7 +8,7 @@ Search for the readers of the Telegram bot: how a query is asked for in a privat
 
 ### Requirement: Search Entry Uses Reply Keyboard And Explicit Mode
 
-Private chats SHALL show a persistent reply keyboard with `🔍 Поиск` and `ℹ️ О боте` (plus `🤖 MCP` right after `🔍 Поиск` for active subscribers, and `🛠️ Админка` for `BOT_ADMIN_ID`). `🔍 Поиск` enters single-shot search mode (swapping to `↩️ Отмена`), showing cross-lingual examples and remaining trial count for non-subscribers. `↩️ Отмена` exits without spending a query. Plain text outside search mode MUST NOT search or spend a query; the bot SHALL prompt `🔍 Поиск`.
+Default reply keyboards SHALL show `🔍 Поиск` and `ℹ️ О боте` for non-subscribers, and for active subscribers two rows: `🔍 Поиск` and `🤖 MCP`, then the hot-topics toggle and `ℹ️ О боте`; `BOT_ADMIN_ID` adds `🛠️ Админка` on the next row. `🔍 Поиск` enters single-shot search mode (`↩️ Отмена`) with examples and remaining trial count for non-subscribers. `↩️ Отмена` exits without spending a query. Plain text outside search mode MUST NOT search or spend a query and prompts `🔍 Поиск`.
 
 #### Scenario: User presses search button
 
@@ -20,19 +20,19 @@ Private chats SHALL show a persistent reply keyboard with `🔍 Поиск` and 
 
 - **GIVEN** an active, non-expired subscriber (started or unstarted) in a private chat
 - **WHEN** the default reply keyboard is shown
-- **THEN** it shows `🔍 Поиск`, `🤖 MCP`, and `ℹ️ О боте` (plus `🛠️ Админка` if the user is also `BOT_ADMIN_ID`)
+- **THEN** row 1 shows `🔍 Поиск` and `🤖 MCP`, row 2 shows `🔥 Темы: вкл` (or `🔕 Темы: выкл` when opted out) and `ℹ️ О боте`, and row 3 shows `🛠️ Админка` if the user is also `BOT_ADMIN_ID`
 
 #### Scenario: Non-subscriber does not see MCP button
 
 - **GIVEN** a private chat without an active subscription (including a revoked or expired subscriber)
 - **WHEN** the default reply keyboard is shown
-- **THEN** it shows `🔍 Поиск` and `ℹ️ О боте` without `🤖 MCP`
+- **THEN** it shows `🔍 Поиск` and `ℹ️ О боте` without `🤖 MCP` or the hot-topics toggle
 
 #### Scenario: User cancels search
 
 - **GIVEN** a private chat waiting for a search query
 - **WHEN** the user presses `↩️ Отмена`
-- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored (including `🤖 MCP` for active subscribers and `🛠️ Админка` for `BOT_ADMIN_ID`)
+- **THEN** search mode ends, no query is spent, and the default reply keyboard is restored (including `🤖 MCP` and the subscriber's current hot-topics toggle for active subscribers, and `🛠️ Админка` for `BOT_ADMIN_ID`)
 
 #### Scenario: Non-subscriber sends greeting outside search mode
 
@@ -220,7 +220,7 @@ A Telegram post whose text, trimmed, is under 10 characters SHALL not be a resul
 
 ### Requirement: Non-Subscribers Get Ten Lifetime Queries, Subscribers Are Unlimited
 
-A non-subscriber SHALL get 10 trial queries unless reset via `bot-admin`; an active subscriber in `bot_subscribers` SHALL be unlimited, started or not, with no counter. Only a new query of 2+ words with at least one hit spends 1 query; edits, 0 hits, errors, and too-short queries spend nothing. At 0/10, search shows `🙋 Хочу ранний доступ`.
+A non-subscriber SHALL get 10 trial queries unless reset via `bot-admin`; an active subscriber in `bot_subscribers` SHALL be unlimited, started or not, with no counter. Only a new query of 2+ words with at least one hit spends 1 query; edits, 0 hits, errors, and too-short queries spend nothing. At 0/10, search shows `🙋 Хочу подписку`.
 
 #### Scenario: Non-subscriber runs a query with matches
 
@@ -250,7 +250,7 @@ A non-subscriber SHALL get 10 trial queries unless reset via `bot-admin`; an act
 
 - **GIVEN** a non-subscriber with 0 queries remaining
 - **WHEN** they press `🔍 Поиск` (or `🔍 Новый поиск`)
-- **THEN** no search runs and the bot states that the 10 free queries have ended, explains that unlimited search comes with the radar subscription, and shows the inline button `🙋 Хочу ранний доступ`
+- **THEN** no search runs and the bot states that the 10 free queries have ended, explains that unlimited search is available by subscription (while in early access granted manually), and shows the inline button `🙋 Хочу подписку`
 
 #### Scenario: Listed subscriber sees no quota
 
@@ -301,11 +301,11 @@ Pressing `🔎 Похожее` under a radar alert SHALL rank the corpus against
 
 ### Requirement: External-Facing Bot Copy Follows Style Rules
 
-All external-facing bot copy (About, Description, `/start`, `ℹ️ О боте`, prompts, results, empty/error/limit, and early-access replies) SHALL follow `AGENTS.md` `### Bot texts` — Russian, informal `ты`, no internal jargon or promo fluff, clear next step on limits/errors, buttons 1–3 words with leading emoji and no trailing punctuation. Target texts live in `proposal.md` (`Target Bot Copy`).
+All external-facing bot copy (About, Description, `/start`, `ℹ️ О боте`, toggle replies, prompts, results, empty/error/limit, subscription notices, and request replies) SHALL follow `AGENTS.md` `### Bot texts` — Russian, informal `ты`, no internal jargon or promo fluff, clear next step on limits/errors, buttons 1–3 words with leading emoji and no trailing punctuation. Target texts for the updated copy live in `add-hot-topics-toggle-and-copy`'s `proposal.md` (`Target Bot Copy`).
 
 #### Scenario: No jargon or formal address leaks into bot messages
 
-- **WHEN** any user views About, Description, `/start`, `ℹ️ О боте`, search prompts, result messages, or empty/error/quota messages
+- **WHEN** any user views About, Description, `/start`, `ℹ️ О боте`, toggle replies, search prompts, result messages, or empty/error/quota/subscription messages
 - **THEN** the text addresses the reader as `ты`, names a clear next step on limits and errors, and contains no formal address — `вы`, `вас`, `вам`, `ваш` and their forms as whole words — and no cosine score, `UTC`, `embeddings`, `vectors`, `z-score`, or `chunks`
 
 ### Requirement: A Search Finds Words Too

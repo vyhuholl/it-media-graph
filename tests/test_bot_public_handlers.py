@@ -35,10 +35,22 @@ from itgraph.bot.copy import (
     APPLICATION_SENT,
     BTN_ABOUT,
     BTN_CANCEL,
+    BTN_MCP,
     BTN_REQUEST_ACCESS,
     BTN_SEARCH,
+    BTN_TOPICS_OFF,
+    BTN_TOPICS_ON,
+    PLAIN_TEXT_OUTSIDE_MODE,
     PRIVACY_URL,
+    START_SUBSCRIBER,
+    START_SUBSCRIBER_TOPICS_OFF,
+    STATUS_LISTED_UNSTARTED,
+    STATUS_SUBSCRIBER,
+    STATUS_SUBSCRIBER_TOPICS_OFF,
     TERMS_URL,
+    TOPICS_TURNED_OFF,
+    TOPICS_TURNED_ON,
+    status_non_subscriber,
 )
 from itgraph.bot.destinations import Destination
 from itgraph.bot.handlers import build_dispatcher
@@ -281,7 +293,7 @@ async def test_stranger_start_and_search_mode_and_cancel(
         try:
             await dp.feed_update(bot, command_from(STRANGER, text="/start"))
             first = _sent_messages(session)[0]
-            assert "10 запросов" in first.text
+            assert "10 поисковых запросов" in first.text
             assert BTN_REQUEST_ACCESS not in first.text
             assert _reply_labels(first.reply_markup) == [BTN_SEARCH, BTN_ABOUT]
 
@@ -565,10 +577,7 @@ async def test_quota_exhausted_listed_unstarted_and_removed_from_list(
         b = bot_on(s)
         try:
             await dp.feed_update(b, _text_from(LISTED, BTN_ABOUT))
-            assert (
-                "поиск без лимита · радар начнётся после /start"
-                in _sent_messages(s)[-1].text
-            )
+            assert STATUS_LISTED_UNSTARTED in _sent_messages(s)[-1].text
             assert BTN_REQUEST_ACCESS not in _inline_labels(
                 _sent_messages(s)[-1].reply_markup
             )
@@ -636,7 +645,7 @@ async def test_about_for_non_subscriber_and_subscriber(
         try:
             await dp.feed_update(b, _text_from(STRANGER, BTN_ABOUT))
             about = _sent_messages(s)[-1]
-            assert "осталось 6 из 10 запросов" in about.text
+            assert status_non_subscriber(6, 10) in about.text
             assert TERMS_URL in about.text
             assert PRIVACY_URL in about.text
             assert BTN_REQUEST_ACCESS in _inline_labels(about.reply_markup)
@@ -645,12 +654,222 @@ async def test_about_for_non_subscriber_and_subscriber(
             await dp.feed_update(b, command_from(LISTED, text="/start"))
             await dp.feed_update(b, _text_from(LISTED, BTN_ABOUT))
             sub_about = _sent_messages(s)[-1]
-            assert "подписка активна · поиск без лимита" in sub_about.text
+            assert STATUS_SUBSCRIBER in sub_about.text
             assert TERMS_URL in sub_about.text
             assert PRIVACY_URL in sub_about.text
             assert BTN_REQUEST_ACCESS not in _inline_labels(
                 sub_about.reply_markup
             )
+        finally:
+            await b.session.close()
+    finally:
+        await database.dispose()
+
+
+async def test_a_subscriber_turns_the_topics_off_and_on_from_the_keyboard(
+    database_url: str,
+) -> None:
+    database = Database(database_url)
+    try:
+        from itgraph.db.bot_subscriptions import (
+            get_subscriber,
+            grant_subscription,
+            set_duration,
+        )
+
+        async with database.session() as db_session:
+            await grant_subscription(db_session, chat_id=LISTED, at=NOW)
+            # Dated, so a second `/start` can be seen to keep its term.
+            await set_duration(db_session, chat_id=LISTED, days=7, now=NOW)
+            granted = await get_subscriber(db_session, LISTED)
+        assert granted is not None and granted.expires_at is not None
+        dp = build_dispatcher(
+            database, ALL, searcher=FakeSearcher(), now=lambda: NOW
+        )
+        s = OfflineSession()
+        b = bot_on(s)
+        search_row = [BTN_SEARCH, BTN_MCP]
+        try:
+            await dp.feed_update(b, command_from(LISTED, text="/start"))
+            started = _sent_messages(s)[-1]
+            assert started.text == START_SUBSCRIBER
+            assert _reply_labels(started.reply_markup) == [
+                *search_row,
+                BTN_TOPICS_ON,
+                BTN_ABOUT,
+            ]
+
+            # Started twice: the same answer, the same term.
+            await dp.feed_update(b, command_from(LISTED, text="/start"))
+            assert _sent_messages(s)[-1].text == START_SUBSCRIBER
+            async with database.session() as db_session:
+                twice = await get_subscriber(db_session, LISTED)
+            assert twice.expires_at == granted.expires_at
+            assert twice.revoked_at is None
+
+            # The label shown while on turns them off; the block column stays empty.
+            await dp.feed_update(b, _text_from(LISTED, BTN_TOPICS_ON))
+            off = _sent_messages(s)[-1]
+            assert off.text == TOPICS_TURNED_OFF
+            assert _reply_labels(off.reply_markup) == [
+                *search_row,
+                BTN_TOPICS_OFF,
+                BTN_ABOUT,
+            ]
+            async with database.session() as db_session:
+                view = await get_subscriber(db_session, LISTED)
+            assert view.hot_topics_off_at == NOW
+            assert view.stopped_at is None
+
+            # A start while off says so, and leaves them off.
+            await dp.feed_update(b, command_from(LISTED, text="/start"))
+            again = _sent_messages(s)[-1]
+            assert again.text == START_SUBSCRIBER_TOPICS_OFF
+            assert _reply_labels(again.reply_markup) == [
+                *search_row,
+                BTN_TOPICS_OFF,
+                BTN_ABOUT,
+            ]
+
+            # About reads the same state.
+            await dp.feed_update(b, _text_from(LISTED, BTN_ABOUT))
+            assert STATUS_SUBSCRIBER_TOPICS_OFF in _sent_messages(s)[-1].text
+
+            # The other label turns them on.
+            await dp.feed_update(b, _text_from(LISTED, BTN_TOPICS_OFF))
+            on = _sent_messages(s)[-1]
+            assert on.text == TOPICS_TURNED_ON
+            assert _reply_labels(on.reply_markup) == [
+                *search_row,
+                BTN_TOPICS_ON,
+                BTN_ABOUT,
+            ]
+            async with database.session() as db_session:
+                view = await get_subscriber(db_session, LISTED)
+            assert view.hot_topics_off_at is None
+        finally:
+            await b.session.close()
+    finally:
+        await database.dispose()
+
+
+async def test_an_unstarted_subscriber_turns_the_topics_off_and_a_start_keeps_them_off(
+    database_url: str,
+) -> None:
+    database = Database(database_url)
+    try:
+        from itgraph.db.bot_subscriptions import (
+            get_subscriber,
+            grant_subscription,
+        )
+
+        async with database.session() as db_session:
+            await grant_subscription(db_session, chat_id=LISTED, at=NOW)
+        dp = build_dispatcher(
+            database, ALL, searcher=FakeSearcher(), now=lambda: NOW
+        )
+        s = OfflineSession()
+        b = bot_on(s)
+        try:
+            await dp.feed_update(b, _text_from(LISTED, BTN_TOPICS_ON))
+            assert _sent_messages(s)[-1].text == TOPICS_TURNED_OFF
+            async with database.session() as db_session:
+                view = await get_subscriber(db_session, LISTED)
+            assert view.started_at is None
+            assert view.hot_topics_off_at == NOW
+
+            # The keyboard reaches an unstarted subscriber too (after a cancelled
+            # search, say): the start then sets `started_at` and keeps the topics off.
+            await dp.feed_update(b, command_from(LISTED, text="/start"))
+            started = _sent_messages(s)[-1]
+            assert started.text == START_SUBSCRIBER_TOPICS_OFF
+            assert _reply_labels(started.reply_markup) == [
+                BTN_SEARCH,
+                BTN_MCP,
+                BTN_TOPICS_OFF,
+                BTN_ABOUT,
+            ]
+            async with database.session() as db_session:
+                view = await get_subscriber(db_session, LISTED)
+            assert view.started_at == NOW
+            assert view.hot_topics_off_at == NOW
+        finally:
+            await b.session.close()
+    finally:
+        await database.dispose()
+
+
+@pytest.mark.parametrize("ended", ["revoked", "expired"])
+async def test_a_toggle_label_from_a_non_subscriber_changes_nothing(
+    database_url: str, ended: str
+) -> None:
+    database = Database(database_url)
+    searcher = FakeSearcher(_sample_lists())
+    former = 777000222
+    try:
+        from itgraph.db.bot_subscriptions import (
+            get_subscriber,
+            grant_subscription,
+            revoke_subscription,
+            subscriber_key,
+        )
+        from itgraph.db.yt_radar import start_subscriber
+
+        async with database.session() as db_session:
+            if ended == "revoked":
+                await grant_subscription(db_session, chat_id=former, at=NOW)
+                await start_subscriber(
+                    db_session, subscriber=subscriber_key(former), at=NOW
+                )
+                await revoke_subscription(db_session, chat_id=former, at=NOW)
+            else:
+                await grant_subscription(
+                    db_session,
+                    chat_id=former,
+                    days=1,
+                    at=NOW - timedelta(days=3),
+                )
+        dp = build_dispatcher(
+            database, ALL, searcher=searcher, now=lambda: NOW
+        )
+        s = OfflineSession()
+        b = bot_on(s)
+        try:
+            # A stranger, inside search mode: the label is not a query, the mode
+            # ends with the keyboard that answers, and nothing is written or spent.
+            await dp.feed_update(b, _text_from(STRANGER, BTN_SEARCH))
+            await dp.feed_update(b, _text_from(STRANGER, BTN_TOPICS_ON))
+            answered = _sent_messages(s)[-1]
+            assert answered.text == PLAIN_TEXT_OUTSIDE_MODE
+            assert _reply_labels(answered.reply_markup) == [
+                BTN_SEARCH,
+                BTN_ABOUT,
+            ]
+            await dp.feed_update(b, _text_from(STRANGER, BTN_TOPICS_OFF))
+            assert _sent_messages(s)[-1].text == PLAIN_TEXT_OUTSIDE_MODE
+            assert searcher.calls == []
+            async with database.session() as db_session:
+                assert (await get_subscriber(db_session, STRANGER)) is None
+                assert (
+                    await db_session.execute(select(BotSearchTrial))
+                ).all() == []
+
+            # A subscriber whose subscription ended, whose client still shows the
+            # keyboard they were given: the stale button is replaced, the row untouched.
+            for label in (BTN_TOPICS_ON, BTN_TOPICS_OFF):
+                await dp.feed_update(b, _text_from(former, label))
+                answered = _sent_messages(s)[-1]
+                assert answered.text == PLAIN_TEXT_OUTSIDE_MODE
+                assert _reply_labels(answered.reply_markup) == [
+                    BTN_SEARCH,
+                    BTN_ABOUT,
+                ]
+            async with database.session() as db_session:
+                view = await get_subscriber(db_session, former)
+            assert view.hot_topics_off_at is None
+            assert (view.revoked_at is not None) == (ended == "revoked")
+            assert (view.expires_at is not None) == (ended == "expired")
+            assert searcher.calls == []
         finally:
             await b.session.close()
     finally:

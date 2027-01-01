@@ -1,5 +1,5 @@
-"""The public router: private chats' onboarding, search, about, and
-early-access requests.
+"""The public router: private chats' onboarding, search, about, the
+hot-topics toggle, and early-access requests.
 
 Filtered to ``F.chat.type == "private"`` so groups — the alert chat
 included — never enter any handler here. Unknown slash commands fall
@@ -27,7 +27,6 @@ from aiogram.types import (
     Message,
     ReplyKeyboardMarkup,
 )
-from sqlalchemy import select
 
 from itgraph.bot.app import BotStats
 from itgraph.bot.applications import Application, Applications
@@ -42,6 +41,8 @@ from itgraph.bot.copy import (
     BTN_REQUEST_ACCESS,
     BTN_SEARCH,
     BTN_TERMS,
+    BTN_TOPICS_OFF,
+    BTN_TOPICS_ON,
     PLAIN_TEXT_OUTSIDE_MODE,
     PRIVACY_URL,
     RESULTS_STALE,
@@ -51,9 +52,13 @@ from itgraph.bot.copy import (
     SEARCH_PLACEHOLDER,
     SEARCHING,
     START_SUBSCRIBER,
+    START_SUBSCRIBER_TOPICS_OFF,
     STATUS_LISTED_UNSTARTED,
     STATUS_SUBSCRIBER,
+    STATUS_SUBSCRIBER_TOPICS_OFF,
     TERMS_URL,
+    TOPICS_TURNED_OFF,
+    TOPICS_TURNED_ON,
     about_text,
     query_too_short,
     quota_exhausted,
@@ -79,23 +84,38 @@ from itgraph.bot.search_render import render_search_page
 from itgraph.bot.searching import Busy
 from itgraph.bot.tg_review import Keyboard
 from itgraph.config import settings
-from itgraph.db.bot_subscriptions import is_active_subscriber, subscriber_key
+from itgraph.db.bot_subscriptions import SubscriberView, get_subscriber
 from itgraph.db.bot_trials import (
     remaining,
     spend,
     trial_key,
     was_requested,
 )
-from itgraph.db.models import BotSubscriber
 from itgraph.db.session import Database
-from itgraph.db.yt_radar import start_subscriber
+from itgraph.db.yt_radar import (
+    start_subscriber,
+    turn_hot_topics_off,
+    turn_hot_topics_on,
+)
 from itgraph.embed.rank import Lists
 
-__all__ = ["SearchRunner", "build_public_router", "reply_default"]
+__all__ = [
+    "SearchRunner",
+    "build_public_router",
+    "reply_default",
+    "subscriber_keyboard",
+]
 
 logger = logging.getLogger(__name__)
 
 _NOT_MODIFIED = "message is not modified"
+
+
+class _Unread:
+    """A subscription row the caller has not read for the keyboard."""
+
+
+_UNREAD = _Unread()
 
 
 class SearchRunner(Protocol):
@@ -123,13 +143,22 @@ def reply_default(
     *,
     admin_id: int | None,
     is_subscriber: bool = False,
+    topics_off: bool = False,
 ) -> ReplyKeyboardMarkup:
-    first_row: tuple[str, ...] = (
-        (BTN_SEARCH, BTN_MCP, BTN_ABOUT)
+    """A private chat's default reply keyboard.
+
+    An active subscriber gets search and MCP, then the hot-topics toggle
+    naming their state beside About; everyone else gets search and About.
+    The admin's row comes last.
+    """
+    rows: list[tuple[str, ...]] = (
+        [
+            (BTN_SEARCH, BTN_MCP),
+            (BTN_TOPICS_OFF if topics_off else BTN_TOPICS_ON, BTN_ABOUT),
+        ]
         if is_subscriber
-        else DEFAULT_REPLY_BUTTONS[0]
+        else [DEFAULT_REPLY_BUTTONS[0]]
     )
-    rows: list[tuple[str, ...]] = [first_row]
     if admin_id is not None and chat_id == admin_id:
         rows.append((BTN_ADMIN,))
     return ReplyKeyboardMarkup(
@@ -138,6 +167,20 @@ def reply_default(
         ],
         resize_keyboard=True,
         is_persistent=True,
+    )
+
+
+def subscriber_keyboard(
+    chat_id: int, *, admin_id: int | None, subscriber: SubscriberView | None
+) -> ReplyKeyboardMarkup:
+    """The default keyboard for a chat whose active subscription is
+    ``subscriber``, or ``None`` for a chat without one."""
+    return reply_default(
+        chat_id,
+        admin_id=admin_id,
+        is_subscriber=subscriber is not None,
+        topics_off=subscriber is not None
+        and subscriber.hot_topics_off_at is not None,
     )
 
 
@@ -260,25 +303,26 @@ def build_public_router(
     active_search: set[int] = search_mode if search_mode is not None else set()
     records = RecordStore(clock=clock)
 
-    async def _is_subscriber(chat_id: int) -> bool:
+    async def _subscriber(chat_id: int) -> SubscriberView | None:
+        """The chat's active subscription, or ``None`` without one."""
         async with database.session() as session:
-            return await is_active_subscriber(session, chat_id, now=clock())
+            row = await get_subscriber(session, chat_id)
+        return row if row is not None and row.is_active(clock()) else None
 
     async def _default_kb(
-        chat_id: int, *, is_subscriber: bool | None = None
+        chat_id: int, *, subscriber: SubscriberView | None | _Unread = _UNREAD
     ) -> ReplyKeyboardMarkup:
-        sub = (
-            await _is_subscriber(chat_id)
-            if is_subscriber is None
-            else is_subscriber
+        if isinstance(subscriber, _Unread):
+            subscriber = await _subscriber(chat_id)
+        return subscriber_keyboard(
+            chat_id, admin_id=admin_id, subscriber=subscriber
         )
-        return reply_default(chat_id, admin_id=admin_id, is_subscriber=sub)
 
     async def enter_search(message: Message, chat_id: int) -> None:
         if clear_admin is not None and chat_id == admin_id:
             clear_admin()
         limit = settings.bot_search_trial_queries
-        if await _is_subscriber(chat_id):
+        if await _subscriber(chat_id) is not None:
             active_search.add(chat_id)
             await message.answer(
                 search_prompt(None, limit),
@@ -310,23 +354,30 @@ def build_public_router(
         active_search.discard(chat_id)
         if clear_admin is not None and chat_id == admin_id:
             clear_admin()
-        if await _is_subscriber(chat_id):
-            async with database.session() as session:
-                await start_subscriber(
-                    session,
-                    subscriber=subscriber_key(chat_id),
-                    at=clock(),
-                )
+        subscriber = await _subscriber(chat_id)
+        if subscriber is None:
             await message.answer(
-                START_SUBSCRIBER,
+                start_non_subscriber(settings.bot_search_trial_queries),
                 parse_mode="HTML",
-                reply_markup=await _default_kb(chat_id, is_subscriber=True),
+                reply_markup=await _default_kb(chat_id, subscriber=None),
             )
             return
+        async with database.session() as session:
+            await start_subscriber(
+                session, subscriber=subscriber.subscriber, at=clock()
+            )
+        # Starting writes `started_at` and `stopped_at` alone, so the row
+        # read above still says whether the topics are off.
+        topics_off = subscriber.hot_topics_off_at is not None
         await message.answer(
-            start_non_subscriber(settings.bot_search_trial_queries),
+            START_SUBSCRIBER_TOPICS_OFF if topics_off else START_SUBSCRIBER,
             parse_mode="HTML",
-            reply_markup=await _default_kb(chat_id, is_subscriber=False),
+            reply_markup=reply_default(
+                chat_id,
+                admin_id=admin_id,
+                is_subscriber=True,
+                topics_off=topics_off,
+            ),
         )
 
     @router.message(F.text == BTN_SEARCH)
@@ -345,22 +396,19 @@ def build_public_router(
     async def about(message: Message) -> None:
         chat_id = message.chat.id
         limit = settings.bot_search_trial_queries
-        if await _is_subscriber(chat_id):
-            async with database.session() as session:
-                row = (
-                    await session.execute(
-                        select(
-                            BotSubscriber.started_at,
-                            BotSubscriber.stopped_at,
-                        ).where(
-                            BotSubscriber.subscriber == subscriber_key(chat_id)
-                        )
-                    )
-                ).one_or_none()
-            started = row is not None and row[0] is not None and row[1] is None
-            status_line = (
-                STATUS_SUBSCRIBER if started else STATUS_LISTED_UNSTARTED
-            )
+        subscriber = await _subscriber(chat_id)
+        if subscriber is not None:
+            # The topics a subscriber turned off stay off after `/start` too,
+            # so their state is read before the one `/start` changes.
+            if subscriber.hot_topics_off_at is not None:
+                status_line = STATUS_SUBSCRIBER_TOPICS_OFF
+            elif (
+                subscriber.started_at is None
+                or subscriber.stopped_at is not None
+            ):
+                status_line = STATUS_LISTED_UNSTARTED
+            else:
+                status_line = STATUS_SUBSCRIBER
             await message.answer(
                 about_text(status_line=status_line, is_subscriber=True),
                 parse_mode="HTML",
@@ -381,6 +429,47 @@ def build_public_router(
             reply_markup=_about_markup(is_subscriber=False),
         )
 
+    async def toggle_topics(message: Message, *, off: bool) -> None:
+        """Answer a press of the hot-topics toggle, which is ``off`` when the
+        press turns the topics off.
+
+        Registered before ``plain_text``, like the other labels, so a press
+        is never taken for a search query. Without an active subscription —
+        a stranger, or a subscriber since revoked or expired whose client
+        still shows the keyboard they were given — nothing is written, and
+        the answer replaces that keyboard.
+        """
+        chat_id = message.chat.id
+        active_search.discard(chat_id)
+        if clear_admin is not None and chat_id == admin_id:
+            clear_admin()
+        subscriber = await _subscriber(chat_id)
+        if subscriber is None:
+            await message.answer(
+                PLAIN_TEXT_OUTSIDE_MODE,
+                parse_mode="HTML",
+                reply_markup=await _default_kb(chat_id, subscriber=None),
+            )
+            return
+        turn = turn_hot_topics_off if off else turn_hot_topics_on
+        async with database.session() as session:
+            await turn(session, subscriber=subscriber.subscriber, at=clock())
+        await message.answer(
+            TOPICS_TURNED_OFF if off else TOPICS_TURNED_ON,
+            parse_mode="HTML",
+            reply_markup=reply_default(
+                chat_id, admin_id=admin_id, is_subscriber=True, topics_off=off
+            ),
+        )
+
+    @router.message(F.text == BTN_TOPICS_ON)
+    async def topics_on_button(message: Message) -> None:
+        await toggle_topics(message, off=True)
+
+    @router.message(F.text == BTN_TOPICS_OFF)
+    async def topics_off_button(message: Message) -> None:
+        await toggle_topics(message, off=False)
+
     @router.message(F.text & ~F.text.startswith("/"))
     async def plain_text(message: Message) -> None:
         chat_id = message.chat.id
@@ -388,7 +477,8 @@ def build_public_router(
             await message.answer(PLAIN_TEXT_OUTSIDE_MODE, parse_mode="HTML")
             return
         query_text = (message.text or "").strip()
-        listed = await _is_subscriber(chat_id)
+        subscriber = await _subscriber(chat_id)
+        listed = subscriber is not None
         if not is_topic(query_text):
             await message.answer(
                 query_too_short(is_subscriber=listed),
@@ -415,13 +505,13 @@ def build_public_router(
             await message.answer(
                 SEARCH_ERROR,
                 parse_mode="HTML",
-                reply_markup=await _default_kb(chat_id, is_subscriber=listed),
+                reply_markup=await _default_kb(chat_id, subscriber=subscriber),
             )
             return
 
         placeholder = await message.answer(
             SEARCHING,
-            reply_markup=await _default_kb(chat_id, is_subscriber=listed),
+            reply_markup=await _default_kb(chat_id, subscriber=subscriber),
         )
         bot = message.bot
         searched_at = clock()
@@ -543,7 +633,7 @@ def build_public_router(
 
         limit = settings.bot_search_trial_queries
         left: int | None = None
-        if not await _is_subscriber(chat_id):
+        if await _subscriber(chat_id) is None:
             async with database.session() as session:
                 left = await remaining(
                     session, trial_key(chat_id), limit=limit

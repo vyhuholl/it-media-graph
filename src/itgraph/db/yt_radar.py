@@ -5,7 +5,9 @@ The writing is split between three callers. The scoring pass records a
 candidate in the transaction that writes its alert, and queues the video for
 urgent enrichment with it. The radar pass reads what is ready, what it is
 compared with, records a verdict and makes a copy for each started
-subscriber. The bot writes what became of each copy.
+subscriber. The bot writes what became of each copy, and a subscriber's
+choice to turn the hot topics off, which closes their unsent copies as a
+block does.
 
 Nothing here reads a chat id: a subscriber is a hash, and the bot finds the
 chat by hashing its own list.
@@ -79,6 +81,8 @@ __all__ = [
     "russian_channels",
     "start_subscriber",
     "stop_subscriber",
+    "turn_hot_topics_off",
+    "turn_hot_topics_on",
     "video_vectors",
     "window_posts",
 ]
@@ -599,6 +603,22 @@ async def mark_copy_failed(
     )
 
 
+async def _close_unsent_copies(
+    session: AsyncSession, *, subscriber: str, at: datetime
+) -> int:
+    """Close a subscriber's unsent copies; returns how many there were."""
+    closed = await session.execute(
+        update(YtRadarDelivery)
+        .where(
+            YtRadarDelivery.subscriber == subscriber,
+            YtRadarDelivery.delivered_at.is_(None),
+        )
+        .values(delivered_at=at, outcome=YtRadarDeliveryOutcome.CLOSED)
+        .returning(YtRadarDelivery.video_id)
+    )
+    return len(closed.all())
+
+
 async def stop_subscriber(
     session: AsyncSession, *, subscriber: str, at: datetime
 ) -> int:
@@ -613,16 +633,45 @@ async def stop_subscriber(
         .where(BotSubscriber.subscriber == subscriber)
         .values(stopped_at=at)
     )
-    closed = await session.execute(
-        update(YtRadarDelivery)
-        .where(
-            YtRadarDelivery.subscriber == subscriber,
-            YtRadarDelivery.delivered_at.is_(None),
-        )
-        .values(delivered_at=at, outcome=YtRadarDeliveryOutcome.CLOSED)
-        .returning(YtRadarDelivery.video_id)
+    return await _close_unsent_copies(session, subscriber=subscriber, at=at)
+
+
+async def turn_hot_topics_off(
+    session: AsyncSession, *, subscriber: str, at: datetime
+) -> int:
+    """A subscriber turns the hot-topic alerts off.
+
+    Records the choice and closes their unsent copies, as a block does,
+    but writes ``hot_topics_off_at`` alone: the subscription stays
+    active, its last-day and expiry notices keep coming, and the admin
+    does not read a block. Returns how many copies were closed.
+    """
+    await session.execute(
+        update(BotSubscriber)
+        .where(BotSubscriber.subscriber == subscriber)
+        .values(hot_topics_off_at=at)
     )
-    return len(closed.all())
+    return await _close_unsent_copies(session, subscriber=subscriber, at=at)
+
+
+async def turn_hot_topics_on(
+    session: AsyncSession, *, subscriber: str, at: datetime
+) -> int:
+    """A subscriber turns the hot-topic alerts back on.
+
+    Clears the choice. A copy still unsent is closed first: it was made
+    while they were off — by a pass on an older image, or one whose
+    reading predates their press — and is not a video that passed since
+    they turned the alerts on. Only what passes from now on reaches them.
+    Returns how many copies were closed.
+    """
+    closed = await _close_unsent_copies(session, subscriber=subscriber, at=at)
+    await session.execute(
+        update(BotSubscriber)
+        .where(BotSubscriber.subscriber == subscriber)
+        .values(hot_topics_off_at=None)
+    )
+    return closed
 
 
 async def start_subscriber(
