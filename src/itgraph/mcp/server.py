@@ -534,8 +534,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             "keys. A YouTube hit found through its subtitles (`at_sec` set) "
             "is one matching fragment at `at_sec` of a video `duration` "
             "long: a long video can match on one aside, so read around "
-            "`at_sec` with get_video_transcript before judging it. "
-            f"{search_note}"
+            "`at_sec` with get_video_transcript before judging it. In "
+            "keyword mode each word of the query is matched on its own — "
+            "any of them, not all; `score` is the summed weight of the "
+            "words an item matched and not its relevance, so equal scores "
+            "mean the same words matched and the newer item stands first. "
+            "`matched_words` names the words an item matched, where it "
+            f"matched any. {search_note}"
         ),
     )
     async def search_content(

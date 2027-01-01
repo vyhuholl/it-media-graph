@@ -101,6 +101,12 @@ Each tool's input schema SHALL declare the values of its enumerated arguments (`
 - **WHEN** the client calls `search_content` with `mode="keyword"` and a single specific term like `"leidenalg"`
 - **THEN** matching public posts and videos are returned from text-search indexes and one `read` unit is spent (not `vector`)
 
+#### Scenario: Keyword ties go to the newer item
+
+- **GIVEN** two posts matching the same word of the query, one older than the other
+- **WHEN** `search_content` runs in keyword mode
+- **THEN** both carry the same score, the newer stands first, and each hit names in `matched_words` the words it matched
+
 #### Scenario: Invalid date range is refused before ranking
 
 - **WHEN** a client calls `search_content` with both `days` and `since`, or with `until < since`

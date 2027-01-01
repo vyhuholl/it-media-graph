@@ -12,9 +12,9 @@ Every path enforces the public ``seed`` boundary:
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
@@ -72,6 +72,9 @@ __all__ = [
 ]
 
 _MAX_EXCERPT = 300
+# Where a hit with no known publication moment sorts among the others: as
+# the oldest, so a dated one stands before it.
+_OLDEST = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +117,10 @@ class SearchItem:
     score: float | None = None
     metrics: dict[str, Any] | None = None
     duration: str | None = None
+    # The query's words the item matched, in the query's order, where it
+    # matched any: a keyword score is their summed weight and says nothing
+    # of which of them an item holds.
+    matched_words: Sequence[str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -135,6 +142,8 @@ class SearchItem:
             payload["score"] = round(self.score, 4)
         if self.duration is not None:
             payload["duration"] = self.duration
+        if self.matched_words:
+            payload["matched_words"] = list(self.matched_words)
         return payload
 
 
@@ -315,6 +324,23 @@ async def _eligible_videos(
     return {str(row[0]) for row in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class _WordHit:
+    """What one item matched of the query's words, and what that weighs.
+
+    ``moment`` is when the item was published: items that matched the
+    same words weigh the same, and between those the newer stands first,
+    where before them the order was whatever the dictionary held.
+    """
+
+    count: int
+    weight: float
+    moment: datetime | None
+    # A video's text the first match was found in: title, summary, subtitle.
+    source: str = ""
+    words: tuple[str, ...] = ()
+
+
 async def _keyword_candidates(
     session: AsyncSession,
     words: Sequence[str],
@@ -322,15 +348,14 @@ async def _keyword_candidates(
     tg_channels: Sequence[int],
     yt_channels: Sequence[str],
     window: DateWindow,
-) -> tuple[
-    dict[tuple[int, int], tuple[int, float]],
-    dict[str, tuple[int, float, str]],
-]:
+) -> tuple[dict[tuple[int, int], _WordHit], dict[str, _WordHit]]:
     """Full-text keyword hits over raw texts with filters applied in SQL.
 
     Uses the existing GIN expressions directly (works even for posts or
-    videos without embeddings). Returns per-item ``(matched_count, weight)``
-    plus the matched YouTube source kind (``title``/``summary``/``subtitle``).
+    videos without embeddings). Returns, per item, how many of ``words``
+    it matched and what they weigh together, when it was published and
+    which words those were, in the query's order; for a video also the
+    kind of its text (``title``/``summary``/``subtitle``) first matched.
     """
     if not words:
         return {}, {}
@@ -340,6 +365,7 @@ async def _keyword_candidates(
     video_hits: dict[str, set[str]] = {}
     video_weights: dict[str, float] = {}
     video_source: dict[str, str] = {}
+    moments: dict[tuple[int, int] | str, datetime | None] = {}
 
     date_tg = ""
     date_yt = ""
@@ -392,7 +418,8 @@ async def _keyword_candidates(
                 await session.execute(
                     text(
                         f"""
-                        SELECT tg_raw_messages.channel_id, tg_raw_messages.msg_id
+                        SELECT tg_raw_messages.channel_id, tg_raw_messages.msg_id,
+                               (tg_raw_messages.payload ->> 'date')::timestamptz AS moment
                           FROM tg_raw_messages
                          WHERE tg_raw_messages.channel_id = ANY(:channels)
                            AND length(btrim(tg_raw_messages.payload ->> 'message')) >= {MIN_POST}
@@ -411,15 +438,17 @@ async def _keyword_candidates(
             ).all()
             if rows and len(rows) <= post_bound:
                 post_weights[word] = math.log(1 + max(post_pop, 1) / len(rows))
-                for channel_id, msg_id in rows:
+                for channel_id, msg_id, moment in rows:
                     post_hits.setdefault((channel_id, msg_id), set()).add(word)
+                    moments[(channel_id, msg_id)] = moment
 
         if yt_channels:
             probes = (
                 (
                     "title",
                     f"""
-                    SELECT yt_raw_videos.video_id
+                    SELECT yt_raw_videos.video_id,
+                           (yt_raw_videos.payload #>> '{{snippet,publishedAt}}')::timestamptz AS moment
                       FROM yt_raw_videos
                      WHERE yt_raw_videos.channel_id = ANY(:channels)
                        AND {VIDEO_WORDS} @@ CAST(:lexeme AS tsquery)
@@ -430,7 +459,8 @@ async def _keyword_candidates(
                 (
                     "summary",
                     f"""
-                    SELECT yt_video_summaries.video_id
+                    SELECT yt_video_summaries.video_id,
+                           (yt_raw_videos.payload #>> '{{snippet,publishedAt}}')::timestamptz AS moment
                       FROM yt_video_summaries
                       JOIN yt_raw_videos ON yt_raw_videos.video_id = yt_video_summaries.video_id
                      WHERE yt_raw_videos.channel_id = ANY(:channels)
@@ -442,7 +472,8 @@ async def _keyword_candidates(
                 (
                     "subtitle",
                     f"""
-                    SELECT yt_raw_subtitles.video_id
+                    SELECT yt_raw_subtitles.video_id,
+                           (yt_raw_videos.payload #>> '{{snippet,publishedAt}}')::timestamptz AS moment
                       FROM yt_raw_subtitles
                       JOIN yt_raw_videos ON yt_raw_videos.video_id = yt_raw_subtitles.video_id
                      WHERE yt_raw_videos.channel_id = ANY(:channels)
@@ -469,20 +500,31 @@ async def _keyword_candidates(
                     video_weights[word] = max(
                         video_weights.get(word, 0.0), weight
                     )
-                    for (vid,) in rows:
+                    for vid, moment in rows:
                         vid_str = str(vid)
                         video_hits.setdefault(vid_str, set()).add(word)
                         video_source.setdefault(vid_str, label)
+                        moments[vid_str] = moment
+
+    def ordered(held: set[str]) -> tuple[str, ...]:
+        return tuple(word for word in words if word in held)
 
     scored_posts = {
-        key: (len(held), sum(post_weights[w] for w in held))
+        key: _WordHit(
+            count=len(held),
+            weight=sum(post_weights[w] for w in held),
+            moment=moments.get(key),
+            words=ordered(held),
+        )
         for key, held in post_hits.items()
     }
     scored_videos = {
-        vid: (
-            len(held),
-            sum(video_weights[w] for w in held),
-            video_source[vid],
+        vid: _WordHit(
+            count=len(held),
+            weight=sum(video_weights[w] for w in held),
+            moment=moments.get(vid),
+            source=video_source[vid],
+            words=ordered(held),
         )
         for vid, held in video_hits.items()
     }
@@ -563,9 +605,16 @@ async def _hydrate_items(
     session: AsyncSession,
     ranked: Sequence[tuple[Candidate, str]],
     tg_channels: dict[int, tuple[str | None, str | None]],
+    matched: Mapping[tuple[Any, ...], Sequence[str]] | None = None,
 ) -> list[SearchItem]:
+    """The hits of a ranking, read back with their texts, metrics and words.
+
+    ``matched`` names, by the candidate's key, the query's words an item
+    matched, where it matched any.
+    """
     if not ranked:
         return []
+    matched = matched or {}
     candidates = [cand for cand, _ in ranked]
     hit_map = await lines(session, candidates)
     post_keys = [
@@ -624,6 +673,7 @@ async def _hydrate_items(
                     match_source=match_source,
                     score=cand.score,
                     metrics=post_metrics.get((cid, mid)),
+                    matched_words=matched.get(cand.key),
                 )
             )
         else:
@@ -648,6 +698,7 @@ async def _hydrate_items(
                     score=cand.score,
                     metrics=video_metrics.get(vid),
                     duration=duration,
+                    matched_words=matched.get(cand.key),
                 )
             )
     return items
@@ -678,26 +729,31 @@ async def keyword_search(
         yt_channels=list(yt_channels),
         window=spec.window,
     )
-    ranked: list[tuple[tuple[int, float], Candidate, str]] = []
-    for (cid, mid), (count, weight) in post_hits.items():
+    ranked: list[tuple[tuple[int, float, datetime, str], Candidate, str]] = []
+    for (cid, mid), hit in post_hits.items():
         ranked.append(
             (
-                (count, weight),
-                Candidate(weight, TELEGRAM, (cid, mid)),
+                # The most words matched, then the rarest, then the newest;
+                # the reference last, so equal hits keep one order.
+                (hit.count, hit.weight, hit.moment or _OLDEST, f"{cid}:{mid}"),
+                Candidate(hit.weight, TELEGRAM, (cid, mid)),
                 "keyword",
             )
         )
-    for vid, (count, weight, src) in video_hits.items():
+    for vid, hit in video_hits.items():
         ranked.append(
             (
-                (count, weight),
-                Candidate(weight, YOUTUBE, (vid,)),
-                f"keyword:{src}",
+                (hit.count, hit.weight, hit.moment or _OLDEST, vid),
+                Candidate(hit.weight, YOUTUBE, (vid,)),
+                f"keyword:{hit.source}",
             )
         )
     ranked.sort(key=lambda item: item[0], reverse=True)
     top = [(cand, src) for _, cand, src in ranked[: spec.limit]]
-    return await _hydrate_items(session, top, tg_channels)
+    matched = {key: hit.words for key, hit in post_hits.items()} | {
+        (vid,): hit.words for vid, hit in video_hits.items()
+    }
+    return await _hydrate_items(session, top, tg_channels, matched)
 
 
 async def _rank_vector(
@@ -732,8 +788,8 @@ async def _rank_vector(
         posts_meta.pop(exclude_tg, None)
 
     depth = max(HUNDRED, spec.limit) if query_words else spec.limit
-    kw_posts: dict[tuple[int, int], tuple[int, float]] = {}
-    kw_videos: dict[str, tuple[int, float, str]] = {}
+    kw_posts: dict[tuple[int, int], _WordHit] = {}
+    kw_videos: dict[str, _WordHit] = {}
     if query_words:
         kw_posts, kw_videos = await _keyword_candidates(
             session,
@@ -822,7 +878,7 @@ async def _rank_vector(
         key
         for key, _ in sorted(
             (
-                (k, (v[0], v[1], post_scores_for_kw[k]))
+                (k, (v.count, v.weight, post_scores_for_kw[k]))
                 for k, v in kw_posts.items()
                 if k in post_scores_for_kw and k in posts_meta
             ),
@@ -851,7 +907,7 @@ async def _rank_vector(
         (vid,)
         for vid, _ in sorted(
             (
-                (v, (meta[0], meta[1], yt_scores_for_kw[v]))
+                (v, (meta.count, meta.weight, yt_scores_for_kw[v]))
                 for v, meta in kw_videos.items()
                 if v in yt_scores_for_kw and v in videos_allowed
             ),
@@ -883,7 +939,10 @@ async def _rank_vector(
 
     merged.sort(key=lambda item: item[0], reverse=True)
     top = [(cand, src) for _, cand, src in merged[: spec.limit]]
-    return await _hydrate_items(session, top, tg_channels)
+    matched = {key: hit.words for key, hit in kw_posts.items()} | {
+        (vid,): hit.words for vid, hit in kw_videos.items()
+    }
+    return await _hydrate_items(session, top, tg_channels, matched)
 
 
 async def hybrid_search(

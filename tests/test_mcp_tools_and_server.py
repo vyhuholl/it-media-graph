@@ -25,6 +25,7 @@ from itgraph.db.models import (
 from itgraph.db.session import Database
 from itgraph.embed.model import MODEL_KEY
 from itgraph.embed.search import Lang, Source
+from itgraph.embed.words import lexemes
 from itgraph.mcp import tools as mcp_tools
 from itgraph.mcp.limits import BusyError, VectorGate
 from itgraph.mcp.refs import (
@@ -70,6 +71,10 @@ VALUES (201, '{YT_SEED}', 0.9, 'confirmed', '2026-12-20 12:00+00', 'cross secret
 
 INSERT INTO tg_raw_messages (channel_id, msg_id, payload)
 VALUES
+  -- First in the table and lowest by key, and older: a keyword tie read
+  -- in storage or index order stands it above the newer post below that
+  -- matched the same word.
+  (201, 9, '{{"id": 9, "message": "An older post on leidenalg clustering", "date": "2026-12-01T10:00:00+00:00"}}'),
   (201, 10, '{{"id": 10, "message": "Deep analysis of leidenalg clustering for IT graphs today", "date": "2026-12-21T10:00:00+00:00"}}'),
   (201, 11, '{{"id": 11, "message": "ok", "date": "2026-12-21T11:00:00+00:00"}}'),
   (202, 20, '{{"id": 20, "message": "Another post about distributed systems and Go tools", "date": "2026-12-21T12:00:00+00:00"}}'),
@@ -493,6 +498,47 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                 assert f"yt:{YT_SEED}" in found_refs
                 assert "@mcp_rejected" not in found_refs
                 assert "@mcp_vacancies" not in found_refs
+        finally:
+            await db.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_keyword_ties_go_to_the_newer_item_and_name_their_words(
+    migrated: URL,
+) -> None:
+    """Items matching the same words weigh the same: the newer stands first,
+    and a hit names which words it matched, which its score cannot say."""
+    url_str = migrated.render_as_string(hide_password=False)
+
+    async def exercise() -> None:
+        db = Database(url_str)
+        try:
+            async with db.session() as session:
+                spec = mcp_tools.build_search_spec(
+                    source="tg", limit=10, now=NOW
+                )
+                one, _ = await mcp_tools.search_content(
+                    session, query="leidenalg", mode="keyword", spec=spec
+                )
+                older, newer = "tg:201:9", "tg:201:10"
+                assert [item["ref"] for item in one["items"]] == [newer, older]
+                assert len({item["score"] for item in one["items"]}) == 1
+                assert one["items"][0]["matched_words"] == ["leidenalg"]
+
+                # Two words, each matched by a different post: the hit says
+                # which word it was that matched, in the query's order.
+                words = await lexemes(session, "leidenalg distributed")
+                assert len(words) == 2
+                two, _ = await mcp_tools.search_content(
+                    session,
+                    query="leidenalg distributed",
+                    mode="keyword",
+                    spec=spec,
+                )
+                by_ref = {item["ref"]: item for item in two["items"]}
+                assert by_ref[newer]["matched_words"] == [words[0]]
+                assert by_ref["tg:202:20"]["matched_words"] == [words[1]]
         finally:
             await db.dispose()
 
