@@ -117,6 +117,30 @@ _ALTERNATIVES: dict[McpBucket, str] = {
 }
 
 
+def _spends(runtime: McpRuntime, bucket: McpBucket) -> str:
+    return f"1 `{bucket.value}` unit ({runtime.daily_limits[bucket]} a day)"
+
+
+def _limits(runtime: McpRuntime) -> str:
+    """The sentence every tool description ends with.
+
+    Read from the runtime's own limits, so a deployment that changed them
+    is described as it runs. Stated in each description because that is
+    what a client reads before its first call; a limit met as a refusal
+    is a limit learned too late.
+    """
+    burst = runtime.burst
+    return (
+        "Limits are one subscriber's, over all their sessions, and reset at "
+        "00:00 MSK; at most "
+        f"{burst.total_per_minute} calls a rolling minute, "
+        f"{burst.vector_per_minute} of them searches by meaning. A call "
+        "refused for a limit, invalid or finding nothing spends nothing, "
+        "and `quota` in every response shows what is left of the day and "
+        "of the minute."
+    )
+
+
 class McpRuntime:
     """Shared runtime dependencies for one ``itgraph mcp`` server process."""
 
@@ -248,10 +272,20 @@ def _format_quota_error(state: QuotaState) -> str:
 
 
 def _envelope(
+    runtime: McpRuntime,
+    subscriber: str,
     data: dict[str, Any],
     quota: QuotaState,
     recommended_chain: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    """A tool's answer: its data, what the calls cost, and where to go next.
+
+    ``quota`` carries the rolling minute beside the day. The day's counters
+    alone let a caller pace a batch towards a per-minute refusal it cannot
+    see coming, and the minute's are not the caller's own to count: the
+    limits are one subscriber's, over every session of theirs.
+    """
+    used, vector_used = runtime.burst.usage(subscriber)
     return {
         "data": data,
         "quota": {
@@ -259,6 +293,12 @@ def _envelope(
             "used": quota.used,
             "limit": quota.limit,
             "resets_at": quota.resets_at.isoformat(),
+            "minute": {
+                "used": used,
+                "limit": runtime.burst.total_per_minute,
+                "vector_used": vector_used,
+                "vector_limit": runtime.burst.vector_per_minute,
+            },
         },
         "recommended_chain": recommended_chain,
     }
@@ -334,7 +374,7 @@ async def _execute_tool(
                     raise ToolError(_format_quota_error(current))
             data, chain = await work()
 
-        return _envelope(data, quota, chain)
+        return _envelope(runtime, subscriber, data, quota, chain)
     except BusyError as exc:
         outcome = "busy"
         async with runtime.database.session() as session:
@@ -441,7 +481,27 @@ class _BearerAuthMiddleware:
 
 
 def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
-    @mcp.tool(annotations=_READ_ONLY)
+    limits = _limits(runtime)
+    read_note = f"A call spends {_spends(runtime, McpBucket.READ)}. {limits}"
+    vector_note = (
+        f"A call spends {_spends(runtime, McpBucket.VECTOR)}. {limits}"
+    )
+    transcript_note = (
+        f"A call spends {_spends(runtime, McpBucket.TRANSCRIPT)}. {limits}"
+    )
+    search_note = (
+        "A call spends "
+        f"{_spends(runtime, McpBucket.VECTOR)} in hybrid mode and "
+        f"{_spends(runtime, McpBucket.READ)} in keyword mode. {limits}"
+    )
+
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Search public Telegram posts and YouTube videos (mode: hybrid "
+            f"or keyword). {search_note}"
+        ),
+    )
     async def search_content(
         query: str,
         mode: mcp_tools.ModeArg = "hybrid",
@@ -454,7 +514,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         channel: str | None = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
-        """Search public Telegram posts and YouTube videos (mode: hybrid or keyword)."""
         mode_norm = mode.strip().lower()
         if mode_norm not in {"hybrid", "keyword"}:
             raise ToolError(
@@ -516,7 +575,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get a public Telegram post (with spread) or YouTube video "
+            f"(with summary). {read_note}"
+        ),
+    )
     async def get_item(
         ref: Annotated[
             str,
@@ -528,7 +593,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             ),
         ],
     ) -> dict[str, Any]:
-        """Get a public Telegram post (with spread) or YouTube video (with summary)."""
         cached: dict[str, Any] = {}
 
         async def fetch_once() -> None:
@@ -549,7 +613,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Read a time-bounded slice of a public YouTube video's stored "
+            f"transcript. {transcript_note}"
+        ),
+    )
     async def get_video_transcript(
         video_id: Annotated[
             str,
@@ -576,7 +646,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             ),
         ] = None,
     ) -> dict[str, Any]:
-        """Read a time-bounded slice of a public YouTube video's stored transcript."""
         cached: dict[str, Any] = {}
 
         async def precheck() -> None:
@@ -603,7 +672,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get top comments for a public post or video (no personal data). "
+            f"{read_note}"
+        ),
+    )
     async def get_top_comments(
         ref: str,
         limit: Annotated[
@@ -615,7 +690,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             ),
         ] = 20,
     ) -> dict[str, Any]:
-        """Get top comments for a public post or video (no personal data)."""
         cached: dict[str, Any] = {}
 
         async def precheck() -> None:
@@ -638,7 +712,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Find public posts and videos similar to an existing stored item. "
+            f"{vector_note}"
+        ),
+    )
     async def find_similar(
         ref: str,
         source: Source = "all",
@@ -646,7 +726,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         days: Days = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
-        """Find public posts and videos similar to an existing stored item."""
         try:
             spec = mcp_tools.build_search_spec(
                 source=source,
@@ -694,7 +773,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get recent viral alert heads measured against each channel's "
+            f"baseline. {read_note}"
+        ),
+    )
     async def get_outliers(
         source: Source = "all",
         lang: Lang = "all",
@@ -703,8 +788,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         signal: Signal = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
-        """Get recent viral alert heads measured against each channel's baseline."""
-
         async def precheck() -> None:
             try:
                 parse_date_window(
@@ -734,12 +817,16 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get EN YouTube outlier videos with no RU Telegram counterpart "
+            f"yet. {read_note}"
+        ),
+    )
     async def get_radar_gaps(
         days: Days = None, limit: Limit = 10
     ) -> dict[str, Any]:
-        """Get EN YouTube outlier videos with no RU Telegram counterpart yet."""
-
         async def precheck() -> None:
             try:
                 parse_date_window(
@@ -762,7 +849,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get stored weekly top posts and videos (default: latest ended "
+            f"week). {read_note}"
+        ),
+    )
     async def get_weekly_top(
         source: Source = "all",
         lang: Lang = "all",
@@ -774,7 +867,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         ] = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
-        """Get stored weekly top posts and videos (default: latest ended week)."""
         cached: dict[str, Any] = {}
 
         async def precheck() -> None:
@@ -797,7 +889,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Get a public seed channel profile, baselines, confirmed family, "
+            f"and citations. {read_note}"
+        ),
+    )
     async def get_channel(
         ref: Annotated[
             str,
@@ -809,7 +907,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             ),
         ],
     ) -> dict[str, Any]:
-        """Get a public seed channel profile, baselines, confirmed family, and citations."""
         cached: dict[str, Any] = {}
 
         async def precheck() -> None:
@@ -832,7 +929,13 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
             work=work,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Discover public seed Telegram and YouTube channels by name, "
+            f"kind, or family. {read_note}"
+        ),
+    )
     async def search_channels(
         query: str | None = None,
         source: Source = "all",
@@ -841,7 +944,6 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         has_family: bool | None = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
-        """Discover public seed Telegram and YouTube channels by name, kind, or family."""
         cached: dict[str, Any] = {}
 
         async def precheck() -> None:
@@ -880,7 +982,9 @@ def build_mcp_app(runtime: McpRuntime) -> ASGIApp:
             "Read-only research intelligence over curated public IT Telegram "
             "channels and YouTube channels. Start with search_content, "
             "get_outliers, or get_radar_gaps, then drill down using "
-            "recommended_chain."
+            "recommended_chain. Every call answers {data, quota, "
+            "recommended_chain}: the quota is one subscriber's, over all "
+            "their sessions, and shows the rolling minute beside the day."
         ),
     )
 

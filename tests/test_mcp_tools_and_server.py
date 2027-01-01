@@ -534,6 +534,33 @@ def test_http_auth_tools_list_quota_busy_and_no_query_leak(
             )
             assert schema["get_top_comments"]["limit"]["maximum"] == 50
 
+            # A client reads from the descriptions what a call costs and how
+            # many may come — the limits this runtime runs with, not defaults.
+            described = {
+                tool["name"]: tool["description"]
+                for tool in listed.json()["result"]["tools"]
+            }
+            assert (
+                "`vector` unit (1 a day) in hybrid mode"
+                in described["search_content"]
+            )
+            assert (
+                "`read` unit (10 a day) in keyword mode"
+                in described["search_content"]
+            )
+            assert described["get_item"].count("`read` unit (10 a day)") == 1
+            assert (
+                "`transcript` unit (5 a day)"
+                in described["get_video_transcript"]
+            )
+            assert "`vector` unit (1 a day)" in described["find_similar"]
+            for description in described.values():
+                assert (
+                    "at most 20 calls a rolling minute, 6 of them"
+                    in description
+                )
+                assert "over all their sessions" in description
+
             # First hybrid call succeeds (1/1 vector).
             call_ok = await client.post(
                 "/mcp",
@@ -558,6 +585,13 @@ def test_http_auth_tools_list_quota_busy_and_no_query_leak(
             assert structured["quota"]["bucket"] == "vector"
             assert structured["quota"]["used"] == 1
             assert structured["quota"]["limit"] == 1
+            # The rolling minute is shown beside the day.
+            assert structured["quota"]["minute"] == {
+                "used": 1,
+                "limit": 20,
+                "vector_used": 1,
+                "vector_limit": 6,
+            }
             assert isinstance(structured["recommended_chain"], list)
 
             # Second hybrid call on a fresh runtime (restart!) still fails.

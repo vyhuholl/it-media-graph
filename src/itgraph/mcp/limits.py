@@ -72,8 +72,8 @@ class BurstLimiter:
         window_seconds: float = 60.0,
         clock: Callable[[], float] | None = None,
     ) -> None:
-        self._total = total_per_minute
-        self._vector = vector_per_minute
+        self.total_per_minute = total_per_minute
+        self.vector_per_minute = vector_per_minute
         self._window = window_seconds
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
@@ -84,6 +84,22 @@ class BurstLimiter:
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
 
+    def usage(self, subscriber: str) -> tuple[int, int]:
+        """Calls this subscriber has in the window: all of them, the vector ones.
+
+        What a response shows beside the day's counters, so a caller pacing
+        a batch reads how much of the minute is left instead of meeting it
+        as a refusal.
+        """
+        cutoff = self._clock() - self._window
+        with self._lock:
+            all_q = self._all_hits.get(subscriber, ())
+            vec_q = self._vec_hits.get(subscriber, ())
+            return (
+                sum(1 for moment in all_q if moment > cutoff),
+                sum(1 for moment in vec_q if moment > cutoff),
+            )
+
     def check_and_record(self, subscriber: str, *, is_vector: bool) -> None:
         """Raise ``BurstError`` without recording if a limit would be exceeded."""
         now = self._clock()
@@ -93,19 +109,11 @@ class BurstLimiter:
             vec_q = self._vec_hits.setdefault(subscriber, deque())
             self._prune(all_q, cutoff)
             self._prune(vec_q, cutoff)
-            if not all_q:
-                self._all_hits.pop(subscriber, None)
-                all_q = deque()
-                self._all_hits[subscriber] = all_q
-            if not vec_q:
-                self._vec_hits.pop(subscriber, None)
-                vec_q = deque()
-                self._vec_hits[subscriber] = vec_q
 
-            if len(all_q) >= self._total:
+            if len(all_q) >= self.total_per_minute:
                 retry = int(self._window - (now - all_q[0])) + 1
                 raise BurstError(retry_after=retry, vector=False)
-            if is_vector and len(vec_q) >= self._vector:
+            if is_vector and len(vec_q) >= self.vector_per_minute:
                 retry = int(self._window - (now - vec_q[0])) + 1
                 raise BurstError(retry_after=retry, vector=True)
 

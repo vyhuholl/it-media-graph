@@ -193,6 +193,15 @@ The server SHALL enforce configurable per-subscriber burst limits (default 20 ca
 - **WHEN** another `search_content(mode="hybrid")` call arrives and does not acquire a slot within the short wait
 - **THEN** it returns a `busy` error whose retry guidance says how long a search by meaning has taken, once one has finished, and spends no `vector` quota
 
+### Requirement: Limits Are Read Before They Are Met
+
+Each tool's description SHALL state the bucket a call spends and the limits as configured, and every envelope's `quota` SHALL carry the rolling-minute counters beside the day's.
+
+#### Scenario: A response shows the rolling minute
+
+- **WHEN** a call succeeds
+- **THEN** its `quota` carries `minute` with the calls made in the rolling minute, the searches by meaning among them, and the per-minute limits
+
 ### Requirement: No Query Text Or Raw Token Is Stored
 
 Neither `mcp_tokens`, `mcp_usage_days`, nor server logs SHALL store raw Bearer tokens or query text. `mcp_tokens` SHALL store only the token hash, subscriber key, creation/last-used/revocation timestamps, and no `chat_id` or `@username`.
