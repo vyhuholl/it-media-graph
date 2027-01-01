@@ -1568,19 +1568,18 @@ async def get_channel(
                 for r in incoming
             ],
         }
-        chain = [
-            {
-                "tool": "search_content",
-                "args": {"channel": ch_ref, "mode": "keyword"},
-            }
-        ]
-        if recent_alerts:
-            chain.append(
+        # No search is suggested: it would need a query, and a chain
+        # entry is a call made as it stands.
+        chain = (
+            [
                 {
                     "tool": "get_item",
                     "args": {"ref": f"tg:{cid}:{recent_alerts[0].msg_id}"},
                 }
-            )
+            ]
+            if recent_alerts
+            else []
+        )
         return data, chain
 
     # YouTube channel lookup
@@ -1677,19 +1676,16 @@ async def get_channel(
             for a in recent_alerts
         ],
     }
-    chain = [
-        {
-            "tool": "search_content",
-            "args": {"channel": ch_ref, "mode": "keyword"},
-        }
-    ]
-    if recent_alerts:
-        chain.append(
+    chain = (
+        [
             {
                 "tool": "get_item",
                 "args": {"ref": f"yt:{recent_alerts[0].video_id}"},
             }
-        )
+        ]
+        if recent_alerts
+        else []
+    )
     return data, chain
 
 

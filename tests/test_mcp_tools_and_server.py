@@ -437,7 +437,14 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                 }
 
                 # 9. get_channel (confirmed family only; no curation notes)
-                ch, _ = await mcp_tools.get_channel(session, ref="@mcp_seed_a")
+                ch, ch_chain = await mcp_tools.get_channel(
+                    session, ref="@mcp_seed_a"
+                )
+                # What it suggests is a call made as it stands: a search
+                # would need a query the channel cannot supply.
+                assert ch_chain == [
+                    {"tool": "get_item", "args": {"ref": "tg:201:10"}}
+                ]
                 fam_refs = {m["channel_ref"] for m in ch["family_members"]}
                 assert fam_refs == {
                     "@mcp_seed_a",
@@ -458,9 +465,12 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                         **item_tg["alerts"][0],
                     }
                 ]
-                ch_yt, _ = await mcp_tools.get_channel(
+                ch_yt, ch_yt_chain = await mcp_tools.get_channel(
                     session, ref=f"yt:{YT_SEED}"
                 )
+                assert ch_yt_chain == [
+                    {"tool": "get_item", "args": {"ref": f"yt:{VID_GOOD}"}}
+                ]
                 assert [
                     entry["ref"] for entry in ch_yt["recent_outliers"]
                 ] == [

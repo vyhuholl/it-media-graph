@@ -100,6 +100,36 @@ Days = Annotated[
         description="How many days back from now to look; omit for no lower bound.",
     ),
 ]
+Since = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Only items published at or after this date (YYYY-MM-DD) or "
+            "moment (ISO 8601); not together with days. Hits are ranked by "
+            "relevance, not date: without a window an older post wholly about "
+            "the query outranks a recent mention, so pass since or days for "
+            "recent posts."
+        )
+    ),
+]
+Until = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Only items published before the end of this date or moment; "
+            "not together with days."
+        )
+    ),
+]
+Channel = Annotated[
+    str | None,
+    Field(
+        description=(
+            "One channel alone: @username, tg:<channel_id>, yt:UC…, "
+            "yt:@handle, or a channel URL."
+        )
+    ),
+]
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True,
     destructiveHint=False,
@@ -514,10 +544,10 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         source: Source = "all",
         lang: Lang = "all",
         days: Days = None,
-        since: str | None = None,
-        until: str | None = None,
+        since: Since = None,
+        until: Until = None,
         kind: Kind = None,
-        channel: str | None = None,
+        channel: Channel = None,
         limit: Limit = 10,
     ) -> dict[str, Any]:
         mode_norm = mode.strip().lower()

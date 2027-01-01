@@ -196,6 +196,15 @@ Every successful tool call SHALL return structured output containing the tool's 
 - **WHEN** `search_content` returns matching Telegram posts and YouTube videos
 - **THEN** the response includes `quota` for the spent bucket (`vector` or `read`) and `recommended_chain` entries referencing returned item or channel identifiers
 
+### Requirement: A Suggested Call Stands As Written
+
+Every `recommended_chain` entry SHALL be a call that stands as written, with each required argument filled: an entry a client cannot send as it stands is not suggested.
+
+#### Scenario: A channel suggests no search without a query
+
+- **WHEN** `get_channel` returns its `recommended_chain`
+- **THEN** no entry calls `search_content`, whose `query` a channel cannot supply, and the latest alert's `get_item` is suggested where there is one
+
 ### Requirement: Three-Bucket Daily Quotas
 
 The server SHALL enforce configurable daily quotas per subscriber resetting at `00:00` MSK in `mcp_usage_days`: `vector` (50/day: `search_content(mode="hybrid")`, `find_similar`), `transcript` (60/day: `get_video_transcript`), and `read` (300/day: `search_content(mode="keyword")` and the remaining 7 tools). Refusals SHALL name bucket, `used`/`limit`, reset time, and cheaper alternatives.
