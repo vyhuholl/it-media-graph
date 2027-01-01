@@ -107,6 +107,11 @@ Each tool's input schema SHALL declare the values of its enumerated arguments (`
 - **WHEN** `search_content` runs in keyword mode
 - **THEN** both carry the same score, the newer stands first, and each hit names in `matched_words` the words it matched
 
+#### Scenario: Hybrid hits are ranked, not sorted by score
+
+- **WHEN** `search_content` runs in hybrid mode
+- **THEN** items stand by meaning and words together, so a hit that also matched a query word may stand above a semantically closer one; `score` is the similarity of the best matching text and need not decrease down the list, and `match_source` says why each item ranked
+
 #### Scenario: Invalid date range is refused before ranking
 
 - **WHEN** a client calls `search_content` with both `days` and `since`, or with `until < since`
