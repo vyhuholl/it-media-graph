@@ -258,6 +258,25 @@ def test_all_ten_tools_under_mcp_role_and_privacy_bounds(
                 assert "tg:201:11" not in hyb_refs
                 assert "tg:207:50" not in hyb_refs
 
+                # Each hit carries its latest stored reading under get_item's
+                # keys, so engagement is judged where the hit is listed; a hit
+                # never read carries null rather than the key's absence.
+                hits = {item["ref"]: item for item in hyb_data["items"]}
+                assert hits["tg:201:10"]["metrics"] == {
+                    "observed_at": "2026-12-22T10:00:00+00:00",
+                    "views": 1200,
+                    "forwards": 30,
+                    "reactions_total": 20,
+                    "comments": 2,
+                }
+                assert hits[f"yt:{VID_GOOD}"]["metrics"] == {
+                    "observed_at": "2026-12-22T10:00:00+00:00",
+                    "views": 5000,
+                    "likes": 300,
+                    "comments": 1,
+                }
+                assert hits["tg:202:20"]["metrics"] is None
+
                 # 2. get_item (TG spread excludes own family & rejected, collapses 203+204)
                 item_tg, _ = await mcp_tools.get_item(session, ref="tg:201:10")
                 assert item_tg["spread"]["distinct_families"] == 1

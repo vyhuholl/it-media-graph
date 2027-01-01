@@ -106,6 +106,16 @@ Each tool's input schema SHALL declare the values of its enumerated arguments (`
 - **WHEN** a client calls `search_content` with both `days` and `since`, or with `until < since`
 - **THEN** the tool returns a clear validation error and spends no quota
 
+### Requirement: Search Hits Carry Their Metrics
+
+Every `search_content` and `find_similar` hit SHALL carry its latest stored reading under the keys `get_item` gives it, and `null` where none was read.
+
+#### Scenario: A hit shows its engagement without a second call
+
+- **GIVEN** a post with a stored reading and one never read
+- **WHEN** `search_content` lists both
+- **THEN** the first carries its latest counts with `observed_at` and the second `metrics: null`
+
 ### Requirement: Item Lookup And Telegram Spread Tool
 
 `get_item` SHALL return a public post or video by `ref` (URL or platform + id): full text (TG) or description plus stored `yt_video_summaries` (`text`, `text_ru`) (YT), latest metric summary, channel baseline reference where available, and outlier alert details if alerted. For TG posts it SHALL embed a compact `spread` of distinct unaffiliated public families carrying the post.

@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from sqlalchemy import text
+from sqlalchemy import select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from itgraph.db.models import (
@@ -29,6 +29,8 @@ from itgraph.db.models import (
     VIDEO_WORDS,
     ChannelKind,
     ChannelStatus,
+    MessageMetric,
+    YtRawVideoStat,
 )
 from itgraph.embed.model import MODEL_KEY, EmbeddingModel
 from itgraph.embed.radar import decode
@@ -65,6 +67,7 @@ __all__ = [
     "has_search_term",
     "hybrid_search",
     "keyword_search",
+    "reactions_total",
     "similar_search",
 ]
 
@@ -87,7 +90,12 @@ class SearchFilterSpec:
 
 @dataclass(frozen=True, slots=True)
 class SearchItem:
-    """Compact search or similarity hit returned to MCP clients."""
+    """Compact search or similarity hit returned to MCP clients.
+
+    ``metrics`` is the latest stored reading of the item, under the keys
+    ``get_item`` gives it, so a client judging a hit by its engagement
+    reads it where the hit is listed; ``None`` where none was read.
+    """
 
     ref: str
     platform: str
@@ -100,6 +108,7 @@ class SearchItem:
     at_sec: int | None = None
     match_source: str = "meaning"
     score: float | None = None
+    metrics: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -111,6 +120,7 @@ class SearchItem:
             "link": self.link,
             "excerpt": self.excerpt,
             "match_source": self.match_source,
+            "metrics": self.metrics,
         }
         if self.title is not None:
             payload["title"] = self.title
@@ -119,6 +129,17 @@ class SearchItem:
         if self.score is not None:
             payload["score"] = round(self.score, 4)
         return payload
+
+
+def reactions_total(reactions: Any) -> int | None:
+    """The reactions of one reading summed over their kinds; none if absent."""
+    if not isinstance(reactions, dict):
+        return None
+    total = 0
+    for val in reactions.values():
+        if isinstance(val, (int, float)):
+            total += int(val)
+    return total
 
 
 def has_search_term(query: str) -> bool:
@@ -461,6 +482,76 @@ async def _keyword_candidates(
     return scored_posts, scored_videos
 
 
+async def _latest_metrics(
+    session: AsyncSession,
+    posts: Sequence[tuple[int, int]],
+    videos: Sequence[str],
+) -> tuple[dict[tuple[int, int], dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The latest stored reading of each hit, under ``get_item``'s keys.
+
+    One read a platform for the whole list: without it a client judging
+    hits by their engagement called ``get_item`` once per hit, and met
+    the per-minute limit on the way.
+    """
+    post_metrics: dict[tuple[int, int], dict[str, Any]] = {}
+    if posts:
+        rows = await session.execute(
+            select(
+                MessageMetric.channel_id,
+                MessageMetric.msg_id,
+                MessageMetric.observed_at,
+                MessageMetric.views,
+                MessageMetric.forwards,
+                MessageMetric.reactions,
+                MessageMetric.comments,
+            )
+            .where(
+                tuple_(MessageMetric.channel_id, MessageMetric.msg_id).in_(
+                    posts
+                )
+            )
+            # Oldest first, so the last row read of a post is its latest.
+            .order_by(MessageMetric.observed_at)
+        )
+        for (
+            cid,
+            mid,
+            observed_at,
+            views,
+            forwards,
+            reactions,
+            comments,
+        ) in rows:
+            post_metrics[(int(cid), int(mid))] = {
+                "observed_at": observed_at.isoformat(),
+                "views": views,
+                "forwards": forwards,
+                "reactions_total": reactions_total(reactions),
+                "comments": comments,
+            }
+    video_metrics: dict[str, dict[str, Any]] = {}
+    if videos:
+        rows = await session.execute(
+            select(
+                YtRawVideoStat.video_id,
+                YtRawVideoStat.observed_at,
+                YtRawVideoStat.views,
+                YtRawVideoStat.likes,
+                YtRawVideoStat.comments,
+            )
+            .where(YtRawVideoStat.video_id.in_(videos))
+            .order_by(YtRawVideoStat.observed_at)
+        )
+        for vid, observed_at, views, likes, comments in rows:
+            video_metrics[str(vid)] = {
+                "observed_at": observed_at.isoformat(),
+                "views": views,
+                "likes": likes,
+                "comments": comments,
+            }
+    return post_metrics, video_metrics
+
+
 async def _hydrate_items(
     session: AsyncSession,
     ranked: Sequence[tuple[Candidate, str]],
@@ -470,12 +561,20 @@ async def _hydrate_items(
         return []
     candidates = [cand for cand, _ in ranked]
     hit_map = await lines(session, candidates)
+    post_keys = [
+        (int(cand.key[0]), int(cand.key[1]))
+        for cand, _ in ranked
+        if cand.platform == TELEGRAM and cand.key in hit_map
+    ]
     vid_ids = sorted(
         {
             str(cand.key[0])
             for cand, _ in ranked
             if cand.platform == YOUTUBE and cand.key in hit_map
         }
+    )
+    post_metrics, video_metrics = await _latest_metrics(
+        session, post_keys, vid_ids
     )
     yt_channel_map: dict[str, str] = {}
     if vid_ids:
@@ -513,6 +612,7 @@ async def _hydrate_items(
                     excerpt=hit.excerpt[:_MAX_EXCERPT],
                     match_source=match_source,
                     score=cand.score,
+                    metrics=post_metrics.get((cid, mid)),
                 )
             )
         else:
@@ -535,6 +635,7 @@ async def _hydrate_items(
                     at_sec=_parse_clock_seconds(hit.at),
                     match_source=match_source,
                     score=cand.score,
+                    metrics=video_metrics.get(vid),
                 )
             )
     return items

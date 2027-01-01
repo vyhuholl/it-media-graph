@@ -499,7 +499,9 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Search public Telegram posts and YouTube videos (mode: hybrid "
-            f"or keyword). {search_note}"
+            "or keyword). Each item carries its latest stored metrics with "
+            "the moment they were read (`observed_at`), under get_item's "
+            f"keys. {search_note}"
         ),
     )
     async def search_content(
@@ -716,7 +718,8 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Find public posts and videos similar to an existing stored item. "
-            f"{vector_note}"
+            "Each item carries its latest stored metrics under get_item's "
+            f"keys. {vector_note}"
         ),
     )
     async def find_similar(

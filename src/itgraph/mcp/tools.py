@@ -33,6 +33,7 @@ from itgraph.mcp.search import (
     has_search_term,
     hybrid_search,
     keyword_search,
+    reactions_total,
     similar_search,
 )
 from itgraph.yt.radar import SUMMARY_WEIGHT
@@ -176,16 +177,6 @@ def _iso(value: Any) -> str | None:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     return str(value)
-
-
-def _tg_reactions_sum(reactions: Any) -> int | None:
-    if not isinstance(reactions, dict):
-        return None
-    total = 0
-    for val in reactions.values():
-        if isinstance(val, (int, float)):
-            total += int(val)
-    return total
 
 
 def _item_chain(
@@ -483,7 +474,7 @@ async def get_item(
                     "observed_at": _iso(metric.observed_at),
                     "views": metric.views,
                     "forwards": metric.forwards,
-                    "reactions_total": _tg_reactions_sum(metric.reactions),
+                    "reactions_total": reactions_total(metric.reactions),
                     "comments": metric.comments,
                 }
                 if metric is not None
