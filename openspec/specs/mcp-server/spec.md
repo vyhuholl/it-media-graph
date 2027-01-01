@@ -193,6 +193,16 @@ Where an item is on a stored weekly list, `get_item` SHALL carry that entry as `
 - **WHEN** the client calls `get_channel`
 - **THEN** the response returns its baseline medians, confirmed family members, recent outlier heads, and up to 5 incoming and 5 outgoing citation partners
 
+### Requirement: Channel Search Cuts No Platform First And Says When Cut
+
+`search_channels` SHALL interleave the two platforms' matches rather than list one platform's before the other's, and SHALL answer `truncated: true` when more channels matched than it returned.
+
+#### Scenario: A small limit shows both platforms
+
+- **GIVEN** more matching channels than `limit` on Telegram, and one on YouTube
+- **WHEN** the client calls `search_channels` with `source="all"` and `limit=2`
+- **THEN** the answer holds one channel of each platform and `truncated` is `true`
+
 ### Requirement: Response Envelope Includes Quota And Follow-Up Hints
 
 Every successful tool call SHALL return structured output containing the tool's `data`, a `quota` summary (`bucket`, `used`, `limit`, `resets_at` at `00:00` MSK), and a concise `recommended_chain` list suggesting logical follow-up tool calls with relevant pre-filled identifiers (for example `get_item`, `get_top_comments`, `get_video_transcript`, `find_similar`, or `get_channel`).

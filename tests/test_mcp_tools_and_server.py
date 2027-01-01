@@ -545,6 +545,36 @@ def test_keyword_ties_go_to_the_newer_item_and_name_their_words(
     asyncio.run(exercise())
 
 
+def test_channel_search_cuts_no_platform_first_and_says_when_cut(
+    migrated: URL,
+) -> None:
+    """Telegram's matches were listed before YouTube's and the whole cut to
+    the limit, so a small limit never showed a YouTube channel; and nothing
+    said a cut had happened."""
+    url_str = migrated.render_as_string(hide_password=False)
+
+    async def exercise() -> None:
+        db = Database(url_str)
+        try:
+            async with db.session() as session:
+                few, _ = await mcp_tools.search_channels(session, limit=2)
+                assert [c["platform"] for c in few["channels"]] == ["tg", "yt"]
+                assert few["truncated"] is True
+                all_, _ = await mcp_tools.search_channels(session, limit=10)
+                assert [c["platform"] for c in all_["channels"]] == [
+                    "tg",
+                    "yt",
+                    "tg",
+                    "tg",
+                    "tg",
+                ]
+                assert all_["truncated"] is False
+        finally:
+            await db.dispose()
+
+    asyncio.run(exercise())
+
+
 def test_a_filter_naming_no_kind_or_signal_is_refused_not_answered_empty(
     migrated: URL,
 ) -> None:

@@ -7,6 +7,7 @@ and personal data), and returns ``(data, recommended_chain)``.
 """
 
 from datetime import date, datetime
+from itertools import zip_longest
 from typing import Any, Literal, get_args
 
 from sqlalchemy import text
@@ -1699,7 +1700,12 @@ async def search_channels(
     has_family: bool | None = None,
     limit: int = 10,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Tool 10: ``search_channels`` across public ``seed`` TG and YT channels."""
+    """Tool 10: ``search_channels`` across public ``seed`` TG and YT channels.
+
+    Each platform is asked for one row more than the limit, so a cut is
+    known and said; the two lists are then interleaved, where one platform
+    before the other cut the second out of every small ``limit``.
+    """
     src = _parse_source(source)
     ln = _parse_lang(lang)
     k = _parse_kind(kind)
@@ -1707,14 +1713,15 @@ async def search_channels(
     q = query.strip() if query else None
     pattern = f"%{q}%" if q else None
 
-    results: list[dict[str, Any]] = []
+    tg_results: list[dict[str, Any]] = []
+    yt_results: list[dict[str, Any]] = []
     if src.telegram:
         clauses = [
             f"c.status = '{ChannelStatus.SEED.value}'",
             f"c.kind IS DISTINCT FROM '{ChannelKind.VACANCIES.value}'",
             "c.username IS NOT NULL",
         ]
-        params: dict[str, Any] = {"limit": lim}
+        params: dict[str, Any] = {"limit": lim + 1}
         if ln is not Lang.ALL:
             clauses.append("c.lang::text = :lang")
             params["lang"] = ln.value
@@ -1746,7 +1753,7 @@ async def search_channels(
             params,
         )
         for r in rows:
-            results.append(
+            tg_results.append(
                 {
                     "platform": "tg",
                     "channel_ref": f"@{r.username}",
@@ -1760,7 +1767,7 @@ async def search_channels(
 
     if src.youtube:
         clauses = [f"c.{_YT_PUBLIC_CLAUSE}"]
-        params = {"limit": lim}
+        params = {"limit": lim + 1}
         if ln is not Lang.ALL:
             clauses.append("c.lang::text = :lang")
             params["lang"] = ln.value
@@ -1795,7 +1802,7 @@ async def search_channels(
             params,
         )
         for r in rows:
-            results.append(
+            yt_results.append(
                 {
                     "platform": "yt",
                     "channel_ref": f"yt:{r.channel_id}",
@@ -1808,10 +1815,17 @@ async def search_channels(
                 }
             )
 
-    selected = results[:lim]
-    chain = (
+    truncated = len(tg_results) > lim or len(yt_results) > lim
+    pairs = zip_longest(tg_results[:lim], yt_results[:lim], fillvalue=None)
+    selected = [
+        channel for pair in pairs for channel in pair if channel is not None
+    ][:lim]
+    chain: list[dict[str, Any]] = (
         [{"tool": "get_channel", "args": {"ref": selected[0]["channel_ref"]}}]
         if selected
         else []
     )
-    return {"count": len(selected), "channels": selected}, chain
+    return (
+        {"count": len(selected), "truncated": truncated, "channels": selected},
+        chain,
+    )

@@ -989,11 +989,24 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Discover public seed Telegram and YouTube channels by name, "
-            f"kind, or family. {read_note}"
+            "kind, or family. The two platforms' matches are interleaved, so "
+            "neither is cut out of a small limit by the other, and "
+            "`truncated` is true when more channels matched than returned. "
+            f"{read_note}"
         ),
     )
     async def search_channels(
-        query: str | None = None,
+        query: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "A case-insensitive substring of the channel's title or "
+                    "handle. A short query matches unrelated names — go "
+                    "matches Google — so use a specific word; omit to list "
+                    "channels by the other filters."
+                )
+            ),
+        ] = None,
         source: Source = "all",
         lang: Lang = "all",
         kind: Kind = None,
