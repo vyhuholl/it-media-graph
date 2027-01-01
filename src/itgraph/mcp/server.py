@@ -989,7 +989,15 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get a public seed channel profile, baselines, confirmed family, "
-            "and citations. `baseline_medians` is `{}` for a channel with "
+            "and citations. `family_members` are the channels the operator "
+            "confirmed to share an author with this one, across both "
+            "platforms — the channel asked for among them — and not the "
+            "channels that cite or repost it: that neighbourhood is "
+            "`top_incoming_citations` and `top_outgoing_citations` (Telegram) "
+            "and find_similar over its posts, and a channel with no family "
+            "can still be a citation partner. `recent_outliers` are the "
+            "channel's latest alerts, one entry an alert. `baseline_medians` "
+            "is `{}` for a channel with "
             "too few settled posts to measure a baseline, which leaves no "
             "norm of its own to divide an item's counts by. "
             f"{read_note}"
