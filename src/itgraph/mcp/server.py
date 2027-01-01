@@ -630,7 +630,11 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         description=(
             "Get a public Telegram post (with spread) or YouTube video "
             "(with summary). `baseline_medians` are the channel's reference "
-            "medians from the latest baseline run; an alert's `expected` is "
+            "medians from the latest baseline run, and `{}` for a channel "
+            "with too few settled posts to measure one — then there is no "
+            "norm to divide by, and an item is judged by an alert's or a "
+            "weekly entry's `expected` where it has one, or by absolute "
+            "counts against other channels; an alert's `expected` is "
             "that reference grown to the item's age when the alert was "
             "scored — a post an hour old is expected at a fraction of its "
             "settled count — so the two differ by design, and `expected` is "
@@ -964,7 +968,10 @@ def _register_tools(mcp: MCPServer[Any], runtime: McpRuntime) -> None:
         annotations=_READ_ONLY,
         description=(
             "Get a public seed channel profile, baselines, confirmed family, "
-            f"and citations. {read_note}"
+            "and citations. `baseline_medians` is `{}` for a channel with "
+            "too few settled posts to measure a baseline, which leaves no "
+            "norm of its own to divide an item's counts by. "
+            f"{read_note}"
         ),
     )
     async def get_channel(
