@@ -26,6 +26,7 @@ from itgraph.db.session import Database
 from itgraph.embed.model import MODEL_KEY
 from itgraph.embed.search import Lang, Source
 from itgraph.mcp import tools as mcp_tools
+from itgraph.mcp.limits import BusyError, VectorGate
 from itgraph.mcp.refs import (
     parse_channel_ref,
     parse_date_window,
@@ -782,6 +783,13 @@ def test_burst_and_busy_refusals_spend_no_daily_quota(
             max_concurrent_vector=1,
             vector_wait_seconds=0.05,
         )
+        # A scan the gate let through before took seven seconds by its clock.
+        moment = [0.0]
+        runtime_busy.vector_gate = VectorGate(
+            max_concurrent=1, wait_seconds=0.05, clock=lambda: moment[0]
+        )
+        async with runtime_busy.vector_gate.slot():
+            moment[0] = 7.0
         app_busy = build_mcp_app(runtime_busy)
         transport_busy = httpx.ASGITransport(app=app_busy)  # type: ignore[arg-type]
         async with (
@@ -804,11 +812,20 @@ def test_burst_and_busy_refusals_spend_no_daily_quota(
                     },
                 },
             )
-            assert busy.json()["result"]["isError"] is True
-            assert (
-                "busy" in busy.json()["result"]["content"][0]["text"].lower()
-            )
+            refused = busy.json()["result"]
+            assert refused["isError"] is True
+            message = refused["content"][0]["text"]
+            assert "busy" in message.lower()
+            # The refusal says how long to wait: what a search took here.
+            assert "Retry in about 7 s" in message
+            assert "mode='keyword'" in message
         await runtime_busy.dispose()
+
+        # Before any scan has finished there is no figure to give.
+        unmeasured = str(BusyError(typical_seconds=None))
+        assert "busy" in unmeasured
+        assert "once the running searches return" in unmeasured
+        assert "about" not in unmeasured
 
         db = Database(url_str)
         try:

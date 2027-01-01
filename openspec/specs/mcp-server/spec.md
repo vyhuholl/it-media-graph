@@ -191,7 +191,7 @@ The server SHALL enforce configurable per-subscriber burst limits (default 20 ca
 
 - **GIVEN** the maximum number of concurrent vector scans already running
 - **WHEN** another `search_content(mode="hybrid")` call arrives and does not acquire a slot within the short wait
-- **THEN** it returns a `busy` error with retry guidance and spends no `vector` quota
+- **THEN** it returns a `busy` error whose retry guidance says how long a search by meaning has taken, once one has finished, and spends no `vector` quota
 
 ### Requirement: No Query Text Or Raw Token Is Stored
 

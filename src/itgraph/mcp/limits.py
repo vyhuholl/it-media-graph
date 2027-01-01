@@ -35,12 +35,29 @@ class BurstError(Exception):
 
 
 class BusyError(Exception):
-    """Global vector concurrency slots are saturated."""
+    """Global vector concurrency slots are saturated.
 
-    def __init__(self) -> None:
+    ``typical_seconds`` is how long the scans let through lately have
+    taken, and ``None`` before one has finished: "retry shortly" tells a
+    caller nothing it can wait on, and the wait the gate already gave is a
+    fraction of a scan.
+    """
+
+    def __init__(self, *, typical_seconds: float | None) -> None:
+        self.typical_seconds = typical_seconds
+        if typical_seconds is None:
+            when = "once the running searches return"
+        else:
+            when = (
+                f"in about {typical_seconds:.0f} s, once the running "
+                "searches return (a search by meaning has taken about "
+                f"{typical_seconds:.0f} s here)"
+            )
         super().__init__(
             "Search service is busy processing other vector scans. "
-            "Retry shortly or use search_content with mode='keyword'."
+            f"Retry {when}, or send searches one at a time; "
+            "search_content with mode='keyword' needs no vector scan "
+            "and no vector quota."
         )
 
 
@@ -98,11 +115,30 @@ class BurstLimiter:
 
 
 class VectorGate:
-    """Async semaphore bounding simultaneous brute-force vector scans."""
+    """Async semaphore bounding simultaneous brute-force vector scans.
 
-    def __init__(self, *, max_concurrent: int, wait_seconds: float) -> None:
+    It also remembers how long the scans it let through took, so a refusal
+    can say how long to wait.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_concurrent: int,
+        wait_seconds: float,
+        clock: Callable[[], float] | None = None,
+        remembered: int = 20,
+    ) -> None:
         self._semaphore = asyncio.Semaphore(max_concurrent)
         self._wait_seconds = wait_seconds
+        self._clock = clock or time.monotonic
+        self._durations: deque[float] = deque(maxlen=remembered)
+
+    def typical_seconds(self) -> float | None:
+        """The mean of the last scans' durations, or ``None`` before any."""
+        if not self._durations:
+            return None
+        return sum(self._durations) / len(self._durations)
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
@@ -111,8 +147,10 @@ class VectorGate:
                 self._semaphore.acquire(), timeout=self._wait_seconds
             )
         except TimeoutError as exc:
-            raise BusyError() from exc
+            raise BusyError(typical_seconds=self.typical_seconds()) from exc
+        started = self._clock()
         try:
             yield
         finally:
+            self._durations.append(max(self._clock() - started, 0.0))
             self._semaphore.release()
